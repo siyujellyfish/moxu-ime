@@ -14,8 +14,8 @@
 | I | TOML、熱重載、所有產品資料位於安裝目錄、MVP 無同步、最低限度本機備份、無遙測、最少日誌 |
 | J | EXE only、Inno Setup 優先驗證、Core/Full/資源包、離線安裝與手動更新、簽章、雜湊、回滾 |
 | K | 見下列品質目標 |
-| L | GitHub 私有、Actions、nextest、Criterion、fuzz/proptest、UIA、Clippy/rustfmt、audit/deny、Markdown/Mermaid/ADR |
-| M | 墨序 MoXu IME、MIT、詞庫與模型各自授權、完全免費、穩定後公開、資料模組優先後評估 WASM、核心平台無關 |
+| L | GitHub 公開、Actions、nextest、Criterion、fuzz/proptest、UIA、Clippy/rustfmt、audit/deny、Markdown/Mermaid/ADR |
+| M | 墨序 MoXu IME、MIT、詞庫與模型各自授權、完全免費、公開開發、穩定後正式發布、資料模組優先後評估 WASM、核心平台無關 |
 | N | 每使用者安裝優先，預設 %LocalAppData%\\Programs\\MoXu 且可選路徑；ACL/SID 隔離、最小權限、IPC 超時與復原、資料遷移、x86 後續驗證 |
 
 ## 程序邊界
@@ -28,4 +28,4 @@ Core 安裝包 ≤80 MB、Full ≤300 MB、安裝後 ≤600 MB；idle RAM ≤20 
 每使用者 TSF/COM 註冊、32 位元宿主、受限程序、GPUI Windows 支援及授權、模型與詞庫再散布、AIM 實際行為均須驗證。Windows 必要登錄資訊不等同產品資料。不得將使用者可寫目錄視為可抵禦同帳號惡意程式的安全邊界。
 
 ## O 類
-採納 O01–O20、PR01–PR12、CI01–CI18、AG01–AG20，詳見 [GitHub Workflow](github-workflow.md)。A–N 不變。
+採納 O01–O20、PR01–PR12、CI01–CI18、AG01–AG20，詳見 [GitHub Workflow](github-workflow.md)。L02、M06 依公開開發決策更新，其餘 A–N 不變。Actions 安全規範見 Workflow 文件。

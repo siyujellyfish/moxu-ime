@@ -19,7 +19,25 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.ref || github.ref }}
           fetch-depth: 0
+          persist-credentials: false
+      - name: Verify event commits and integrate base
+        shell: bash
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          BASE_REPO: ${{ github.repository }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          if [ -n "$BASE" ]; then
+            git fetch --no-tags "https://github.com/$BASE_REPO.git" "refs/heads/$BASE_REF"
+            git cat-file -e "$BASE^{commit}"
+            git -c user.name=CI -c user.email=ci@example.invalid merge --no-edit --no-ff "$BASE"
+          fi
       - id: diff
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -41,6 +59,26 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.ref || github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify event commits and integrate base
+        shell: bash
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          BASE_REPO: ${{ github.repository }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          if [ -n "$BASE" ]; then
+            git fetch --no-tags "https://github.com/$BASE_REPO.git" "refs/heads/$BASE_REF"
+            git cat-file -e "$BASE^{commit}"
+            git -c user.name=CI -c user.email=ci@example.invalid merge --no-edit --no-ff "$BASE"
+          fi
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: |
