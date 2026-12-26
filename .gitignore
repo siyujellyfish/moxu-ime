@@ -1,0 +1,10 @@
+/target/
+/.idea/
+/.vscode/
+*.pdb
+*.sqlite*
+*.onnx
+*.safetensors
+/userdata/
+/logs/
+/dist/
