@@ -10,15 +10,34 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ github.ref }}
-          persist-credentials: false
-      - name: Verify event commit
+      - name: Fetch exact event commits (SHA-256 aware)
         shell: bash
         env:
           EXPECTED: ${{ github.sha }}
-        run: test "$(git rev-parse HEAD)" = "$EXPECTED"
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          EVENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "${#EXPECTED}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "https://github.com/$REPO.git"
+          if [ -n "$PR_NUMBER" ]; then
+            git fetch --no-tags origin "refs/pull/$PR_NUMBER/head" "refs/heads/main"
+          else
+            git fetch --no-tags origin "$EVENT_REF"
+          fi
+          git checkout --detach "$EXPECTED"
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          if [ -n "$BASE" ]; then
+            git cat-file -e "$BASE^{commit}"
+            git -c user.name=CI -c user.email=ci@example.invalid merge --no-edit --no-ff "$BASE"
+          fi
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: |
