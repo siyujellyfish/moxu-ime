@@ -1,0 +1,84 @@
+//! COM activation only. No event sink or document mutation yet.
+use std::{cell::RefCell, ffi::c_void, sync::atomic::{AtomicUsize, Ordering}};
+use windows::Win32::{
+    Foundation::{BOOL, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_POINTER, E_UNEXPECTED, S_FALSE, S_OK},
+    System::Com::{IClassFactory, IClassFactory_Impl},
+    UI::TextServices::{ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadMgr},
+};
+use windows_core::{implement, Error, GUID, HRESULT, Interface, IUnknown, Ref, Result};
+
+pub const CLSID: GUID = GUID::from_u128(0x73bb6c39_2d4e_4db9_92c1_5847a65f19c3);
+static LIVE: AtomicUsize = AtomicUsize::new(0);
+static LOCKS: AtomicUsize = AtomicUsize::new(0);
+struct Lifetime;
+impl Lifetime {
+    fn new() -> Self {
+        LIVE.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for Lifetime {
+    fn drop(&mut self) { LIVE.fetch_sub(1, Ordering::SeqCst); }
+}
+
+#[implement(ITfTextInputProcessorEx)]
+struct Processor {
+    _life: Lifetime,
+    active: RefCell<Option<(ITfThreadMgr, u32)>>,
+}
+impl ITfTextInputProcessor_Impl for Processor_Impl {
+    fn Activate(&self, manager: Ref<'_, ITfThreadMgr>, tid: u32) -> Result<()> {
+        let manager = manager.as_ref().ok_or_else(|| Error::from_hresult(E_POINTER))?;
+        let mut state = self.active.try_borrow_mut().map_err(|_| Error::from_hresult(E_UNEXPECTED))?;
+        if state.is_some() { return Err(Error::from_hresult(E_UNEXPECTED)); }
+        *state = Some((manager.clone(), tid));
+        Ok(())
+    }
+    fn Deactivate(&self) -> Result<()> {
+        let old = self.active.try_borrow_mut().map_err(|_| Error::from_hresult(E_UNEXPECTED))?.take();
+        drop(old);
+        Ok(())
+    }
+}
+impl ITfTextInputProcessorEx_Impl for Processor_Impl {
+    fn ActivateEx(&self, manager: Ref<'_, ITfThreadMgr>, tid: u32, _flags: u32) -> Result<()> {
+        self.Activate(manager, tid)
+    }
+}
+
+#[implement(IClassFactory)]
+struct Factory { _life: Lifetime }
+impl IClassFactory_Impl for Factory_Impl {
+    fn CreateInstance(&self, outer: Ref<'_, IUnknown>, iid: *const GUID, out: *mut *mut c_void) -> Result<()> {
+        if out.is_null() { return Err(Error::from_hresult(E_POINTER)); }
+        unsafe { *out = std::ptr::null_mut(); }
+        if iid.is_null() { return Err(Error::from_hresult(E_POINTER)); }
+        if outer.as_ref().is_some() { return Err(Error::from_hresult(CLASS_E_NOAGGREGATION)); }
+        let processor: ITfTextInputProcessorEx = Processor { _life: Lifetime::new(), active: RefCell::new(None) }.into();
+        unsafe { processor.query(iid, out).ok() }
+    }
+    fn LockServer(&self, lock: BOOL) -> Result<()> {
+        if lock.as_bool() { LOCKS.fetch_add(1, Ordering::SeqCst); }
+        else { LOCKS.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).map_err(|_| Error::from_hresult(E_UNEXPECTED))?; }
+        Ok(())
+    }
+}
+
+/// # Safety
+/// COM caller must supply valid pointers according to DllGetClassObject ABI.
+#[no_mangle]
+pub unsafe extern "system" fn DllGetClassObject(clsid: *const GUID, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
+    if out.is_null() { return E_POINTER; }
+    *out = std::ptr::null_mut();
+    if clsid.is_null() || iid.is_null() { return E_POINTER; }
+    if *clsid != CLSID { return CLASS_E_CLASSNOTAVAILABLE; }
+    std::panic::catch_unwind(|| {
+        let factory: IClassFactory = Factory { _life: Lifetime::new() }.into();
+        factory.query(iid, out)
+    }).unwrap_or(E_UNEXPECTED)
+}
+
+#[no_mangle]
+pub extern "system" fn DllCanUnloadNow() -> HRESULT {
+    if LIVE.load(Ordering::SeqCst) == 0 && LOCKS.load(Ordering::SeqCst) == 0 { S_OK } else { S_FALSE }
+}
