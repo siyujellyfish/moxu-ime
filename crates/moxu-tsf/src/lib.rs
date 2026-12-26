@@ -6,3 +6,5 @@ pub mod preedit;
 mod key_sink;
 #[cfg(windows)]
 pub mod edit_session;
+#[cfg(windows)]
+pub mod composition;
