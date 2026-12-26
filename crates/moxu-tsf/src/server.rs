@@ -1,18 +1,18 @@
-//! COM activation only. No event sink or document mutation yet.
+//! Passive TSF activation. No document mutation.
 use std::{cell::RefCell, ffi::c_void, sync::atomic::{AtomicUsize, Ordering}};
 use windows::Win32::{
     Foundation::{CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_POINTER, E_UNEXPECTED, S_FALSE, S_OK},
     System::Com::{IClassFactory, IClassFactory_Impl},
-    UI::TextServices::{ITfTextInputProcessor_Impl, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadMgr},
+    UI::TextServices::{ITfKeystrokeMgr, ITfKeyEventSink, ITfTextInputProcessor_Impl, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadMgr},
 };
 use windows_core::{BOOL, implement, Error, GUID, HRESULT, Interface, IUnknown, Ref, Result};
 
 pub const CLSID: GUID = GUID::from_u128(0x73bb6c39_2d4e_4db9_92c1_5847a65f19c3);
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static LOCKS: AtomicUsize = AtomicUsize::new(0);
-struct Lifetime;
+pub(crate) struct Lifetime;
 impl Lifetime {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         LIVE.fetch_add(1, Ordering::SeqCst);
         Self
     }
@@ -24,19 +24,30 @@ impl Drop for Lifetime {
 #[implement(ITfTextInputProcessorEx)]
 struct Processor {
     _life: Lifetime,
-    active: RefCell<Option<(ITfThreadMgr, u32)>>,
+    active: RefCell<Option<(ITfKeystrokeMgr, u32, ITfKeyEventSink)>>,
 }
 impl ITfTextInputProcessor_Impl for Processor_Impl {
     fn Activate(&self, manager: Ref<'_, ITfThreadMgr>, tid: u32) -> Result<()> {
         let manager = manager.as_ref().ok_or_else(|| Error::from_hresult(E_POINTER))?;
-        let mut state = self.active.try_borrow_mut().map_err(|_| Error::from_hresult(E_UNEXPECTED))?;
-        if state.is_some() { return Err(Error::from_hresult(E_UNEXPECTED)); }
-        *state = Some((manager.clone(), tid));
+        if self.active.try_borrow().map_err(|_| Error::from_hresult(E_UNEXPECTED))?.is_some() {
+            return Err(Error::from_hresult(E_UNEXPECTED));
+        }
+        let keys: ITfKeystrokeMgr = manager.cast()?;
+        let sink = crate::key_sink::new_sink();
+        // No RefCell borrow held during external COM calls.
+        unsafe { keys.AdviseKeyEventSink(tid, &sink, true)?; }
+        *self.active.try_borrow_mut().map_err(|_| Error::from_hresult(E_UNEXPECTED))? =
+            Some((keys, tid, sink));
         Ok(())
     }
     fn Deactivate(&self) -> Result<()> {
         let old = self.active.try_borrow_mut().map_err(|_| Error::from_hresult(E_UNEXPECTED))?.take();
-        drop(old);
+        if let Some((keys, tid, sink)) = old {
+            if let Err(error) = unsafe { keys.UnadviseKeyEventSink(tid) } {
+                *self.active.try_borrow_mut().map_err(|_| Error::from_hresult(E_UNEXPECTED))? = Some((keys, tid, sink));
+                return Err(error);
+            }
+        }
         Ok(())
     }
 }

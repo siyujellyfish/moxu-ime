@@ -22,3 +22,6 @@ Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/tsf/text-servic
 
 ## Build evidence batch
 PR #1 merged and main integration passed (run 51952455388). Synchronize main once before Windows spike. Temporary branch-only CI resolves lockfile, prints it for review, compiles/tests and checks exports; no installation. Remove temporary workflow after spike and integrate locked crate into root workspace. No registration until activation build evidence exists.
+
+## Evidence 91b32dc
+Windows Server 2025 x64 runner, Rust 1.85.1, windows 0.62.2, run 51953415215: locked compile, 3 tests and DLL exports pass. T01 partial (fmt/clippy not yet run); T02 partial (aggregation and actual DLL load not yet tested). T03–T12 not passed. New passive sink and workspace changes require new evidence.

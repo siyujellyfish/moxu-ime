@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/moxu-core"]
+members = ["crates/moxu-core", "crates/moxu-tsf"]
 resolver = "2"
 
 [workspace.package]

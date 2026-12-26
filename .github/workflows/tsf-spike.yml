@@ -5,6 +5,8 @@ on:
     paths:
       - 'crates/moxu-tsf/**'
       - '.github/workflows/tsf-spike.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,17 +37,17 @@ jobs:
           git checkout --detach "$EXPECTED"
           test "$(git rev-parse HEAD)" = "$EXPECTED"
       - name: Record resolved dependencies
-        run: Get-Content crates/moxu-tsf/Cargo.lock
+        run: Get-Content Cargo.lock
       - name: Compile and test
         run: |
-          cargo test --manifest-path crates/moxu-tsf/Cargo.toml --locked
+          cargo test --workspace --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo build --manifest-path crates/moxu-tsf/Cargo.toml --locked --target x86_64-pc-windows-msvc
+          cargo build --workspace --all-targets --locked --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Check DLL exports
         shell: pwsh
         run: |
-          $dll = Resolve-Path crates/moxu-tsf/target/x86_64-pc-windows-msvc/debug/moxu_tsf.dll
+          $dll = Resolve-Path target/x86_64-pc-windows-msvc/debug/moxu_tsf.dll
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vs = & $vswhere -latest -property installationPath
           $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
