@@ -1,5 +1,5 @@
 //! Passive TSF activation. No document mutation.
-use std::{cell::RefCell, ffi::c_void, sync::atomic::{AtomicUsize, Ordering}};
+use std::{cell::{Cell, RefCell}, ffi::c_void, sync::atomic::{AtomicUsize, Ordering}};
 use windows::Win32::{
     Foundation::{CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_POINTER, E_UNEXPECTED, S_FALSE, S_OK},
     System::Com::{IClassFactory, IClassFactory_Impl},
@@ -23,13 +23,27 @@ impl Drop for Lifetime {
     fn drop(&mut self) { LIVE.fetch_sub(1, Ordering::SeqCst); }
 }
 
+// COM calls may re-enter this object before the outer call returns.
+struct Transition<'a>(&'a Cell<bool>);
+impl<'a> Transition<'a> {
+    fn enter(flag: &'a Cell<bool>) -> Result<Self> {
+        if flag.replace(true) { return Err(Error::from_hresult(E_UNEXPECTED)); }
+        Ok(Self(flag))
+    }
+}
+impl Drop for Transition<'_> {
+    fn drop(&mut self) { self.0.set(false); }
+}
+
 #[implement(ITfTextInputProcessorEx)]
 struct Processor {
     _life: Lifetime,
+    transitioning: Cell<bool>,
     active: RefCell<Option<(ITfKeystrokeMgr, u32, ITfKeyEventSink)>>,
 }
 impl ITfTextInputProcessor_Impl for Processor_Impl {
     fn Activate(&self, manager: Ref<'_, ITfThreadMgr>, tid: u32) -> Result<()> {
+        let _transition = Transition::enter(&self.transitioning)?;
         let manager = manager.as_ref().ok_or_else(|| Error::from_hresult(E_POINTER))?;
         if self.active.try_borrow().map_err(|_| Error::from_hresult(E_UNEXPECTED))?.is_some() {
             return Err(Error::from_hresult(E_UNEXPECTED));
@@ -43,6 +57,7 @@ impl ITfTextInputProcessor_Impl for Processor_Impl {
         Ok(())
     }
     fn Deactivate(&self) -> Result<()> {
+        let _transition = Transition::enter(&self.transitioning)?;
         let old = self.active.try_borrow_mut().map_err(|_| Error::from_hresult(E_UNEXPECTED))?.take();
         if let Some((keys, tid, sink)) = old {
             if let Err(error) = unsafe { keys.UnadviseKeyEventSink(tid) } {
@@ -67,7 +82,7 @@ impl IClassFactory_Impl for Factory_Impl {
         unsafe { *out = std::ptr::null_mut(); }
         if iid.is_null() { return Err(Error::from_hresult(E_POINTER)); }
         if outer.as_ref().is_some() { return Err(Error::from_hresult(CLASS_E_NOAGGREGATION)); }
-        let processor: ITfTextInputProcessorEx = Processor { _life: Lifetime::new(), active: RefCell::new(None) }.into();
+        let processor: ITfTextInputProcessorEx = Processor { _life: Lifetime::new(), transitioning: Cell::new(false), active: RefCell::new(None) }.into();
         unsafe { processor.query(iid, out).ok() }
     }
     fn LockServer(&self, lock: BOOL) -> Result<()> {
@@ -99,6 +114,16 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn transition_rejects_reentry_and_releases() {
+        let flag = Cell::new(false);
+        let guard = Transition::enter(&flag).unwrap();
+        assert!(Transition::enter(&flag).is_err());
+        drop(guard);
+        assert!(!flag.get());
+        assert!(Transition::enter(&flag).is_ok());
+    }
+
     #[test]
     fn factory_lifetime_and_interface() {
         let _serial = COM_TEST_LOCK.lock().unwrap();
