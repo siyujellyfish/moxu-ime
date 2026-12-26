@@ -34,8 +34,6 @@ jobs:
           git fetch --no-tags origin "$EVENT_REF"
           git checkout --detach "$EXPECTED"
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-      - name: Resolve isolated spike dependencies
-        run: cargo generate-lockfile --manifest-path crates/moxu-tsf/Cargo.toml
       - name: Record resolved dependencies
         run: Get-Content crates/moxu-tsf/Cargo.lock
       - name: Compile and test

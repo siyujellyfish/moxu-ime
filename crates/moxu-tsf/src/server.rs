@@ -1,11 +1,11 @@
 //! COM activation only. No event sink or document mutation yet.
 use std::{cell::RefCell, ffi::c_void, sync::atomic::{AtomicUsize, Ordering}};
 use windows::Win32::{
-    Foundation::{BOOL, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_POINTER, E_UNEXPECTED, S_FALSE, S_OK},
+    Foundation::{CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_POINTER, E_UNEXPECTED, S_FALSE, S_OK},
     System::Com::{IClassFactory, IClassFactory_Impl},
     UI::TextServices::{ITfTextInputProcessor_Impl, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadMgr},
 };
-use windows_core::{implement, Error, GUID, HRESULT, Interface, IUnknown, Ref, Result};
+use windows_core::{BOOL, implement, Error, GUID, HRESULT, Interface, IUnknown, Ref, Result};
 
 pub const CLSID: GUID = GUID::from_u128(0x73bb6c39_2d4e_4db9_92c1_5847a65f19c3);
 static LIVE: AtomicUsize = AtomicUsize::new(0);
@@ -81,4 +81,27 @@ pub unsafe extern "system" fn DllGetClassObject(clsid: *const GUID, iid: *const 
 #[no_mangle]
 pub extern "system" fn DllCanUnloadNow() -> HRESULT {
     if LIVE.load(Ordering::SeqCst) == 0 && LOCKS.load(Ordering::SeqCst) == 0 { S_OK } else { S_FALSE }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn factory_lifetime_and_interface() {
+        let mut out = std::ptr::null_mut();
+        unsafe {
+            assert_eq!(DllGetClassObject(&GUID::zeroed(), &IClassFactory::IID, &mut out), CLASS_E_CLASSNOTAVAILABLE);
+            assert!(out.is_null());
+            assert_eq!(DllGetClassObject(&CLSID, &IClassFactory::IID, &mut out), S_OK);
+            assert!(!out.is_null());
+            let factory = IClassFactory::from_raw(out);
+            assert_eq!(DllCanUnloadNow(), S_FALSE);
+            let processor: ITfTextInputProcessorEx = factory.CreateInstance(None::<&IUnknown>).expect("create processor");
+            assert!(processor.cast::<windows::Win32::UI::TextServices::ITfTextInputProcessor>().is_ok());
+            drop(factory);
+            assert_eq!(DllCanUnloadNow(), S_FALSE);
+            drop(processor);
+            assert_eq!(DllCanUnloadNow(), S_OK);
+        }
+    }
 }
