@@ -8,7 +8,10 @@ fn fixture_is_well_formed_and_unique() {
     for line in FIXTURE.lines() {
         let fields: Vec<_> = line.split('\t').collect();
         assert_eq!(fields.len(), 4);
-        assert!(matches!(fields[0], "zhuyin" | "pinyin" | "translation" | "symbol"));
+        assert!(matches!(
+            fields[0],
+            "zhuyin" | "pinyin" | "translation" | "symbol"
+        ));
         assert!(!fields[1].is_empty() && !fields[2].is_empty());
         assert!(fields[3].parse::<u32>().is_ok());
         assert!(seen.insert((fields[0], fields[1], fields[2])));
