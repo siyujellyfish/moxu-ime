@@ -8,6 +8,8 @@ use windows::Win32::{
 use windows_core::{BOOL, implement, Error, GUID, HRESULT, Interface, IUnknown, Ref, Result};
 
 pub const CLSID: GUID = GUID::from_u128(0x73bb6c39_2d4e_4db9_92c1_5847a65f19c3);
+#[cfg(test)]
+pub(crate) static COM_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static LOCKS: AtomicUsize = AtomicUsize::new(0);
 pub(crate) struct Lifetime;
@@ -99,6 +101,7 @@ mod tests {
     use super::*;
     #[test]
     fn factory_lifetime_and_interface() {
+        let _serial = COM_TEST_LOCK.lock().unwrap();
         let mut out = std::ptr::null_mut();
         unsafe {
             assert_eq!(DllGetClassObject(&GUID::zeroed(), &IClassFactory::IID, &mut out), CLASS_E_CLASSNOTAVAILABLE);

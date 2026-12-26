@@ -44,6 +44,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo build --workspace --all-targets --locked --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Read-only TSF system probe
+        run: cargo run -p moxu-tsf --example tsf_probe --locked
+      - name: Read-only profile status
+        run: cargo run -p moxu-tsf --example tsf_profile --locked -- status
       - name: Check DLL exports
         shell: pwsh
         run: |
