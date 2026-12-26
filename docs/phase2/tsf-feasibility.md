@@ -19,3 +19,6 @@ T01 build locked + fmt/clippy/test; T02 exports and class factory invalid CLSID/
 
 ## References to verify during implementation
 Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/tsf/text-services-framework ; https://learn.microsoft.com/en-us/windows/win32/api/msctf/nn-msctf-itftextinputprocessorex ; https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcontext-requesteditsession ; https://learn.microsoft.com/en-us/windows/win32/api/msctf/nn-msctf-itfcomposition ; https://learn.microsoft.com/en-us/windows/win32/api/unknwn/nn-unknwn-iclassfactory . Binding signatures and licensing not yet checked.
+
+## Build evidence batch
+PR #1 merged and main integration passed (run 51952455388). Synchronize main once before Windows spike. Temporary branch-only CI resolves lockfile, prints it for review, compiles/tests and checks exports; no installation. Remove temporary workflow after spike and integrate locked crate into root workspace. No registration until activation build evidence exists.

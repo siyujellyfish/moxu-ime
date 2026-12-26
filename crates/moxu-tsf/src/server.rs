@@ -3,7 +3,7 @@ use std::{cell::RefCell, ffi::c_void, sync::atomic::{AtomicUsize, Ordering}};
 use windows::Win32::{
     Foundation::{BOOL, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_POINTER, E_UNEXPECTED, S_FALSE, S_OK},
     System::Com::{IClassFactory, IClassFactory_Impl},
-    UI::TextServices::{ITfTextInputProcessor, ITfTextInputProcessor_Impl, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadMgr},
+    UI::TextServices::{ITfTextInputProcessor_Impl, ITfTextInputProcessorEx, ITfTextInputProcessorEx_Impl, ITfThreadMgr},
 };
 use windows_core::{implement, Error, GUID, HRESULT, Interface, IUnknown, Ref, Result};
 

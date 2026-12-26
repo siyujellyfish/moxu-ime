@@ -1,6 +1,6 @@
 # 墨序輸入法 · MoXu IME
 
-以 Rust 從頭研發的 Windows 11 繁體中文離線輸入法。完全免費，穩定後公開原始碼。
+以 Rust 從頭研發的 Windows 11 繁體中文離線輸入法。完全免費，公開開發，穩定後正式發布。
 
 ## 目標
 - 大千注音、漢語拼音與英文混合輸入
@@ -12,7 +12,7 @@
 目前為開發初始化階段，尚無可安裝產品。
 
 ## 文件
-- [技術決策 V1.1](docs/technical-decisions.md)
+- [技術決策 V1.2](docs/technical-decisions.md)
 - [開發路線與驗收](docs/roadmap.md)
 - [授權](LICENSE)
 
