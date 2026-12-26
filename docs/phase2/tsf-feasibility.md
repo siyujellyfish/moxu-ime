@@ -1,0 +1,21 @@
+# Phase 2.1 / W02 — Rust TSF feasibility protocol
+
+Status: DESIGN, no Windows execution evidence. Independent branch from main; synchronize after workflow PR before opening ready PR.
+
+## Scope
+Windows 11 x64 desktop, native in-process COM DLL using windows-rs. No GPUI, IPC, dictionaries or NMT in this spike. Test-only fixed composition (a → ㄅ, b → ㄆ, Enter commit, Esc cancel); not final keyboard layout. Unhandled keys pass through. No persistent input logging.
+
+## Implementation sequence
+1. Pin windows crate compatible with workspace MSRV after checking generated bindings. cdylib moxu-tsf, separate registration utility; stable project-owned CLSID/profile GUID, zh-TW LANGID 0x0404.
+2. Export DllGetClassObject and DllCanUnloadNow with system ABI; IClassFactory CreateInstance rejects aggregation, QueryInterface follows COM identity, LockServer and live objects prevent unload. DllMain no initialization beyond necessary loader-safe work. No panic crosses ABI.
+3. Implement ITfTextInputProcessorEx (including base Activate/Deactivate), ITfKeyEventSink. Retain thread manager/client ID only while active; AdviseKeyEventSink then Unadvise on teardown; unwind partial activation. Thread-affine state, no raw COM pointers across threads; avoid locks across callbacks.
+4. OnTestKeyDown/Up pure eligibility, OnKeyDown handles only supported keys; use ITfContext::RequestEditSession, check both request and session HRESULT. ITfEditSession uses granted TfEditCookie only. Start composition via ITfContextComposition; update range and selection under write session; EndComposition on commit. Esc removes only owned preedit then ends. ITfCompositionSink handles external termination. No document mutation outside edit session.
+5. Track context identity and generation; invalidate on focus loss/external edit/deactivation. Async results never commit stale context. Fail open before mutation; after partial mutation reconcile rather than replay key. Password/restricted fields bypass prototype.
+6. Registration tool tests HKCU COM InprocServer32 with Apartment threading and absolute DLL path; ITfInputProcessorProfiles Register/AddLanguageProfile and ITfCategoryMgr keyboard category; verify actual per-user permissions, no silent elevation. Record exact changes and rollback reverse order. Remove only owned GUID entries; no deletion of unrelated profiles. Registration may require alternate supported API/permissions; report before changing install decision.
+7. Build x86_64-pc-windows-msvc; inspect exports with dumpbin; test real Win11 Notepad then browser/Office/Electron where available. CI Windows Server is compile/smoke only.
+
+## Evidence matrix
+T01 build locked + fmt/clippy/test; T02 exports and class factory invalid CLSID/aggregation; T03 register standard user and enumerate profile; T04 switch IME and activate; T05 preedit a,b and Enter commit exactly once; T06 Esc removes only preedit; T07 unhandled keys pass; T08 focus/context switch and external termination no stale write; T09 repeated activation/deactivation and server lock accounting; T10 unregister and restart host, profile gone; T11 password bypass; T12 failure injection edit session denied, no swallowed unrelated keys. Record OS build, host version/bitness, commit, command, expected/actual, HRESULT, logs without text, PASS/FAIL/NOT RUN. Gate requires T01–T12 evidence or explicit approved scope exception. No real Windows evidence yet.
+
+## References to verify during implementation
+Microsoft Learn: https://learn.microsoft.com/en-us/windows/win32/tsf/text-services-framework ; https://learn.microsoft.com/en-us/windows/win32/api/msctf/nn-msctf-itftextinputprocessorex ; https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcontext-requesteditsession ; https://learn.microsoft.com/en-us/windows/win32/api/msctf/nn-msctf-itfcomposition ; https://learn.microsoft.com/en-us/windows/win32/api/unknwn/nn-unknwn-iclassfactory . Binding signatures and licensing not yet checked.
