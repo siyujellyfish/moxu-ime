@@ -1,13 +1,71 @@
-name: CI
-on: [push, pull_request]
+name: PR CI
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+  workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: pr-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
-  core:
-    runs-on: windows-latest
+  classify:
+    if: github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.diff.outputs.docs_only }}
     steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
-      - run: cargo +stable fmt --all -- --check
-      - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo +stable test --workspace --locked
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          docs_only=false
+          if [ -n "$BASE" ] && [ -n "$HEAD" ]; then
+            git diff --check "$BASE...$HEAD"
+            git diff --name-only --no-renames "$BASE...$HEAD" > changes.txt
+            if [ -s changes.txt ] && ! grep -Ev '^(docs/.*\.md|README\.md|CONTRIBUTING\.md|AGENTS\.md)$' changes.txt; then
+              docs_only=true
+            fi
+          fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+  fast:
+    needs: classify
+    if: needs.classify.outputs.docs_only != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-rust-1.85.1-${{ hashFiles('**/Cargo.lock') }}
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --workspace --release --locked
+  pr-gate:
+    if: always() && (github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft)
+    needs: [classify, fast]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          CLASSIFY: ${{ needs.classify.result }}
+          FAST: ${{ needs.fast.result }}
+          DOCS_ONLY: ${{ needs.classify.outputs.docs_only }}
+        run: |
+          test "$CLASSIFY" = success
+          if [ "$DOCS_ONLY" = true ]; then
+            test "$FAST" = skipped
+          else
+            test "$FAST" = success
+          fi
