@@ -281,7 +281,11 @@ impl Lexicon {
     /// No offset arithmetic overflow, and each response is bounded to 64 entries.
     pub fn lookup_page(&self, mode: Mode, key: &str, offset: usize, limit: usize) -> Page<'_> {
         let Some(node) = self.node_for(mode, key) else {
-            return Page { total: 0, next_offset: None, entries: Vec::new() };
+            return Page {
+                total: 0,
+                next_offset: None,
+                entries: Vec::new(),
+            };
         };
         let ids = &self.nodes[node].entries;
         let total = ids.len();
@@ -290,7 +294,10 @@ impl Lexicon {
         Page {
             total,
             next_offset: (end > start && end < total).then_some(end),
-            entries: ids[start..end].iter().map(|&id| &self.entries[id]).collect(),
+            entries: ids[start..end]
+                .iter()
+                .map(|&id| &self.entries[id])
+                .collect(),
         }
     }
 
@@ -403,7 +410,11 @@ mod tests {
     fn all_ranked_homophones_are_pageable() {
         let mut tsv = String::new();
         for i in 0..804u32 {
-            tsv.push_str(&format!("pinyin\tming\t{}\t{}\n", char::from_u32(0x4e00 + i).unwrap(), i % 7));
+            tsv.push_str(&format!(
+                "pinyin\tming\t{}\t{}\n",
+                char::from_u32(0x4e00 + i).unwrap(),
+                i % 7
+            ));
         }
         let d = Lexicon::from_tsv(&tsv).unwrap();
         let mut offset = 0;
@@ -419,15 +430,35 @@ mod tests {
             }
         }
         assert_eq!(all.len(), 804);
-        assert_eq!(all.iter().map(|e| &e.surface).collect::<BTreeSet<_>>().len(), 804);
+        assert_eq!(
+            all.iter()
+                .map(|e| &e.surface)
+                .collect::<BTreeSet<_>>()
+                .len(),
+            804
+        );
         assert!(all.windows(2).all(|w| w[0].score > w[1].score
             || (w[0].score == w[1].score && w[0].surface < w[1].surface)));
         assert_eq!(d.lookup(Mode::Pinyin, "ming", 64), all[..64]);
         let rebuilt = Lexicon::from_binary(&d.to_binary()).unwrap();
-        assert_eq!(rebuilt.lookup_page(Mode::Pinyin, "ming", 800, 16).entries, all[800..]);
-        assert!(d.lookup_page(Mode::Pinyin, "ming", usize::MAX, usize::MAX).entries.is_empty());
-        assert_eq!(d.lookup_page(Mode::Pinyin, "ming", 0, usize::MAX).entries.len(), 64);
-        assert!(d.lookup_page(Mode::Pinyin, "ming", 0, 0).next_offset.is_none());
+        assert_eq!(
+            rebuilt.lookup_page(Mode::Pinyin, "ming", 800, 16).entries,
+            all[800..]
+        );
+        assert!(d
+            .lookup_page(Mode::Pinyin, "ming", usize::MAX, usize::MAX)
+            .entries
+            .is_empty());
+        assert_eq!(
+            d.lookup_page(Mode::Pinyin, "ming", 0, usize::MAX)
+                .entries
+                .len(),
+            64
+        );
+        assert!(d
+            .lookup_page(Mode::Pinyin, "ming", 0, 0)
+            .next_offset
+            .is_none());
         assert_eq!(d.lookup_page(Mode::Zhuyin, "ming", 0, 16).total, 0);
     }
 

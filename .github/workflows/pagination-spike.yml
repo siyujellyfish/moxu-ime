@@ -33,13 +33,6 @@ jobs:
           git fetch --no-tags origin "$EVENT_REF"
           git checkout --detach "$EXPECTED"
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-      - name: Normalize prototype for review
-        shell: bash
-        run: |
-          cargo fmt --all
-          git diff --check
-          printf 'FMT_FILE_BEGIN crates/moxu-core/src/lexicon.rs\n'
-          base64 -w0 crates/moxu-core/src/lexicon.rs
-          printf '\nFMT_FILE_END\n'
+      - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
