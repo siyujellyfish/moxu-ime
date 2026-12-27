@@ -253,6 +253,15 @@ impl Lexicon {
         self.entries.iter()
     }
 
+    /// One-based row identity for this exact immutable dictionary only.
+    /// A resource generation must change whenever canonical rows change.
+    pub fn entry_id(&self, entry: &Entry) -> Option<u32> {
+        self.entries
+            .binary_search(entry)
+            .ok()
+            .and_then(|index| u32::try_from(index + 1).ok())
+    }
+
     fn node_for(&self, mode: Mode, key: &str) -> Option<usize> {
         if key.len() > MAX_KEY {
             return None;
