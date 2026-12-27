@@ -3,9 +3,10 @@
 mod transport {
     use moxu_core::{
         input::{Engine, InputMode},
-        lexicon::Lexicon,
+        lexicon::{Lexicon, Mode},
     };
     use moxu_ipc_spike::{
+        paging,
         query::{accept, reply, Query},
         Frame,
     };
@@ -280,6 +281,28 @@ mod transport {
                 std::thread::sleep(Duration::from_millis(100));
                 std::process::exit(0);
             }
+            "client-page" => {
+                let mut q = paging::Request {
+                    revision: 2, generation: 7, mode: Mode::Pinyin,
+                    key: "ming".into(), offset: 0, limit: 16,
+                };
+                let mut all = std::collections::BTreeSet::new();
+                for id in 1..=51 {
+                    q.encode(id)?.write_to(&mut file)?;
+                    let response = Frame::read_from(&mut file)?;
+                    assert!(paging::accept(&response,id,&q,3,7).is_err());
+                    assert!(paging::accept(&response,id,&q,2,8).is_err());
+                    let page = paging::accept(&response,id,&q,2,7)?;
+                    assert_eq!(page.total,804);
+                    for item in page.entries { assert!(all.insert(item.surface)); }
+                    match page.next_offset {
+                        Some(next) => q.offset=next,
+                        None => { assert_eq!(id,51); break; }
+                    }
+                }
+                assert_eq!(all.len(),804);
+                println!("804 distinct exact candidates across 51 pipe pages: PASS");
+            }
             "client-query" => {
                 let mut micros = Vec::new();
                 let cases = [
@@ -355,6 +378,7 @@ mod transport {
             "client-crash",
             "client",
             "client-query",
+            "client-page",
         ] {
             let mut pipe = Pipe::create(&name, &sid)?;
             let mut child = ChildGuard(
@@ -371,6 +395,17 @@ mod transport {
             } else {
                 NORMAL
             });
+            if mode == "client-page" {
+                let lex = paging::fixture()?;
+                for id in 1..=51 {
+                    pipe.reset_deadline(NORMAL);
+                    let request = Frame::read_from(&mut pipe)?;
+                    if request.request_id != id { return Err("unexpected paging ID".into()); }
+                    paging::reply(&request,&lex,7)?.write_to(&mut pipe)?;
+                }
+                assert!(child.0.wait()?.success());
+                continue;
+            }
             if mode == "client-query" {
                 for id in 1..=100 {
                     pipe.reset_deadline(NORMAL);
