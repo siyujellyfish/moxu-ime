@@ -376,16 +376,18 @@ mod transport {
                         assert!(popup.fixture_click_candidate(stamp, 16).is_none());
                         assert!(popup.visible());
                         assert!(popup
-                            .fixture_click_at(stamp, POINT { x: -1, y: -1 })
+                            .fixture_post_click_at(stamp, POINT { x: -1, y: -1 })
                             .is_none());
                         assert!(popup.visible());
+                        assert!(popup.fixture_post_drag_candidates(stamp, 2, 3).is_none());
+                        assert!(popup.visible());
                         let intent = popup
-                            .fixture_click_candidate(stamp, 3)
+                            .fixture_post_click_candidate(stamp, 3)
                             .ok_or("missing mouse selection")?;
                         assert_eq!(intent.absolute_index, 803);
                         assert!(popup.take_mouse_intent(stamp).is_none());
                         assert!(!popup.visible());
-                        println!("WM_MOUSEACTIVATE MA_NOACTIVATE + WM_LBUTTONUP hit-test: outside/invalid rejected, absolute index 803 single-use: PASS");
+                        println!("queued WM_LBUTTONDOWN/UP + capture-aware pump: outside/invalid/drag-mismatch rejected, absolute index 803 single-use: PASS");
                     }
                     for item in page.entries {
                         assert!(all.insert(item.surface));

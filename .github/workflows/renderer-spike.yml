@@ -1,7 +1,7 @@
-name: Native candidate mouse selection
+name: Native candidate message pump
 on:
   push:
-    branches: [work/candidate-mouse]
+    branches: [work/ui-message-pump]
     paths:
       - 'spikes/ipc/**'
       - 'spikes/native-ui/**'

@@ -13,6 +13,7 @@ thread_local! {
     static RENDERER: RefCell<Renderer> = RefCell::new(Renderer::default());
     static ACTIVE_MODEL: RefCell<Option<Model>> = const { RefCell::new(None) };
     static CLICKED_INDEX: Cell<Option<u32>> = const { Cell::new(None) };
+    static CLICK_ARMED: Cell<Option<u32>> = const { Cell::new(None) };
     static SELECTED_INDEX: Cell<Option<u32>> = const { Cell::new(None) };
 }
 use windows::Win32::{
@@ -283,7 +284,7 @@ unsafe extern "system" fn window_proc(
     match msg {
         // Do not activate the popup, but allow its mouse messages to be delivered.
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        WM_LBUTTONUP => {
+        WM_LBUTTONDOWN => {
             let packed = lparam.0 as u32;
             let point = POINT {
                 x: (packed as u16 as i16) as i32,
@@ -303,9 +304,55 @@ unsafe extern "system" fn window_proc(
             } else {
                 None
             };
+            CLICK_ARMED.with(|armed| armed.set(index));
+            CLICKED_INDEX.with(|clicked| clicked.set(None));
+            SELECTED_INDEX.with(|selected| selected.set(index));
+            if index.is_some() {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+            }
+            let _ = InvalidateRect(Some(hwnd), None, false);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let armed = CLICK_ARMED.with(Cell::take);
+            if armed.is_some() {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+            }
+            let packed = lparam.0 as u32;
+            let point = POINT {
+                x: (packed as u16 as i16) as i32,
+                y: ((packed >> 16) as u16 as i16) as i32,
+            };
+            let model = ACTIVE_MODEL.with(|active| active.borrow().clone());
+            let mut client = RECT::default();
+            let released = if let Some(model) = model {
+                if GetClientRect(hwnd, &mut client).is_ok() {
+                    let dpi = GetDpiForWindow(hwnd);
+                    scale_dip(24, dpi).and_then(|header| {
+                        hit_test_candidate(client, point, model.orientation, model.count, header)
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let index = (armed == released).then_some(released).flatten();
             CLICKED_INDEX.with(|clicked| clicked.set(index));
             SELECTED_INDEX.with(|selected| selected.set(index));
             let _ = InvalidateRect(Some(hwnd), None, false);
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            CLICK_ARMED.with(|armed| armed.set(None));
+            SELECTED_INDEX.with(|selected| selected.set(None));
+            LRESULT(0)
+        }
+        WM_CANCELMODE => {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+            CLICK_ARMED.with(|armed| armed.set(None));
+            CLICKED_INDEX.with(|clicked| clicked.set(None));
+            SELECTED_INDEX.with(|selected| selected.set(None));
             LRESULT(0)
         }
         WM_DPICHANGED => {
@@ -435,6 +482,12 @@ impl Popup {
         self.model = None;
         ACTIVE_MODEL.with(|active| *active.borrow_mut() = None);
         CLICKED_INDEX.with(|clicked| clicked.set(None));
+        if CLICK_ARMED.with(Cell::take).is_some() {
+            unsafe {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+            }
+        }
+        CLICK_ARMED.with(|armed| armed.set(None));
         SELECTED_INDEX.with(|selected| selected.set(None));
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -628,6 +681,107 @@ impl Popup {
         self.select(current, index)
     }
 
+    /// Dispatch only this popup's queued messages. Other windows' messages remain
+    /// in the host queue. Call on the HWND-owning thread and consume the one-shot intent.
+    pub fn pump_messages(&mut self, current: Stamp) -> Option<Intent> {
+        unsafe {
+            let mut message = MSG::default();
+            while PeekMessageW(&mut message, Some(self.hwnd), 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&message);
+                DispatchMessageW(&message);
+                if let Some(intent) = self.take_mouse_intent(current) {
+                    return Some(intent);
+                }
+            }
+        }
+        None
+    }
+
+    /// Post down/up messages to the HWND queue and dispatch them through the real WndProc.
+    /// This fixture validates queue delivery, not physical mouse input.
+    pub fn fixture_post_click_points(
+        &mut self,
+        current: Stamp,
+        down: POINT,
+        up: POINT,
+    ) -> Option<Intent> {
+        let before = unsafe { GetForegroundWindow() };
+        if unsafe { SendMessageW(self.hwnd, WM_MOUSEACTIVATE, None, None).0 }
+            != MA_NOACTIVATE as isize
+        {
+            return None;
+        }
+        let pack = |point: POINT| {
+            let value = (point.x as u16 as u32) | ((point.y as u16 as u32) << 16);
+            LPARAM(value as isize)
+        };
+        unsafe {
+            PostMessageW(Some(self.hwnd), WM_LBUTTONDOWN, WPARAM(1), pack(down)).ok()?;
+            PostMessageW(Some(self.hwnd), WM_LBUTTONUP, WPARAM(0), pack(up)).ok()?;
+        }
+        let intent = self.pump_messages(current);
+        if unsafe { GetForegroundWindow() } != before {
+            self.hide();
+            return None;
+        }
+        intent
+    }
+
+    pub fn fixture_post_click_at(&mut self, current: Stamp, point: POINT) -> Option<Intent> {
+        self.fixture_post_click_points(current, point, point)
+    }
+
+    pub fn fixture_post_click_candidate(
+        &mut self,
+        current: Stamp,
+        local_index: u32,
+    ) -> Option<Intent> {
+        let model = self.model.as_ref()?;
+        model.selection(current, local_index)?;
+        let mut client = RECT::default();
+        unsafe {
+            GetClientRect(self.hwnd, &mut client).ok()?;
+        }
+        let header = scale_dip(24, unsafe { GetDpiForWindow(self.hwnd) })?;
+        let cell = candidate_cell(client, model.orientation, model.count, header, local_index)?;
+        self.fixture_post_click_at(
+            current,
+            POINT {
+                x: cell.left + (cell.right - cell.left) / 2,
+                y: cell.top + (cell.bottom - cell.top) / 2,
+            },
+        )
+    }
+
+    pub fn fixture_post_drag_candidates(
+        &mut self,
+        current: Stamp,
+        down_index: u32,
+        up_index: u32,
+    ) -> Option<Intent> {
+        let model = self.model.as_ref()?;
+        model.selection(current, down_index)?;
+        model.selection(current, up_index)?;
+        let mut client = RECT::default();
+        unsafe {
+            GetClientRect(self.hwnd, &mut client).ok()?;
+        }
+        let header = scale_dip(24, unsafe { GetDpiForWindow(self.hwnd) })?;
+        let down = candidate_cell(client, model.orientation, model.count, header, down_index)?;
+        let up = candidate_cell(client, model.orientation, model.count, header, up_index)?;
+        self.fixture_post_click_points(
+            current,
+            POINT {
+                x: down.left + (down.right - down.left) / 2,
+                y: down.top + (down.bottom - down.top) / 2,
+            },
+            POINT {
+                x: up.left + (up.right - up.left) / 2,
+                y: up.top + (up.bottom - up.top) / 2,
+            },
+        )
+    }
+
     /// Fixture-only synchronous click. It exercises WM_MOUSEACTIVATE and the real
     /// WndProc hit-test without pretending to validate an external app's message pump.
     pub fn fixture_click_at(&mut self, current: Stamp, point: POINT) -> Option<Intent> {
@@ -639,6 +793,12 @@ impl Popup {
         }
         let packed = (point.x as u16 as u32) | ((point.y as u16 as u32) << 16);
         unsafe {
+            SendMessageW(
+                self.hwnd,
+                WM_LBUTTONDOWN,
+                Some(WPARAM(1)),
+                Some(LPARAM(packed as isize)),
+            );
             SendMessageW(
                 self.hwnd,
                 WM_LBUTTONUP,
