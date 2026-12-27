@@ -101,7 +101,10 @@ impl Default for Store {
 impl Store {
     /// Non-blocking read. Caller retains its last valid snapshot on Busy.
     pub fn snapshot(&self) -> Result<Arc<Snapshot>, LoadError> {
-        self.current.try_read().map(|s| Arc::clone(&s)).map_err(|_| LoadError::Busy)
+        self.current
+            .try_read()
+            .map(|s| Arc::clone(&s))
+            .map_err(|_| LoadError::Busy)
     }
 
     /// Single-owner reload worker only. No filesystem read while holding the lock.
@@ -112,8 +115,14 @@ impl Store {
         if current.settings == next {
             return Ok(false);
         }
-        let revision = current.revision.checked_add(1).ok_or(LoadError::Exhausted)?;
-        *current = Arc::new(Snapshot { revision, settings: next });
+        let revision = current
+            .revision
+            .checked_add(1)
+            .ok_or(LoadError::Exhausted)?;
+        *current = Arc::new(Snapshot {
+            revision,
+            settings: next,
+        });
         Ok(true)
     }
 
@@ -121,7 +130,8 @@ impl Store {
     /// Invoke only from the settings worker, not from TSF callbacks.
     pub fn reload_file(&self, path: &Path) -> Result<bool, LoadError> {
         let mut bytes = Vec::new();
-        File::open(path).and_then(|file| file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes))
+        File::open(path)
+            .and_then(|file| file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes))
             .map_err(|_: io::Error| LoadError::Io)?;
         self.reload_bytes(&bytes)
     }
@@ -136,7 +146,10 @@ mod tests {
     #[test]
     fn defaults_roundtrip_and_noop() {
         let text = toml::to_string(&Settings::default()).unwrap();
-        assert_eq!(Settings::parse(text.as_bytes()).unwrap(), Settings::default());
+        assert_eq!(
+            Settings::parse(text.as_bytes()).unwrap(),
+            Settings::default()
+        );
         let store = Store::default();
         assert!(!store.reload_bytes(VALID.as_bytes()).unwrap());
         assert_eq!(store.snapshot().unwrap().revision, 1);
@@ -158,7 +171,10 @@ mod tests {
             assert!(store.reload_bytes(bad.as_bytes()).is_err());
             assert!(Arc::ptr_eq(&before, &store.snapshot().unwrap()));
         }
-        assert_eq!(store.reload_bytes(&vec![0; MAX_BYTES + 1]), Err(LoadError::Oversized));
+        assert_eq!(
+            store.reload_bytes(&vec![0; MAX_BYTES + 1]),
+            Err(LoadError::Oversized)
+        );
         assert_eq!(store.reload_bytes(&[255]), Err(LoadError::Invalid));
     }
 
@@ -166,7 +182,9 @@ mod tests {
     fn old_snapshot_remains_valid() {
         let store = Store::default();
         let before = store.snapshot().unwrap();
-        let updated = VALID.replace("horizontal", "vertical").replace("page_size = 9", "page_size = 6");
+        let updated = VALID
+            .replace("horizontal", "vertical")
+            .replace("page_size = 9", "page_size = 6");
         assert!(store.reload_bytes(updated.as_bytes()).unwrap());
         let next = store.snapshot().unwrap();
         assert_eq!(next.revision, 2);
@@ -192,7 +210,7 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let path = root.join("settings.toml");
         let store = Store::default();
-        let result = (|| {
+        {
             assert_eq!(store.reload_file(&path), Err(LoadError::Io));
             std::fs::write(&path, VALID.replace("page_size = 9", "page_size = 7")).unwrap();
             assert!(store.reload_file(&path).unwrap());
@@ -201,9 +219,7 @@ mod tests {
             assert_eq!(store.snapshot().unwrap().settings.page_size, 7);
             std::fs::write(&path, vec![0; MAX_BYTES + 1]).unwrap();
             assert_eq!(store.reload_file(&path), Err(LoadError::Oversized));
-            Ok::<(), io::Error>(())
-        })();
+        }
         std::fs::remove_dir_all(root).unwrap();
-        result.unwrap();
     }
 }

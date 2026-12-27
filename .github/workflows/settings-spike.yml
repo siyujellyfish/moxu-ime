@@ -37,17 +37,6 @@ jobs:
           git fetch --no-tags origin "$EVENT_REF"
           git checkout --detach "$EXPECTED"
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-      - name: Resolve initial dependency lock and inspect formatting
-        shell: bash
-        env:
-          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
-        run: |
-          cargo generate-lockfile --manifest-path spikes/settings/Cargo.toml
-          cat spikes/settings/Cargo.lock
-          cargo fmt --manifest-path spikes/settings/Cargo.toml
-          git diff --check
-          printf 'FMT_FILE_BEGIN spikes/settings/src/lib.rs\n'
-          base64 -w0 spikes/settings/src/lib.rs
-          printf '\nFMT_FILE_END\n'
+      - run: cargo fmt --manifest-path spikes/settings/Cargo.toml -- --check
       - run: cargo clippy --manifest-path spikes/settings/Cargo.toml --all-targets --locked -- -D warnings
       - run: cargo test --manifest-path spikes/settings/Cargo.toml --locked
