@@ -1091,7 +1091,12 @@ mod probe {
                 anchor_out.set(unsafe { caret_screen_rect(&ctx, cookie)? });
                 Ok(())
             })
-            .map_err(|error| Error::new(error.code(), format!("Popup {request_id} layout read: {error}")))?;
+            .map_err(|error| {
+                Error::new(
+                    error.code(),
+                    format!("Popup {request_id} layout read: {error}"),
+                )
+            })?;
             let model = Model::new(
                 stamp,
                 surfaces.len() as u32,
