@@ -639,7 +639,7 @@ impl Popup {
         }
         let packed = (point.x as u16 as u32) | ((point.y as u16 as u32) << 16);
         unsafe {
-            SendMessageW(self.hwnd, WM_LBUTTONUP, WPARAM(0), LPARAM(packed as isize));
+            SendMessageW(self.hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(LPARAM(packed as isize)));
         }
         if unsafe { GetForegroundWindow() } != before {
             self.hide();
