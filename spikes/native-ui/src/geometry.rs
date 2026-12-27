@@ -1,5 +1,6 @@
 //! Pure, deterministic candidate-window scaling and work-area placement.
-use windows::Win32::Foundation::RECT;
+use super::Orientation;
+use windows::Win32::Foundation::{POINT, RECT};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     pub rect: RECT,
@@ -60,6 +61,75 @@ pub fn place(anchor: RECT, work: RECT, width: i32, height: i32, gap: i32) -> Opt
         above_anchor,
     })
 }
+
+/// Candidate hit cells are defined in physical client pixels and exclude the
+/// header. Horizontal mode divides columns; vertical mode divides rows.
+pub fn candidate_cell(
+    client: RECT,
+    orientation: Orientation,
+    count: u32,
+    header_height: i32,
+    index: u32,
+) -> Option<RECT> {
+    if count == 0 || index >= count || header_height < 0 {
+        return None;
+    }
+    let width = client.right.checked_sub(client.left)?;
+    let height = client.bottom.checked_sub(client.top)?;
+    let content_top = client.top.checked_add(header_height)?;
+    if width <= 0 || height <= 0 || content_top >= client.bottom {
+        return None;
+    }
+    let n = i32::try_from(count).ok()?;
+    let i = i32::try_from(index).ok()?;
+    match orientation {
+        Orientation::Horizontal => {
+            let cell_width = width / n;
+            if cell_width <= 0 {
+                return None;
+            }
+            let left = client.left.checked_add(cell_width.checked_mul(i)?)?;
+            let right = if index + 1 == count {
+                client.right
+            } else {
+                left.checked_add(cell_width)?
+            };
+            Some(RECT { left, top: content_top, right, bottom: client.bottom })
+        }
+        Orientation::Vertical => {
+            let cell_height = (client.bottom - content_top) / n;
+            if cell_height <= 0 {
+                return None;
+            }
+            let top = content_top.checked_add(cell_height.checked_mul(i)?)?;
+            let bottom = if index + 1 == count {
+                client.bottom
+            } else {
+                top.checked_add(cell_height)?
+            };
+            Some(RECT { left: client.left, top, right: client.right, bottom })
+        }
+    }
+}
+
+pub fn hit_test_candidate(
+    client: RECT,
+    point: POINT,
+    orientation: Orientation,
+    count: u32,
+    header_height: i32,
+) -> Option<u32> {
+    if point.x < client.left || point.x >= client.right
+        || point.y < client.top || point.y >= client.bottom {
+        return None;
+    }
+    (0..count).find(|index| {
+        candidate_cell(client, orientation, count, header_height, *index)
+            .is_some_and(|cell| point.x >= cell.left && point.x < cell.right
+                && point.y >= cell.top && point.y < cell.bottom)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,6 +141,18 @@ mod tests {
             bottom,
         }
     }
+    #[test]
+    fn maps_horizontal_and_vertical_candidate_cells() {
+        let client=rect(0,0,640,120);
+        assert_eq!(candidate_cell(client,Orientation::Horizontal,4,24,1),Some(rect(160,24,320,120)));
+        assert_eq!(hit_test_candidate(client,POINT{x:240,y:60},Orientation::Horizontal,4,24),Some(1));
+        assert_eq!(hit_test_candidate(client,POINT{x:320,y:20},Orientation::Horizontal,4,24),None);
+        let vertical=rect(0,0,420,160);
+        assert_eq!(candidate_cell(vertical,Orientation::Vertical,4,24,1),Some(rect(0,58,420,92)));
+        assert_eq!(hit_test_candidate(vertical,POINT{x:100,y:70},Orientation::Vertical,4,24),Some(1));
+        assert_eq!(hit_test_candidate(vertical,POINT{x:100,y:160},Orientation::Vertical,4,24),None);
+    }
+
     #[test]
     fn scales_logical_sizes_at_common_dpis() {
         assert_eq!(scale_dip(640, 96), Some(640));

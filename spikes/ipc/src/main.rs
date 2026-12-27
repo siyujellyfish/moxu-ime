@@ -373,9 +373,13 @@ mod transport {
                         assert!(!popup.visible());
                     }
                     if id == 51 {
-                        let intent = popup.select(stamp, 3).ok_or("missing final selection")?;
+                        assert!(popup.fixture_click_candidate(stamp, 16).is_none());
+                        assert!(popup.visible());
+                        assert!(popup.fixture_click_at(stamp, RECT { left: -1, top: -1, right: -1, bottom: -1 }.into()).is_none());
+                        assert!(popup.visible());
+                        let intent = popup.fixture_click_candidate(stamp, 3).ok_or("missing mouse selection")?;
                         assert_eq!(intent.absolute_index, 803);
-                        assert!(popup.select(stamp, 3).is_none());
+                        assert!(popup.take_mouse_intent(stamp).is_none());
                         assert!(!popup.visible());
                     }
                     for item in page.entries {
