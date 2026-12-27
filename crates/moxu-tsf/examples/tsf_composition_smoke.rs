@@ -27,7 +27,10 @@ mod probe {
             CoCreateInstance, CoInitializeEx, CoUninitialize, IDataObject, CLSCTX_INPROC_SERVER,
             COINIT_APARTMENTTHREADED, FORMATETC,
         },
-        UI::{TextServices::*, WindowsAndMessaging::{DispatchMessageW, TranslateMessage, MSG, PM_REMOVE, WM_QUIT}},
+        UI::{
+            TextServices::*,
+            WindowsAndMessaging::{DispatchMessageW, TranslateMessage, MSG, PM_REMOVE, WM_QUIT},
+        },
     };
     use windows_core::{
         implement, Error, IUnknown, Interface, Ref, Result, BOOL, GUID, HRESULT, PCWSTR, PWSTR,
@@ -834,7 +837,10 @@ mod probe {
 
     // Only this disposable fixture owns the entire thread message queue.
     // Production TSF callbacks must return without a nested wait/pump.
-    unsafe fn await_fixture_edit(manager: &ITfThreadMgr, ticket: &EditTicket) -> Result<EditStatus> {
+    unsafe fn await_fixture_edit(
+        manager: &ITfThreadMgr,
+        ticket: &EditTicket,
+    ) -> Result<EditStatus> {
         let pump: ITfMessagePump = manager.cast()?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while ticket.status() == EditStatus::Pending && std::time::Instant::now() < deadline {
@@ -1140,7 +1146,9 @@ mod probe {
                 if !comp.caret_at_end(&at, cookie)? {
                     return Ok(false);
                 }
-                let Some(surface) = state.borrow_mut().select(intent.stamp.revision, intent.absolute_index as usize)
+                let Some(surface) = state
+                    .borrow_mut()
+                    .select(intent.stamp.revision, intent.absolute_index as usize)
                 else {
                     return Ok(false);
                 };
@@ -1152,7 +1160,9 @@ mod probe {
             }))
         };
         let submit = |intent: Intent| -> Result<bool> {
-            let Some(action) = prepare(intent) else { return Ok(false); };
+            let Some(action) = prepare(intent) else {
+                return Ok(false);
+            };
             let done = Rc::new(Cell::new(false));
             let result = done.clone();
             edit(context, tid, move |cookie| {
@@ -1201,39 +1211,59 @@ mod probe {
         {
             return Err(fail(E_UNEXPECTED));
         }
+        println!("Async selection fixture: prior stale and denied checks passed");
         let (stamp, index) = show(&mut popup, 3)?;
-        let selected = popup.fixture_post_click_candidate(stamp, index)
+        println!("Async selection fixture: cancellation popup visible");
+        let selected = popup
+            .fixture_post_click_candidate(stamp, index)
             .ok_or_else(|| fail(E_UNEXPECTED))?;
+        println!("Async selection fixture: queued mouse hit resolved");
         let cancelled = queue(selected)?;
-        if cancelled.status() != EditStatus::Pending || !cancelled.cancel()
-            || data.borrow().text != text || state.borrow().snapshot() != snapshot {
+        println!("Async cancellation initial status: {:?}", cancelled.status());
+        if cancelled.status() != EditStatus::Pending
+            || !cancelled.cancel()
+            || data.borrow().text != text
+            || state.borrow().snapshot() != snapshot
+        {
             return Err(fail(E_UNEXPECTED));
         }
 
+        println!("Async cancellation before grant: PASS");
         let (stamp, index) = show(&mut popup, 4)?;
-        let selected = popup.fixture_post_click_candidate(stamp, index)
+        let selected = popup
+            .fixture_post_click_candidate(stamp, index)
             .ok_or_else(|| fail(E_UNEXPECTED))?;
         let stale_focus = queue(selected)?;
+        println!("Async focus initial status: {:?}", stale_focus.status());
         if stale_focus.status() != EditStatus::Pending {
             return Err(fail(E_UNEXPECTED));
         }
         focus.set(false);
         let outcome = await_fixture_edit(manager, &stale_focus)?;
+        println!("Async stale-focus callback outcome: {outcome:?}");
         focus.set(true);
-        if outcome != EditStatus::Skipped || data.borrow().text != text
-            || state.borrow().snapshot() != snapshot {
+        if outcome != EditStatus::Skipped
+            || data.borrow().text != text
+            || state.borrow().snapshot() != snapshot
+        {
             return Err(fail(E_UNEXPECTED));
         }
 
+        println!("Async stale focus no mutation: PASS");
         let (stamp, index) = show(&mut popup, 5)?;
-        let selected = popup.fixture_post_click_candidate(stamp, index)
+        let selected = popup
+            .fixture_post_click_candidate(stamp, index)
             .ok_or_else(|| fail(E_UNEXPECTED))?;
         let applied = queue(selected)?;
+        println!("Async selection initial status: {:?}", applied.status());
         if applied.status() != EditStatus::Pending
-            || data.borrow().text != text || state.borrow().snapshot() != snapshot
-            || popup.visible() || popup.select(stamp, index).is_some()
+            || data.borrow().text != text
+            || state.borrow().snapshot() != snapshot
+            || popup.visible()
+            || popup.select(stamp, index).is_some()
             || await_fixture_edit(manager, &applied)? != EditStatus::Applied
-            || slot.borrow().is_some() || !state.borrow().snapshot().raw.is_empty()
+            || slot.borrow().is_some()
+            || !state.borrow().snapshot().raw.is_empty()
             || cancelled.status() != EditStatus::Cancelled
         {
             return Err(fail(E_UNEXPECTED));

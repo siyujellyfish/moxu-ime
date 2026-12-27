@@ -130,7 +130,10 @@ pub unsafe fn request_async_write(
     let hr = context.RequestEditSession(client_id, &session, TF_ES_ASYNC | TF_ES_READWRITE)?;
     hr.ok()?;
     if hr != TF_S_ASYNC {
-        return Err(Error::from_hresult(E_UNEXPECTED));
+        return Err(Error::new(
+            E_UNEXPECTED,
+            format!("Unexpected async scheduling result {hr:?}; status {:?}", ticket.status()),
+        ));
     }
     Ok(ticket)
 }
