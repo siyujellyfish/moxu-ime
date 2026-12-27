@@ -1,6 +1,6 @@
 # Phase 2.1 / W02 — Rust TSF feasibility protocol
 
-Status: DESIGN, no Windows execution evidence. Independent branch from main; synchronize after workflow PR before opening ready PR.
+Status: PARTIAL, Windows Server CI runtime evidence below. Real Windows 11 desktop/profile and privacy gates remain open.
 
 ## Scope
 Windows 11 x64 desktop, native in-process COM DLL using windows-rs. No GPUI, IPC, dictionaries or NMT in this spike. Test-only fixed composition (a → ㄅ, b → ㄆ, Enter commit, Esc cancel); not final keyboard layout. Unhandled keys pass through. No persistent input logging.
@@ -31,3 +31,5 @@ Root workspace build and passive sink bindings pass in 51954229576 (c3cbd65). Th
 Run 51955403357 (ba97b04) passed 7 workspace tests, system COM/profile query, DLL exports and actual independent-process LoadLibraryExW / aggregation / lock / unload checks. T02 is supported by runtime evidence. Added owned composition wrapper with empty-range guard, termination callback and poison-on-mutation-failure. Not connected to key interception; selection/caret, focus/eligibility, host edits and rollback require actual integration. References: https://learn.microsoft.com/en-us/windows/win32/tsf/compositions ; https://microsoft.github.io/windows-docs-rs/doc/windows/Win32/UI/TextServices/struct.ITfRange.html ; https://microsoft.github.io/windows-docs-rs/doc/windows/Win32/UI/TextServices/trait.ITfCompositionSink_Impl.html .
 
 Run 52028204827 passed the Composition wrapper build. Added isolated ITextStoreACP test host with bounded UTF-16 buffer and actual TSF manager / RequestEditSession. Commit and cancel must preserve pre-existing synthetic text. No keyboard hook, real profile or third-party host, and no claimed result before CI. Test-only lock implementation intentionally rejects nested/async requests; not an application text store for production. Source: https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcontext-requesteditsession ; https://microsoft.github.io/windows-docs-rs/doc/windows/Win32/UI/TextServices/trait.ITextStoreACP_Impl.html .
+
+Run 52029226042 at cbf7a1f passed real TSF manager synthetic document commit and cancellation preserving preceding text. Next batch tests multiple independent edit sessions, context-owner termination and stale write rejection, and denied lock. No actual user keystrokes. https://learn.microsoft.com/en-us/windows/win32/api/msctf/nf-msctf-itfcontextownercompositionservices-terminatecomposition .

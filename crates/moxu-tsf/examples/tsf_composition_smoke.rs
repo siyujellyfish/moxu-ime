@@ -45,6 +45,7 @@ mod probe {
         data: Rc<RefCell<Data>>,
         sink: RefCell<Option<ITextStoreACPSink>>,
         locked: Cell<u32>,
+        deny_lock: Rc<Cell<bool>>,
     }
     impl MemoryStore_Impl {
         fn require(&self, write: bool) -> Result<()> {
@@ -86,7 +87,7 @@ mod probe {
         }
         fn RequestLock(&self, flags: u32) -> Result<HRESULT> {
             // This bounded test host has no asynchronous queue or nested edit requests.
-            if self.locked.get() != 0 { return Ok(TS_E_SYNCHRONOUS); }
+            if self.locked.get() != 0 || self.deny_lock.get() { return Ok(TS_E_SYNCHRONOUS); }
             let sink = self.sink.try_borrow().map_err(|_| fail(E_UNEXPECTED))?
                 .as_ref().ok_or_else(|| fail(E_UNEXPECTED))?.clone();
             let access = flags & TS_LF_READWRITE.0;
@@ -231,7 +232,8 @@ mod probe {
             let doc = manager.CreateDocumentMgr()?;
             let data = Rc::new(RefCell::new(Data { text: "前".encode_utf16().collect(),
                 selection: TS_SELECTION_ACP { acpStart:1, acpEnd:1, style: TS_SELECTIONSTYLE { ase:TS_AE_END, fInterimChar:BOOL(0) } } }));
-            let store: ITextStoreACP = MemoryStore { data:data.clone(), sink:RefCell::new(None), locked:Cell::new(0) }.into();
+            let deny_lock = Rc::new(Cell::new(false));
+            let store: ITextStoreACP = MemoryStore { data:data.clone(), sink:RefCell::new(None), locked:Cell::new(0), deny_lock:deny_lock.clone() }.into();
             let mut context = None;
             let mut owner_cookie = 0;
             doc.CreateContext(tid,0,&store,&mut context,&mut owner_cookie)?;
@@ -259,6 +261,65 @@ mod probe {
                 })?;
                 if String::from_utf16_lossy(&data.borrow().text) != "前ㄅㄆ" { return Err(fail(E_UNEXPECTED)); }
                 println!("Real TSF synthetic document cancel preserves preceding text: PASS");
+                // Maintain the same owned composition across separate granted edit sessions.
+                let slot = Rc::new(RefCell::new(None::<Composition>));
+                let ctx = context.clone();
+                let saved = slot.clone();
+                edit(&context,tid,move |cookie| {
+                    let mut composition = Composition::start(&ctx,&ctx.GetEnd(cookie)?,cookie)?;
+                    composition.replace(cookie,"ㄇ")?;
+                    *saved.borrow_mut() = Some(composition);
+                    Ok(())
+                })?;
+                let saved = slot.clone();
+                edit(&context,tid,move |cookie| {
+                    saved.borrow_mut().as_mut().ok_or_else(|| fail(E_UNEXPECTED))?.replace(cookie,"ㄇㄈ")
+                })?;
+                if String::from_utf16_lossy(&data.borrow().text) != "前ㄅㄆㄇㄈ" { return Err(fail(E_UNEXPECTED)); }
+                let saved = slot.clone();
+                edit(&context,tid,move |cookie| {
+                    saved.borrow_mut().take().ok_or_else(|| fail(E_UNEXPECTED))?.cancel(cookie)
+                })?;
+                if String::from_utf16_lossy(&data.borrow().text) != "前ㄅㄆ" { return Err(fail(E_UNEXPECTED)); }
+                println!("Real TSF multi-session composition update/cancel: PASS");
+
+                // A context-owner termination invokes the composition sink outside our edit callback.
+                let ctx = context.clone();
+                let saved = slot.clone();
+                edit(&context,tid,move |cookie| {
+                    let mut composition = Composition::start(&ctx,&ctx.GetEnd(cookie)?,cookie)?;
+                    composition.replace(cookie,"ㄉ")?;
+                    *saved.borrow_mut() = Some(composition);
+                    Ok(())
+                })?;
+                let owner: ITfContextOwnerCompositionServices = context.cast()?;
+                owner.TerminateComposition(None::<&ITfCompositionView>)?;
+                if slot.borrow().as_ref().ok_or_else(|| fail(E_UNEXPECTED))?.is_active() {
+                    return Err(fail(E_UNEXPECTED));
+                }
+                let snapshot = data.borrow().text.clone();
+                let saved = slot.clone();
+                edit(&context,tid,move |cookie| {
+                    let mut comp = saved.borrow_mut().take().ok_or_else(|| fail(E_UNEXPECTED))?;
+                    if comp.replace(cookie,"stale").is_ok() { return Err(fail(E_UNEXPECTED)); }
+                    comp.cancel(cookie)?;
+                    Ok(())
+                })?;
+                if data.borrow().text != snapshot { return Err(fail(E_UNEXPECTED)); }
+                println!("Real TSF external termination blocks stale update/cancel: PASS");
+
+                deny_lock.set(true);
+                let called = Rc::new(Cell::new(false));
+                let observed = called.clone();
+                let denied = edit(&context,tid,move |_| {
+                    observed.set(true);
+                    Ok(())
+                });
+                deny_lock.set(false);
+                if denied.is_ok() || called.get() || data.borrow().text != snapshot {
+                    return Err(fail(E_UNEXPECTED));
+                }
+                println!("Real TSF denied edit session leaves document untouched: PASS");
                 Ok(())
             })();
             let cleanup = doc.Pop(TF_POPF_ALL);
