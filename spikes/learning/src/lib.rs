@@ -139,7 +139,8 @@ impl Learning {
             return Ok(0);
         }
         validate(id, day)?;
-        let old: Option<(u32, u32)> = self.db
+        let old: Option<(u32, u32)> = self
+            .db
             .query_row(
                 "SELECT count,day FROM learned WHERE generation=?1 AND candidate=?2",
                 params![id.generation, id.id],
@@ -161,7 +162,10 @@ impl Learning {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ID: CandidateId = CandidateId { generation: 1, id: 7 };
+    const ID: CandidateId = CandidateId {
+        generation: 1,
+        id: 7,
+    };
 
     fn memory() -> Learning {
         Learning::init(Connection::open_in_memory().unwrap()).unwrap()
@@ -170,26 +174,40 @@ mod tests {
     #[test]
     fn sensitive_and_disabled_never_record_or_score() {
         let mut l = memory();
-        let bad = CandidateId { generation: 0, id: 0 };
-        for (enabled, context) in [(false, Context::Allowed), (true, Context::Sensitive), (true, Context::Unknown)] {
+        let bad = CandidateId {
+            generation: 0,
+            id: 0,
+        };
+        for (enabled, context) in [
+            (false, Context::Allowed),
+            (true, Context::Sensitive),
+            (true, Context::Unknown),
+        ] {
             assert!(!l.record(enabled, context, bad, u32::MAX).unwrap());
             assert_eq!(l.score(enabled, context, bad, u32::MAX).unwrap(), 0);
         }
         assert_eq!(l.score(true, Context::Allowed, ID, 10).unwrap(), 0);
-        let n: i64 = l.db.query_row("SELECT count(*) FROM learned", [], |r| r.get(0)).unwrap();
+        let n: i64 =
+            l.db.query_row("SELECT count(*) FROM learned", [], |r| r.get(0))
+                .unwrap();
         assert_eq!(n, 0);
     }
 
     #[test]
     fn decay_generation_and_clock_rollback() {
         let mut l = memory();
-        for _ in 0..8 { l.record(true, Context::Allowed, ID, 100).unwrap(); }
+        for _ in 0..8 {
+            l.record(true, Context::Allowed, ID, 100).unwrap();
+        }
         assert_eq!(l.score(true, Context::Allowed, ID, 107).unwrap(), 4);
         assert_eq!(l.score(true, Context::Allowed, ID, 114).unwrap(), 2);
         l.record(true, Context::Allowed, ID, 107).unwrap();
         l.record(true, Context::Allowed, ID, 90).unwrap();
         assert_eq!(l.score(true, Context::Allowed, ID, 114).unwrap(), 3);
-        let new = CandidateId { generation: 2, ..ID };
+        let new = CandidateId {
+            generation: 2,
+            ..ID
+        };
         assert_eq!(l.score(true, Context::Allowed, new, 114).unwrap(), 0);
         l.clear().unwrap();
         assert_eq!(l.score(true, Context::Allowed, ID, 114).unwrap(), 0);
@@ -219,24 +237,35 @@ mod tests {
         let mut l = memory();
         l.record(true, Context::Allowed, ID, 10).unwrap();
         l.db.execute_batch("CREATE TRIGGER fail_update BEFORE UPDATE ON learned BEGIN SELECT RAISE(ABORT,'fixture'); END;").unwrap();
-        assert_eq!(l.record(true, Context::Allowed, ID, 11), Err(Error::Database));
+        assert_eq!(
+            l.record(true, Context::Allowed, ID, 11),
+            Err(Error::Database)
+        );
         assert_eq!(l.score(true, Context::Allowed, ID, 11).unwrap(), 1);
     }
 
     #[test]
     fn retention_and_saturation_are_bounded() {
         let mut l = memory();
-        for _ in 0..1001 { l.record(true, Context::Allowed, ID, 1).unwrap(); }
+        for _ in 0..1001 {
+            l.record(true, Context::Allowed, ID, 1).unwrap();
+        }
         assert_eq!(l.score(true, Context::Allowed, ID, 1).unwrap(), 1000);
         // Seed inside a transaction rather than doing 10k filesystem commits.
         let tx = l.db.transaction().unwrap();
         for i in 8..=10006u32 {
-            tx.execute("INSERT INTO learned VALUES(1,?1,1,2)", [i]).unwrap();
+            tx.execute("INSERT INTO learned VALUES(1,?1,1,2)", [i])
+                .unwrap();
         }
         tx.commit().unwrap();
-        let next = CandidateId { generation: 1, id: 10007 };
+        let next = CandidateId {
+            generation: 1,
+            id: 10007,
+        };
         l.record(true, Context::Allowed, next, 3).unwrap();
-        let n: i64 = l.db.query_row("SELECT count(*) FROM learned", [], |r| r.get(0)).unwrap();
+        let n: i64 =
+            l.db.query_row("SELECT count(*) FROM learned", [], |r| r.get(0))
+                .unwrap();
         assert_eq!(n, MAX_ROWS);
         assert_eq!(l.score(true, Context::Allowed, ID, 3).unwrap(), 0);
         assert_eq!(l.score(true, Context::Allowed, next, 3).unwrap(), 1);
