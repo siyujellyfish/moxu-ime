@@ -1,0 +1,228 @@
+//! Settings research boundary. Parse on a worker, publish immutable snapshots.
+//! No keyboard text, network, or disk access in snapshot().
+#![forbid(unsafe_code)]
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::File,
+    io::{self, Read},
+    path::Path,
+    sync::{Arc, RwLock},
+};
+
+pub mod persistence;
+pub mod worker;
+
+pub const MAX_BYTES: usize = 16 * 1024;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Auto,
+    Zhuyin,
+    Pinyin,
+    English,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Orientation {
+    Horizontal,
+    Vertical,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub schema: u32,
+    pub mode: Mode,
+    pub orientation: Orientation,
+    pub page_size: u8,
+    pub font_size: u8,
+    pub learning: bool,
+    pub translation: bool,
+}
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            schema: 1,
+            mode: Mode::Auto,
+            orientation: Orientation::Horizontal,
+            page_size: 9,
+            font_size: 18,
+            learning: false,
+            translation: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadError {
+    Io,
+    Oversized,
+    Invalid,
+    UnsupportedSchema,
+    Range,
+    Busy,
+    Exhausted,
+}
+impl Settings {
+    pub fn parse(bytes: &[u8]) -> Result<Self, LoadError> {
+        if bytes.len() > MAX_BYTES {
+            return Err(LoadError::Oversized);
+        }
+        let text = std::str::from_utf8(bytes).map_err(|_| LoadError::Invalid)?;
+        // Never return parser diagnostics containing user-provided file contents.
+        let settings: Self = toml::from_str(text).map_err(|_| LoadError::Invalid)?;
+        if settings.schema != 1 {
+            return Err(LoadError::UnsupportedSchema);
+        }
+        if !(1..=16).contains(&settings.page_size) || !(12..=36).contains(&settings.font_size) {
+            return Err(LoadError::Range);
+        }
+        Ok(settings)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub revision: u64,
+    pub settings: Settings,
+}
+
+pub struct Store {
+    current: RwLock<Arc<Snapshot>>,
+}
+
+impl Default for Store {
+    fn default() -> Self {
+        Self {
+            current: RwLock::new(Arc::new(Snapshot {
+                revision: 1,
+                settings: Settings::default(),
+            })),
+        }
+    }
+}
+
+impl Store {
+    /// Non-blocking read. Caller retains its last valid snapshot on Busy.
+    pub fn snapshot(&self) -> Result<Arc<Snapshot>, LoadError> {
+        self.current
+            .try_read()
+            .map(|s| Arc::clone(&s))
+            .map_err(|_| LoadError::Busy)
+    }
+
+    /// Single-owner reload worker only. No filesystem read while holding the lock.
+    /// Parse failures leave the last valid snapshot untouched.
+    pub fn reload_bytes(&self, bytes: &[u8]) -> Result<bool, LoadError> {
+        let next = Settings::parse(bytes)?;
+        let mut current = self.current.write().map_err(|_| LoadError::Busy)?;
+        if current.settings == next {
+            return Ok(false);
+        }
+        let revision = current
+            .revision
+            .checked_add(1)
+            .ok_or(LoadError::Exhausted)?;
+        *current = Arc::new(Snapshot {
+            revision,
+            settings: next,
+        });
+        Ok(true)
+    }
+
+    /// Caller supplies an already validated path under the installation data root.
+    /// Invoke only from the settings worker, not from TSF callbacks.
+    pub fn reload_file(&self, path: &Path) -> Result<bool, LoadError> {
+        let mut bytes = Vec::new();
+        File::open(path)
+            .and_then(|file| file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes))
+            .map_err(|_: io::Error| LoadError::Io)?;
+        self.reload_bytes(&bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALID: &str = include_str!("../fixtures/settings.toml");
+
+    #[test]
+    fn defaults_roundtrip_and_noop() {
+        let text = toml::to_string(&Settings::default()).unwrap();
+        assert_eq!(
+            Settings::parse(text.as_bytes()).unwrap(),
+            Settings::default()
+        );
+        let store = Store::default();
+        assert!(!store.reload_bytes(VALID.as_bytes()).unwrap());
+        assert_eq!(store.snapshot().unwrap().revision, 1);
+    }
+
+    #[test]
+    fn invalid_never_replaces_snapshot() {
+        let store = Store::default();
+        let before = store.snapshot().unwrap();
+        for bad in [
+            VALID.replace("schema = 1", "schema = 2"),
+            VALID.replace("page_size = 9", "page_size = 0"),
+            VALID.replace("font_size = 18", "font_size = 99"),
+            VALID.replace("auto", "unknown"),
+            format!("{VALID}\ntelemetry = true"),
+            format!("{VALID}\npage_size = 8"),
+            "schema = 1".into(),
+        ] {
+            assert!(store.reload_bytes(bad.as_bytes()).is_err());
+            assert!(Arc::ptr_eq(&before, &store.snapshot().unwrap()));
+        }
+        assert_eq!(
+            store.reload_bytes(&vec![0; MAX_BYTES + 1]),
+            Err(LoadError::Oversized)
+        );
+        assert_eq!(store.reload_bytes(&[255]), Err(LoadError::Invalid));
+    }
+
+    #[test]
+    fn old_snapshot_remains_valid() {
+        let store = Store::default();
+        let before = store.snapshot().unwrap();
+        let updated = VALID
+            .replace("horizontal", "vertical")
+            .replace("page_size = 9", "page_size = 6");
+        assert!(store.reload_bytes(updated.as_bytes()).unwrap());
+        let next = store.snapshot().unwrap();
+        assert_eq!(next.revision, 2);
+        assert_eq!(next.settings.orientation, Orientation::Vertical);
+        assert_eq!(next.settings.page_size, 6);
+        assert_eq!(before.settings.orientation, Orientation::Horizontal);
+        assert_eq!(before.revision, 1);
+        assert!(!store.reload_bytes(updated.as_bytes()).unwrap());
+    }
+
+    #[test]
+    fn reader_does_not_wait_for_writer() {
+        let store = Store::default();
+        let guard = store.current.write().unwrap();
+        assert_eq!(store.snapshot().unwrap_err(), LoadError::Busy);
+        drop(guard);
+        assert!(store.snapshot().is_ok());
+    }
+
+    #[test]
+    fn bounded_file_reload_and_missing_file() {
+        let root = std::env::temp_dir().join(format!("moxu-settings-spike-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("settings.toml");
+        let store = Store::default();
+        {
+            assert_eq!(store.reload_file(&path), Err(LoadError::Io));
+            std::fs::write(&path, VALID.replace("page_size = 9", "page_size = 7")).unwrap();
+            assert!(store.reload_file(&path).unwrap());
+            std::fs::write(&path, "truncated =").unwrap();
+            assert_eq!(store.reload_file(&path), Err(LoadError::Invalid));
+            assert_eq!(store.snapshot().unwrap().settings.page_size, 7);
+            std::fs::write(&path, vec![0; MAX_BYTES + 1]).unwrap();
+            assert_eq!(store.reload_file(&path), Err(LoadError::Oversized));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

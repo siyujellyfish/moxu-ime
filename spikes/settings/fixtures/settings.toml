@@ -1,0 +1,7 @@
+schema = 1
+mode = "auto"
+orientation = "horizontal"
+page_size = 9
+font_size = 18
+learning = false
+translation = false
