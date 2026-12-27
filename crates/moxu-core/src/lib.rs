@@ -1,5 +1,8 @@
-//! Platform-independent core boundary. Input engine implementation begins after feasibility validation.
+//! Platform-independent input-engine boundary.
 #![forbid(unsafe_code)]
+
+pub mod lexicon;
+pub mod phonetic;
 
 /// Product identifier shared by future adapters.
 pub const PRODUCT_NAME: &str = "MoXu IME";
