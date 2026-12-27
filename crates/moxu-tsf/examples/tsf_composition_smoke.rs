@@ -8,6 +8,7 @@ mod probe {
     };
     use moxu_tsf::{
         composition::{caret_range, Composition},
+        layout::caret_screen_rect,
         privacy::{inspect, ScopeHint},
     };
     use moxu_ui_spike::{Intent, Model, Orientation, Popup, Stamp};
@@ -505,21 +506,6 @@ mod probe {
             return Err(fail(E_UNEXPECTED));
         }
         Ok(())
-    }
-
-    /// Returns None for TS_E_NOLAYOUT, clipped text, or the documented zero
-    /// rectangle used when the document is minimized/not visible.
-    fn caret_screen_rect(context: &ITfContext, cookie: u32) -> Result<Option<RECT>> {
-        let view = unsafe { context.GetActiveView()? };
-        let range = unsafe { caret_range(context, cookie)? };
-        let mut rect = RECT::default();
-        let mut clipped = BOOL(0);
-        match unsafe { view.GetTextExt(cookie, &range, &mut rect, &mut clipped) } {
-            Ok(()) if !clipped.as_bool() && rect.bottom > rect.top => Ok(Some(rect)),
-            Ok(()) => Ok(None),
-            Err(error) if error.code() == TS_E_NOLAYOUT => Ok(None),
-            Err(error) => Err(error),
-        }
     }
 
     // Test-only adapter: explicit fixture eligibility, no actual keystroke interception.
@@ -1029,6 +1015,20 @@ mod probe {
         }
         let popup_stamp = Cell::new(None::<Stamp>);
         let mut popup = Popup::new()?;
+        // The synthetic host supplies a screen-coordinate caret rectangle near
+        // the work-area edge. This exercises the full TSF -> HWND placement path.
+        let work = popup.work_area()?;
+        let layout_anchor = RECT {
+            left: work.right - 1,
+            top: work.bottom - 24,
+            right: work.right,
+            bottom: work.bottom,
+        };
+        {
+            let mut host = data.borrow_mut();
+            host.layout_rect = Some(layout_anchor);
+            host.layout_clipped = false;
+        }
         let show = |popup: &mut Popup, request_id: u64| -> Result<(Stamp, u32)> {
             let snap = state.borrow().snapshot();
             let surfaces = snap
@@ -1050,15 +1050,35 @@ mod probe {
                 offset: 0,
             };
             popup_stamp.set(None);
-            popup.present(
+            let anchor = Rc::new(Cell::new(None::<RECT>));
+            let anchor_out = anchor.clone();
+            let ctx = context.clone();
+            edit_read(context, tid, move |cookie| {
+                anchor_out.set(unsafe { caret_screen_rect(&ctx, cookie)? });
+                Ok(())
+            })?;
+            let model = Model::new(
                 stamp,
-                Model::new(
-                    stamp,
-                    surfaces.len() as u32,
-                    &surfaces,
-                    Orientation::Horizontal,
-                )?,
+                surfaces.len() as u32,
+                &surfaces,
+                Orientation::Horizontal,
             )?;
+            if let Some(anchor) = anchor.get() {
+                popup.present_at(stamp, model, anchor)?;
+                let actual = popup.window_rect()?;
+                let work = popup.work_area()?;
+                if actual.left < work.left
+                    || actual.top < work.top
+                    || actual.right > work.right
+                    || actual.bottom > work.bottom
+                    || !popup.per_monitor_v2()
+                    || popup.dpi() == 0
+                {
+                    return Err(fail(E_UNEXPECTED));
+                }
+            } else {
+                popup.present(stamp, model)?;
+            }
             popup_stamp.set(Some(stamp));
             Ok((stamp, index))
         };
@@ -1127,7 +1147,9 @@ mod probe {
         if !down(8)?.as_bool() {
             return Err(fail(E_UNEXPECTED));
         }
+        data.borrow_mut().layout_clipped = true;
         let (stamp, index) = show(&mut popup, 2)?;
+        data.borrow_mut().layout_clipped = false;
         let denied_intent = popup
             .select(stamp, index)
             .ok_or_else(|| fail(E_UNEXPECTED))?;
@@ -1173,6 +1195,11 @@ mod probe {
         // The TSF manager asks the host text store for screen coordinates under
         // a read-only cookie. This fixture first has no layout, then supplies
         // deterministic layout metadata, and finally exercises clipped/zero rects.
+        {
+            let mut host = data.borrow_mut();
+            host.layout_rect = None;
+            host.layout_clipped = false;
+        }
         let no_layout = Rc::new(Cell::new(false));
         let no_layout_result = no_layout.clone();
         let ctx = context.clone();
@@ -1245,6 +1272,9 @@ mod probe {
             host.layout_rect = None;
             host.layout_clipped = false;
         }
+        println!(
+            "TSF GetTextExt -> PMv2 HWND present_at; clipped layout falls back to pointer: PASS"
+        );
         println!("ITfContextView::GetTextExt read-lock screen rect, TS_E_NOLAYOUT, clipped and zero-rect fallback: PASS");
         Ok(())
     }

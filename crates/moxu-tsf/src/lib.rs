@@ -5,6 +5,8 @@ pub mod composition;
 pub mod edit_session;
 #[cfg(windows)]
 mod key_sink;
+#[cfg(windows)]
+pub mod layout;
 pub mod preedit;
 #[cfg(windows)]
 pub mod privacy;
