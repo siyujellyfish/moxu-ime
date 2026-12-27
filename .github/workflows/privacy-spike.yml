@@ -6,6 +6,7 @@ on:
       - 'crates/moxu-core/**'
       - 'crates/moxu-tsf/**'
       - '.github/workflows/privacy-spike.yml'
+      - '.github/workflows/ci.yml'
 permissions:
   contents: read
 concurrency:
