@@ -4,6 +4,7 @@ use std::io::{self, Read, Write};
 
 pub mod paging;
 pub mod query;
+pub mod selection;
 
 pub const MAX_PAYLOAD: usize = 4096;
 const MAGIC: [u8; 4] = *b"MOXU";
