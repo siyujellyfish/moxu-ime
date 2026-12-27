@@ -6,6 +6,7 @@ mod probe {
         input::{Eligibility, Engine, InputMode, InputSession, Key, KeyResult},
         lexicon::Lexicon,
     };
+    use moxu_ui_spike::{Intent, Model, Orientation, Popup, Stamp};
     use moxu_tsf::{
         composition::{caret_range, Composition},
         privacy::{inspect, ScopeHint},
@@ -963,6 +964,97 @@ mod probe {
             return Err(fail(E_UNEXPECTED));
         }
         println!("Real TSF fixture caret insertion, selection refusal, external caret move invalidation: PASS");
+        // Actual HWND backed by this fixture's live core snapshot. The popup
+        // returns an index, never arbitrary text; only the host owns the edit.
+        set_fixture_selection(context,tid,pending.len() as i32,0)?;
+        sink.OnSetFocus(true)?;
+        for vk in [0x4d,0x49,0x4e,0x47] {
+            if !down(vk)?.as_bool() { return Err(fail(E_UNEXPECTED)); }
+        }
+        let popup_stamp=Cell::new(None::<Stamp>);
+        let mut popup=Popup::new()?;
+        let show=|popup:&mut Popup,request_id:u64|->Result<(Stamp,u32)> {
+            let snap=state.borrow().snapshot();
+            let surfaces=snap.candidates.iter().map(|c|c.surface.clone()).collect::<Vec<_>>();
+            let index=surfaces.iter().position(|s|s=="名").ok_or_else(||fail(E_UNEXPECTED))? as u32;
+            if index==0 { return Err(fail(E_UNEXPECTED)); }
+            let stamp=Stamp{revision:snap.revision,generation:7,request_id,offset:0};
+            popup_stamp.set(None);
+            popup.present(stamp,Model::new(stamp,surfaces.len() as u32,&surfaces,Orientation::Horizontal)?)?;
+            popup_stamp.set(Some(stamp));
+            Ok((stamp,index))
+        };
+        // The trusted test adapter consumes a pending request exactly once,
+        // including denial. It never sends a selection's text from the UI.
+        let submit=|intent:Intent|->Result<bool> {
+            if popup_stamp.take()!=Some(intent.stamp) || !focus.get()
+                || intent.stamp.generation!=7 || intent.stamp.offset!=0
+                || intent.stamp.revision!=state.borrow().snapshot().revision {
+                return Ok(false);
+            }
+            let ctx=context.clone();
+            let slot=slot.clone();
+            let state=state.clone();
+            let focus=focus.clone();
+            let done=Rc::new(Cell::new(false));
+            let result=done.clone();
+            edit(context,tid,move |cookie| unsafe {
+                if !focus.get() || intent.stamp.revision!=state.borrow().snapshot().revision {
+                    return Ok(());
+                }
+                let at=caret_range(&ctx,cookie)?;
+                if inspect(&ctx,&at,cookie)==ScopeHint::Restricted { return Ok(()); }
+                let mut owner=slot.borrow_mut();
+                let Some(comp)=owner.as_mut() else { return Ok(()); };
+                if !comp.caret_at_end(&at,cookie)? { return Ok(()); }
+                let Some(surface)=state.borrow_mut().select(intent.stamp.revision,intent.absolute_index as usize) else {
+                    return Ok(());
+                };
+                comp.replace(cookie,&surface)?;
+                comp.place_caret_at_end(&ctx,cookie)?;
+                comp.commit(cookie)?;
+                *owner=None;
+                result.set(true);
+                Ok(())
+            })?;
+            Ok(done.get())
+        };
+        let (stamp,index)=show(&mut popup,1)?;
+        let stale=popup.select(stamp,index).ok_or_else(||fail(E_UNEXPECTED))?;
+        if !down(0x47)?.as_bool() { return Err(fail(E_UNEXPECTED)); }
+        let changed=state.borrow().snapshot();
+        let changed_text=data.borrow().text.clone();
+        if submit(stale)? || changed!=state.borrow().snapshot() || changed_text!=data.borrow().text {
+            return Err(fail(E_UNEXPECTED));
+        }
+        if !down(8)?.as_bool() { return Err(fail(E_UNEXPECTED)); }
+        let (stamp,index)=show(&mut popup,2)?;
+        let denied_intent=popup.select(stamp,index).ok_or_else(||fail(E_UNEXPECTED))?;
+        let snapshot=state.borrow().snapshot();
+        let text=data.borrow().text.clone();
+        deny_lock.set(true);
+        let denied=submit(denied_intent);
+        deny_lock.set(false);
+        if denied.is_ok() || popup_stamp.get().is_some()
+            || state.borrow().snapshot()!=snapshot || data.borrow().text!=text {
+            return Err(fail(E_UNEXPECTED));
+        }
+        let (stamp,index)=show(&mut popup,3)?;
+        let selected=popup.select(stamp,index).ok_or_else(||fail(E_UNEXPECTED))?;
+        if popup.visible() || popup.select(stamp,index).is_some() || !submit(selected)?
+            || slot.borrow().is_some() || !state.borrow().snapshot().raw.is_empty() {
+            return Err(fail(E_UNEXPECTED));
+        }
+        let mut wanted=pending.clone();
+        wanted.extend("名".encode_utf16());
+        if data.borrow().text!=wanted || data.borrow().selection.acpEnd!=wanted.len() as i32 {
+            return Err(fail(E_UNEXPECTED));
+        }
+        // Even a forged duplicate in the owned test process has no pending ticket.
+        if submit(Intent{stamp,absolute_index:index})? || data.borrow().text!=wanted {
+            return Err(fail(E_UNEXPECTED));
+        }
+        println!("Native HWND selection of non-first candidate -> granted TSF edit -> 名; stale/denied/replayed intents: PASS");
         Ok(())
     }
 

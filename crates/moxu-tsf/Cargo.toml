@@ -14,3 +14,6 @@ windows-core = "=0.62.2"
 
 [dev-dependencies]
 moxu-core = { path = "../moxu-core" }
+
+[target.'cfg(windows)'.dev-dependencies]
+moxu-ui-spike = { path = "../../spikes/native-ui" }
