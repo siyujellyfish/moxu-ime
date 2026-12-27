@@ -1,8 +1,14 @@
 //! Disposable Rust named-pipe probe; all payloads are synthetic.
 #[cfg(windows)]
 mod transport {
-    use moxu_ipc_spike::{Frame, query::{Query, accept, reply}};
-    use moxu_core::{input::{Engine,InputMode},lexicon::Lexicon};
+    use moxu_core::{
+        input::{Engine, InputMode},
+        lexicon::Lexicon,
+    };
+    use moxu_ipc_spike::{
+        query::{accept, reply, Query},
+        Frame,
+    };
     use std::{
         fs::OpenOptions,
         io::{self, Read, Write},
@@ -11,16 +17,30 @@ mod transport {
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
     use windows::Win32::{
-        Foundation::{CloseHandle, ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT},
-        Security::{
-            Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW},
-            GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        Foundation::{
+            CloseHandle, LocalFree, ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING,
+            ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, HLOCAL,
+            WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
-        Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX, ReadFile, WriteFile},
+        Security::{
+            Authorization::{
+                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            },
+            GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
+            TOKEN_USER,
+        },
+        Storage::FileSystem::{
+            ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
+            PIPE_ACCESS_DUPLEX,
+        },
         System::{
-            IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
-            Pipes::{ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT},
+            Pipes::{
+                ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId,
+                GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+                PIPE_TYPE_BYTE, PIPE_WAIT,
+            },
             Threading::{CreateEventW, GetCurrentProcess, OpenProcessToken, WaitForSingleObject},
+            IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
         },
     };
     use windows_core::{Error, HRESULT, PCWSTR, PWSTR};
@@ -30,7 +50,9 @@ mod transport {
 
     struct Owned(HANDLE);
     impl Drop for Owned {
-        fn drop(&mut self) { let _ = unsafe { CloseHandle(self.0) }; }
+        fn drop(&mut self) {
+            let _ = unsafe { CloseHandle(self.0) };
+        }
     }
     struct ChildGuard(Child);
     impl Drop for ChildGuard {
@@ -41,15 +63,25 @@ mod transport {
     }
     fn win_io(error: Error) -> io::Error {
         let code = error.code();
-        if [ERROR_BROKEN_PIPE.0, ERROR_NO_DATA.0, ERROR_PIPE_NOT_CONNECTED.0]
-            .iter().any(|v| code == HRESULT::from_win32(*v)) {
+        if [
+            ERROR_BROKEN_PIPE.0,
+            ERROR_NO_DATA.0,
+            ERROR_PIPE_NOT_CONNECTED.0,
+        ]
+        .iter()
+        .any(|v| code == HRESULT::from_win32(*v))
+        {
             return io::Error::new(io::ErrorKind::BrokenPipe, error);
         }
         io::Error::other(error)
     }
-    fn timeout() -> io::Error { io::Error::new(io::ErrorKind::TimedOut, "pipe deadline exceeded") }
+    fn timeout() -> io::Error {
+        io::Error::new(io::ErrorKind::TimedOut, "pipe deadline exceeded")
+    }
     fn wait_ms(deadline: Instant) -> io::Result<u32> {
-        let remaining = deadline.checked_duration_since(Instant::now()).ok_or_else(timeout)?;
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or_else(timeout)?;
         Ok(remaining.as_millis().max(1).min(u32::MAX as u128 - 1) as u32)
     }
 
@@ -61,12 +93,20 @@ mod transport {
             let mut bytes = 0;
             let error = GetTokenInformation(token.0, TokenUser, None, 0, &mut bytes).unwrap_err();
             if error.code() != HRESULT::from_win32(ERROR_INSUFFICIENT_BUFFER.0)
-                || bytes < std::mem::size_of::<TOKEN_USER>() as u32 || bytes > 65_536 {
+                || bytes < std::mem::size_of::<TOKEN_USER>() as u32
+                || bytes > 65_536
+            {
                 return Err(error.into());
             }
             let unit = std::mem::size_of::<usize>();
             let mut buffer = vec![0usize; (bytes as usize).div_ceil(unit)];
-            GetTokenInformation(token.0, TokenUser, Some(buffer.as_mut_ptr().cast()), bytes, &mut bytes)?;
+            GetTokenInformation(
+                token.0,
+                TokenUser,
+                Some(buffer.as_mut_ptr().cast()),
+                bytes,
+                &mut bytes,
+            )?;
             let user = &*buffer.as_ptr().cast::<TOKEN_USER>();
             let mut sid = PWSTR::null();
             ConvertSidToStringSidW(user.User.Sid, &mut sid)?;
@@ -82,40 +122,81 @@ mod transport {
     }
     impl Pipe {
         fn create(name: &str, sid: &str) -> AnyResult<Self> {
-            let sddl: Vec<u16> = format!("D:P(A;;GA;;;{sid})").encode_utf16().chain(Some(0)).collect();
+            let sddl: Vec<u16> = format!("D:P(A;;GA;;;{sid})")
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
             let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
             unsafe {
                 let mut descriptor = PSECURITY_DESCRIPTOR::default();
-                ConvertStringSecurityDescriptorToSecurityDescriptorW(PCWSTR(sddl.as_ptr()), 1, &mut descriptor, None)?;
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    PCWSTR(sddl.as_ptr()),
+                    1,
+                    &mut descriptor,
+                    None,
+                )?;
                 let attrs = SECURITY_ATTRIBUTES {
                     nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
                     lpSecurityDescriptor: descriptor.0,
                     bInheritHandle: false.into(),
                 };
-                let h = CreateNamedPipeW(PCWSTR(name.as_ptr()),
+                let h = CreateNamedPipeW(
+                    PCWSTR(name.as_ptr()),
                     PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
                     PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                    1, 8192, 8192, 0, Some(&attrs));
-                let err = if h.is_invalid() { Some(Error::from_thread()) } else { None };
+                    1,
+                    8192,
+                    8192,
+                    0,
+                    Some(&attrs),
+                );
+                let err = if h.is_invalid() {
+                    Some(Error::from_thread())
+                } else {
+                    None
+                };
                 let _ = LocalFree(Some(HLOCAL(descriptor.0)));
-                if let Some(err) = err { return Err(err.into()); }
-                Ok(Self { handle: Owned(h), deadline: Instant::now() + NORMAL })
+                if let Some(err) = err {
+                    return Err(err.into());
+                }
+                Ok(Self {
+                    handle: Owned(h),
+                    deadline: Instant::now() + NORMAL,
+                })
             }
         }
 
         // The event and OVERLAPPED remain alive until the kernel operation has completed,
         // including after CancelIoEx. Never free the caller's buffer on a pending operation.
-        fn op(&self, connect: bool, start: impl FnOnce(*mut OVERLAPPED) -> windows_core::Result<()>) -> io::Result<usize> {
+        fn op(
+            &self,
+            connect: bool,
+            start: impl FnOnce(*mut OVERLAPPED) -> windows_core::Result<()>,
+        ) -> io::Result<usize> {
             wait_ms(self.deadline)?;
-            let event = Owned(unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.map_err(win_io)?);
-            let mut ov = OVERLAPPED { hEvent: event.0, ..Default::default() };
+            let event =
+                Owned(unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.map_err(win_io)?);
+            let mut ov = OVERLAPPED {
+                hEvent: event.0,
+                ..Default::default()
+            };
             match start(&mut ov) {
                 Ok(()) => {}
-                Err(error) if connect && error.code() == HRESULT::from_win32(ERROR_PIPE_CONNECTED.0) => return Ok(0),
+                Err(error)
+                    if connect && error.code() == HRESULT::from_win32(ERROR_PIPE_CONNECTED.0) =>
+                {
+                    return Ok(0)
+                }
                 Err(error) if error.code() == HRESULT::from_win32(ERROR_IO_PENDING.0) => {
-                    let status = unsafe { WaitForSingleObject(event.0, wait_ms(self.deadline).unwrap_or(0)) };
+                    let status = unsafe {
+                        WaitForSingleObject(event.0, wait_ms(self.deadline).unwrap_or(0))
+                    };
                     if status != WAIT_OBJECT_0 {
-                        let wait_error = if status == WAIT_TIMEOUT { timeout() } else { win_io(Error::from_thread()) };
+                        let wait_error = if status == WAIT_TIMEOUT {
+                            timeout()
+                        } else {
+                            win_io(Error::from_thread())
+                        };
                         unsafe {
                             let _ = CancelIoEx(self.handle.0, Some(&ov));
                             let mut ignored = 0;
@@ -128,17 +209,24 @@ mod transport {
                 Err(error) => return Err(win_io(error)),
             }
             let mut transferred = 0;
-            unsafe { GetOverlappedResult(self.handle.0, &ov, &mut transferred, false) }.map_err(win_io)?;
+            unsafe { GetOverlappedResult(self.handle.0, &ov, &mut transferred, false) }
+                .map_err(win_io)?;
             Ok(transferred as usize)
         }
         fn connect(&self) -> io::Result<()> {
-            self.op(true, |ov| unsafe { ConnectNamedPipe(self.handle.0, Some(ov)) })?;
+            self.op(true, |ov| unsafe {
+                ConnectNamedPipe(self.handle.0, Some(ov))
+            })?;
             Ok(())
         }
         fn verify_client(&self, expected: u32) -> AnyResult<()> {
             let mut actual = 0;
-            unsafe { GetNamedPipeClientProcessId(self.handle.0, &mut actual)?; }
-            if actual != expected { return Err("unexpected test client PID".into()); }
+            unsafe {
+                GetNamedPipeClientProcessId(self.handle.0, &mut actual)?;
+            }
+            if actual != expected {
+                return Err("unexpected test client PID".into());
+            }
             Ok(())
         }
         fn reset_deadline(&mut self, duration: Duration) {
@@ -147,24 +235,44 @@ mod transport {
     }
     impl Read for Pipe {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if buf.is_empty() { return Ok(0); }
-            self.op(false, |ov| unsafe { ReadFile(self.handle.0, Some(buf), None, Some(ov)) })
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            self.op(false, |ov| unsafe {
+                ReadFile(self.handle.0, Some(buf), None, Some(ov))
+            })
         }
     }
     impl Write for Pipe {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            if buf.is_empty() { return Ok(0); }
-            self.op(false, |ov| unsafe { WriteFile(self.handle.0, Some(buf), None, Some(ov)) })
+            if buf.is_empty() {
+                return Ok(0);
+            }
+            self.op(false, |ov| unsafe {
+                WriteFile(self.handle.0, Some(buf), None, Some(ov))
+            })
         }
-        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
 
     fn client(mode: &str, endpoint: &str, server_pid: u32) -> AnyResult<()> {
-        if !endpoint.starts_with(r"\\.\pipe\MoXu-spike-") { return Err("invalid test endpoint".into()); }
-        let mut file = OpenOptions::new().read(true).write(true).security_qos_flags(0x0011_0000).open(endpoint)?;
+        if !endpoint.starts_with(r"\\.\pipe\MoXu-spike-") {
+            return Err("invalid test endpoint".into());
+        }
+        let mut file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .security_qos_flags(0x0011_0000)
+            .open(endpoint)?;
         let mut actual = 0;
-        unsafe { GetNamedPipeServerProcessId(HANDLE(file.as_raw_handle()), &mut actual)?; }
-        if actual != server_pid { return Err("unexpected test server PID".into()); }
+        unsafe {
+            GetNamedPipeServerProcessId(HANDLE(file.as_raw_handle()), &mut actual)?;
+        }
+        if actual != server_pid {
+            return Err("unexpected test server PID".into());
+        }
         match mode {
             "client-stall" => std::thread::sleep(Duration::from_secs(30)),
             "client-crash" => {
@@ -175,30 +283,49 @@ mod transport {
             "client-query" => {
                 let mut micros = Vec::new();
                 let cases = [
-                    (InputMode::Auto,"au/","命"),
-                    (InputMode::Pinyin,"ming","命"),
-                    (InputMode::Zhuyin,"ripu","今"),
-                    (InputMode::Auto,"Hello","Hello"),
+                    (InputMode::Auto, "au/", "命"),
+                    (InputMode::Pinyin, "ming", "命"),
+                    (InputMode::Zhuyin, "ripu", "今"),
+                    (InputMode::Auto, "Hello", "Hello"),
                 ];
                 for i in 0..100u64 {
-                    let (mode,raw,wanted)=cases[i as usize%cases.len()];
-                    let q=Query{revision:i+100,mode,raw:raw.into()};
-                    let request_id=i+1;
-                    let start=Instant::now();
+                    let (mode, raw, wanted) = cases[i as usize % cases.len()];
+                    let q = Query {
+                        revision: i + 100,
+                        mode,
+                        raw: raw.into(),
+                    };
+                    let request_id = i + 1;
+                    let start = Instant::now();
                     q.encode(request_id)?.write_to(&mut file)?;
-                    let response=Frame::read_from(&mut file)?;
-                    let candidates=accept(&response,request_id,q.revision)?;
-                    assert_eq!(candidates.first().ok_or("empty candidates")?.surface,wanted);
-                    assert!(accept(&response,request_id,q.revision+1).is_err());
+                    let response = Frame::read_from(&mut file)?;
+                    let candidates = accept(&response, request_id, q.revision)?;
+                    assert_eq!(
+                        candidates.first().ok_or("empty candidates")?.surface,
+                        wanted
+                    );
+                    assert!(accept(&response, request_id, q.revision + 1).is_err());
                     micros.push(start.elapsed().as_micros());
                 }
                 micros.sort_unstable();
                 println!("100 typed candidate round trips and stale revision rejection: PASS; p50_us={} p95_us={}",micros[49],micros[94]);
             }
             "client" => {
-                Frame { kind: 1, request_id: 1, payload: b"synthetic-ping".to_vec() }.write_to(&mut file)?;
+                Frame {
+                    kind: 1,
+                    request_id: 1,
+                    payload: b"synthetic-ping".to_vec(),
+                }
+                .write_to(&mut file)?;
                 let reply = Frame::read_from(&mut file)?;
-                assert_eq!(reply, Frame { kind: 2, request_id: 1, payload: b"synthetic-ping".to_vec() });
+                assert_eq!(
+                    reply,
+                    Frame {
+                        kind: 2,
+                        request_id: 1,
+                        payload: b"synthetic-ping".to_vec()
+                    }
+                );
             }
             _ => return Err("unknown client mode".into()),
         }
@@ -209,25 +336,49 @@ mod transport {
         let mut args = std::env::args().skip(1);
         let mode = args.next().ok_or("expected server or client")?;
         if mode != "server" {
-            return client(&mode, &args.next().ok_or("expected endpoint")?, args.next().ok_or("expected server PID")?.parse()?);
+            return client(
+                &mode,
+                &args.next().ok_or("expected endpoint")?,
+                args.next().ok_or("expected server PID")?.parse()?,
+            );
         }
         let sid = current_sid()?;
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let name = format!(r"\\.\pipe\MoXu-spike-{}-{stamp}", std::process::id());
-        let engine=Engine::new(Lexicon::from_tsv(include_str!("../../../resources/fixtures/lexicon.tsv"))?,&["hello","test"]);
-        for mode in ["client", "client-stall", "client-crash", "client", "client-query"] {
+        let engine = Engine::new(
+            Lexicon::from_tsv(include_str!("../../../resources/fixtures/lexicon.tsv"))?,
+            &["hello", "test"],
+        );
+        for mode in [
+            "client",
+            "client-stall",
+            "client-crash",
+            "client",
+            "client-query",
+        ] {
             let mut pipe = Pipe::create(&name, &sid)?;
-            let mut child = ChildGuard(Command::new(std::env::current_exe()?)
-                .arg(mode).arg(&name).arg(std::process::id().to_string()).spawn()?);
+            let mut child = ChildGuard(
+                Command::new(std::env::current_exe()?)
+                    .arg(mode)
+                    .arg(&name)
+                    .arg(std::process::id().to_string())
+                    .spawn()?,
+            );
             pipe.connect()?;
             pipe.verify_client(child.0.id())?;
-            pipe.reset_deadline(if mode == "client-stall" { Duration::from_millis(150) } else { NORMAL });
+            pipe.reset_deadline(if mode == "client-stall" {
+                Duration::from_millis(150)
+            } else {
+                NORMAL
+            });
             if mode == "client-query" {
                 for id in 1..=100 {
                     pipe.reset_deadline(NORMAL);
-                    let request=Frame::read_from(&mut pipe)?;
-                    if request.request_id!=id { return Err("unexpected query ID".into()); }
-                    reply(&request,&engine)?.write_to(&mut pipe)?;
+                    let request = Frame::read_from(&mut pipe)?;
+                    if request.request_id != id {
+                        return Err("unexpected query ID".into());
+                    }
+                    reply(&request, &engine)?.write_to(&mut pipe)?;
                 }
                 assert!(child.0.wait()?.success());
                 println!("Independent core service query session: PASS");
@@ -241,7 +392,10 @@ mod transport {
                     // Drop guard kills stalled synthetic child before reusing endpoint.
                 }
                 "client-crash" => {
-                    assert!(matches!(result.unwrap_err().kind(), io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe));
+                    assert!(matches!(
+                        result.unwrap_err().kind(),
+                        io::ErrorKind::UnexpectedEof | io::ErrorKind::BrokenPipe
+                    ));
                     assert!(child.0.wait()?.success());
                     println!("Abrupt disconnect with truncated frame: PASS");
                 }
@@ -249,7 +403,12 @@ mod transport {
                     let frame = result?;
                     assert_eq!(frame.kind, 1);
                     assert_eq!(frame.payload, b"synthetic-ping");
-                    Frame { kind: 2, request_id: frame.request_id, payload: frame.payload }.write_to(&mut pipe)?;
+                    Frame {
+                        kind: 2,
+                        request_id: frame.request_id,
+                        payload: frame.payload,
+                    }
+                    .write_to(&mut pipe)?;
                     assert!(child.0.wait()?.success());
                     println!("Cross-process request/reply with verified test PIDs: PASS");
                 }
@@ -260,6 +419,11 @@ mod transport {
     }
 }
 #[cfg(windows)]
-fn main() -> Result<(), Box<dyn std::error::Error>> { transport::run() }
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    transport::run()
+}
 #[cfg(not(windows))]
-fn main() { eprintln!("Windows required"); std::process::exit(1); }
+fn main() {
+    eprintln!("Windows required");
+    std::process::exit(1);
+}
