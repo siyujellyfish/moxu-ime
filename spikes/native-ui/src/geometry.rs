@@ -14,7 +14,7 @@ pub fn scale_dip(value: i32, dpi: u32) -> Option<i32> {
 }
 pub fn place(anchor: RECT, work: RECT, width: i32, height: i32, gap: i32) -> Option<Placement> {
     if anchor.right < anchor.left
-        || anchor.bottom < anchor.top
+        || anchor.bottom <= anchor.top
         || width <= 0
         || height <= 0
         || gap < 0
@@ -107,6 +107,8 @@ mod tests {
         let p = place(rect(500, 100, 510, 110), work, 900, 500, 8).unwrap();
         assert_eq!(p.rect, rect(-100, 0, 300, 200));
         assert!(place(rect(0, 0, -1, 1), work, 20, 20, 8).is_none());
+        assert!(place(rect(0, 0, 0, 0), work, 20, 20, 8).is_none());
+        assert!(place(rect(0, 0, 1, 0), work, 20, 20, 8).is_none());
         assert!(place(rect(0, 0, 1, 1), rect(0, 0, 0, 20), 20, 20, 8).is_none());
         assert!(place(rect(0, 0, 1, 1), work, 20, 20, -1).is_none());
     }

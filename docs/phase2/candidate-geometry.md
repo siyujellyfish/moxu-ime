@@ -7,3 +7,5 @@ Windows CI #52116305778 caught a compile-time trait error before runtime: Win32 
 Windows compile then caught a missing RECT import in the IPC edge-placement fixture (the geometry library and its 5 unit tests had already passed). Added the explicit Foundation binding; rerun all IPC Clippy and runtime smoke checks.
 
 Post-smoke hardening: if GetWindowRect fails after showing the HWND, present now hides the window before returning an error. DPI validation checks nonzero rather than assuming a 96-DPI minimum, preserving compatibility with unusual effective DPI configurations.
+
+Anchor validation rejects zero-height and the TSF hidden/minimized zero rectangle while still accepting a zero-width, nonzero-height caret rectangle. Added native-ui package fmt/Clippy/tests to the permanent main Windows regression script, alongside the IPC runtime smoke, so these UI checks continue after the one-off spike workflow is retired.

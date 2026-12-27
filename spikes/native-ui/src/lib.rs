@@ -360,7 +360,7 @@ impl Popup {
         if model.stamp != current
             || current.request_id <= self.last_request
             || anchor.right < anchor.left
-            || anchor.bottom < anchor.top
+            || anchor.bottom <= anchor.top
         {
             self.hide();
             return Err(fail());
