@@ -34,7 +34,11 @@ pub enum Orientation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(isize)]
-pub enum Backend { Hardware=1, Software=2, Gdi=3 }
+pub enum Backend {
+    Hardware = 1,
+    Software = 2,
+    Gdi = 3,
+}
 
 /// Fault injection is only used by this disposable prototype.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -139,28 +143,48 @@ unsafe extern "system" fn window_proc(
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let dc = BeginPaint(hwnd, &mut ps);
-            let mut backend=None;
+            let mut backend = None;
             if !dc.is_invalid() {
-                let mut rect=RECT::default();
-                let mut text=[0u16;MAX_TEXT];
-                let n=GetWindowTextW(hwnd,&mut text);
-                if n>0 && GetClientRect(hwnd,&mut rect).is_ok() {
-                    backend=RENDERER.try_with(|r| {
-                        r.try_borrow_mut().ok().and_then(|mut r| r.paint(hwnd,rect,&text[..n as usize]))
-                    }).ok().flatten();
+                let mut rect = RECT::default();
+                let mut text = [0u16; MAX_TEXT];
+                let n = GetWindowTextW(hwnd, &mut text);
+                if n > 0 && GetClientRect(hwnd, &mut rect).is_ok() {
+                    backend = RENDERER
+                        .try_with(|r| {
+                            r.try_borrow_mut()
+                                .ok()
+                                .and_then(|mut r| r.paint(hwnd, rect, &text[..n as usize]))
+                        })
+                        .ok()
+                        .flatten();
                     if backend.is_none() {
-                        let filled=FillRect(dc,&rect,GetSysColorBrush(COLOR_WINDOW))!=0;
-                        rect.left+=8;
-                        rect.top+=6;
-                        rect.right-=8;
-                        rect.bottom-=6;
-                        let drawn=DrawTextW(dc,&mut text[..n as usize],&mut rect,DT_NOPREFIX|DT_WORDBREAK);
-                        if filled && drawn>0 { backend=Some(Backend::Gdi); }
+                        let filled = FillRect(dc, &rect, GetSysColorBrush(COLOR_WINDOW)) != 0;
+                        rect.left += 8;
+                        rect.top += 6;
+                        rect.right -= 8;
+                        rect.bottom -= 6;
+                        let drawn = DrawTextW(
+                            dc,
+                            &mut text[..n as usize],
+                            &mut rect,
+                            DT_NOPREFIX | DT_WORDBREAK,
+                        );
+                        if filled && drawn > 0 {
+                            backend = Some(Backend::Gdi);
+                        }
                     }
                 }
             }
-            let ended=EndPaint(hwnd,&ps).as_bool();
-            SetWindowLongPtrW(hwnd,GWLP_USERDATA,if ended {backend.map_or(0,|b|b as isize)} else {0});
+            let ended = EndPaint(hwnd, &ps).as_bool();
+            SetWindowLongPtrW(
+                hwnd,
+                GWLP_USERDATA,
+                if ended {
+                    backend.map_or(0, |b| b as isize)
+                } else {
+                    0
+                },
+            );
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -204,15 +228,15 @@ impl Popup {
                 None,
             ) {
                 Ok(hwnd) => {
-                    RENDERER.with(|r|r.borrow_mut().reset(RenderPolicy::Automatic));
+                    RENDERER.with(|r| r.borrow_mut().reset(RenderPolicy::Automatic));
                     Ok(Self {
-                    hwnd,
-                    module,
-                    model: None,
-                    last_request: 0,
-                    _thread: PhantomData,
+                        hwnd,
+                        module,
+                        model: None,
+                        last_request: 0,
+                        _thread: PhantomData,
                     })
-                },
+                }
                 Err(e) => {
                     let _ = UnregisterClassW(CLASS, Some(module));
                     Err(e)
@@ -225,23 +249,23 @@ impl Popup {
         self.model = None;
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
-            let _ = SetWindowTextW(self.hwnd,w!(""));
-            SetWindowLongPtrW(self.hwnd,GWLP_USERDATA,0);
+            let _ = SetWindowTextW(self.hwnd, w!(""));
+            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
         }
     }
 
     /// Test-only policy reset. Releases any prior render target.
-    pub fn fixture_policy(&mut self,policy:RenderPolicy) {
+    pub fn fixture_policy(&mut self, policy: RenderPolicy) {
         self.hide();
-        RENDERER.with(|r|r.borrow_mut().reset(policy));
+        RENDERER.with(|r| r.borrow_mut().reset(policy));
     }
 
-    pub fn backend(&self)->Option<Backend> {
-        match unsafe {GetWindowLongPtrW(self.hwnd,GWLP_USERDATA)} {
-            1=>Some(Backend::Hardware),
-            2=>Some(Backend::Software),
-            3=>Some(Backend::Gdi),
-            _=>None,
+    pub fn backend(&self) -> Option<Backend> {
+        match unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) } {
+            1 => Some(Backend::Hardware),
+            2 => Some(Backend::Software),
+            3 => Some(Backend::Gdi),
+            _ => None,
         }
     }
 
@@ -259,7 +283,10 @@ impl Popup {
         };
         let text: Vec<u16> = model.text.encode_utf16().chain(Some(0)).collect();
         unsafe {
-            if SetWindowTextW(self.hwnd, PCWSTR(text.as_ptr())).is_err() { self.hide(); return Err(fail()); }
+            if SetWindowTextW(self.hwnd, PCWSTR(text.as_ptr())).is_err() {
+                self.hide();
+                return Err(fail());
+            }
             if SetWindowPos(
                 self.hwnd,
                 None,
@@ -268,7 +295,12 @@ impl Popup {
                 size.0,
                 size.1,
                 SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
-            ).is_err() { self.hide(); return Err(fail()); }
+            )
+            .is_err()
+            {
+                self.hide();
+                return Err(fail());
+            }
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             if !InvalidateRect(Some(self.hwnd), None, true).as_bool()
                 || !UpdateWindow(self.hwnd).as_bool()
@@ -318,7 +350,7 @@ impl Popup {
 }
 impl Drop for Popup {
     fn drop(&mut self) {
-        RENDERER.with(|r|r.borrow_mut().reset(RenderPolicy::Automatic));
+        RENDERER.with(|r| r.borrow_mut().reset(RenderPolicy::Automatic));
         unsafe {
             let _ = DestroyWindow(self.hwnd);
             let _ = UnregisterClassW(CLASS, Some(self.module));

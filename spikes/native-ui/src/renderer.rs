@@ -4,102 +4,159 @@ use windows::Win32::{
     Foundation::{HWND, RECT},
     Graphics::{
         Direct2D::{
-            Common::{D2D1_COLOR_F,D2D_RECT_F,D2D_SIZE_U},
+            Common::{D2D1_COLOR_F, D2D_RECT_F, D2D_SIZE_U},
             D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1SolidColorBrush,
-            D2D1_FACTORY_TYPE_SINGLE_THREADED,D2D1_RENDER_TARGET_PROPERTIES,
-            D2D1_HWND_RENDER_TARGET_PROPERTIES,D2D1_RENDER_TARGET_TYPE_HARDWARE,
-            D2D1_RENDER_TARGET_TYPE_SOFTWARE,D2D1_DRAW_TEXT_OPTIONS_NONE,
+            D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+            D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
+            D2D1_RENDER_TARGET_TYPE_HARDWARE, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
         },
         DirectWrite::{
-            DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, IDWriteFontCollection,
-            DWRITE_FACTORY_TYPE_SHARED,DWRITE_FONT_WEIGHT_NORMAL,DWRITE_FONT_STYLE_NORMAL,
-            DWRITE_FONT_STRETCH_NORMAL,DWRITE_MEASURING_MODE_NATURAL,
+            DWriteCreateFactory, IDWriteFactory, IDWriteFontCollection, IDWriteTextFormat,
+            DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL,
         },
     },
 };
-use windows_core::{w,Result};
+use windows_core::{w, Result};
 
-const INK:D2D1_COLOR_F=D2D1_COLOR_F{r:0.1,g:0.1,b:0.1,a:1.0};
-const PAPER:D2D1_COLOR_F=D2D1_COLOR_F{r:1.0,g:1.0,b:1.0,a:1.0};
+const INK: D2D1_COLOR_F = D2D1_COLOR_F {
+    r: 0.1,
+    g: 0.1,
+    b: 0.1,
+    a: 1.0,
+};
+const PAPER: D2D1_COLOR_F = D2D1_COLOR_F {
+    r: 1.0,
+    g: 1.0,
+    b: 1.0,
+    a: 1.0,
+};
 
 struct Resources {
     target: ID2D1HwndRenderTarget,
     brush: ID2D1SolidColorBrush,
     format: IDWriteTextFormat,
     backend: Backend,
-    size: (u32,u32),
+    size: (u32, u32),
     hwnd: HWND,
 }
 
 impl Resources {
-    unsafe fn new(hwnd:HWND,size:(u32,u32),backend:Backend)->Result<Self> {
-        let kind=match backend {
-            Backend::Hardware=>D2D1_RENDER_TARGET_TYPE_HARDWARE,
-            Backend::Software=>D2D1_RENDER_TARGET_TYPE_SOFTWARE,
-            Backend::Gdi=>return Err(fail()),
+    unsafe fn new(hwnd: HWND, size: (u32, u32), backend: Backend) -> Result<Self> {
+        let kind = match backend {
+            Backend::Hardware => D2D1_RENDER_TARGET_TYPE_HARDWARE,
+            Backend::Software => D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            Backend::Gdi => return Err(fail()),
         };
-        let factory:ID2D1Factory=D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,None)?;
-        let write:IDWriteFactory=DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+        let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         // Fixture uses 96-DPI geometry; per-monitor layout is a separate gate.
-        let props=D2D1_RENDER_TARGET_PROPERTIES{r#type:kind,dpiX:96.0,dpiY:96.0,..Default::default()};
-        let hwnd_props=D2D1_HWND_RENDER_TARGET_PROPERTIES{
-            hwnd,pixelSize:D2D_SIZE_U{width:size.0,height:size.1},..Default::default()
+        let props = D2D1_RENDER_TARGET_PROPERTIES {
+            r#type: kind,
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
         };
-        let target=factory.CreateHwndRenderTarget(&props,&hwnd_props)?;
-        let format=write.CreateTextFormat(w!("Microsoft JhengHei"),None::<&IDWriteFontCollection>,
-            DWRITE_FONT_WEIGHT_NORMAL,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,18.0,w!("zh-TW"))?;
-        let brush=target.CreateSolidColorBrush(&INK,None)?;
-        Ok(Self{target,brush,format,backend,size,hwnd})
+        let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
+            hwnd,
+            pixelSize: D2D_SIZE_U {
+                width: size.0,
+                height: size.1,
+            },
+            ..Default::default()
+        };
+        let target = factory.CreateHwndRenderTarget(&props, &hwnd_props)?;
+        let format = write.CreateTextFormat(
+            w!("Microsoft JhengHei"),
+            None::<&IDWriteFontCollection>,
+            DWRITE_FONT_WEIGHT_NORMAL,
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            18.0,
+            w!("zh-TW"),
+        )?;
+        let brush = target.CreateSolidColorBrush(&INK, None)?;
+        Ok(Self {
+            target,
+            brush,
+            format,
+            backend,
+            size,
+            hwnd,
+        })
     }
 
-    unsafe fn paint(&self,text:&[u16])->Result<()> {
-        let rect=D2D_RECT_F{left:8.0,top:6.0,right:self.size.0 as f32-8.0,bottom:self.size.1 as f32-6.0};
+    unsafe fn paint(&self, text: &[u16]) -> Result<()> {
+        let rect = D2D_RECT_F {
+            left: 8.0,
+            top: 6.0,
+            right: self.size.0 as f32 - 8.0,
+            bottom: self.size.1 as f32 - 6.0,
+        };
         self.target.BeginDraw();
         self.target.Clear(Some(&PAPER));
-        self.target.DrawText(text,&self.format,&rect,&self.brush,D2D1_DRAW_TEXT_OPTIONS_NONE,DWRITE_MEASURING_MODE_NATURAL);
-        self.target.EndDraw(None,None)
+        self.target.DrawText(
+            text,
+            &self.format,
+            &rect,
+            &self.brush,
+            D2D1_DRAW_TEXT_OPTIONS_NONE,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+        self.target.EndDraw(None, None)
     }
 }
 
 #[derive(Default)]
 pub struct Renderer {
-    resources:Option<Resources>,
-    policy:RenderPolicy,
+    resources: Option<Resources>,
+    policy: RenderPolicy,
     // Sticky degradation until the fixture explicitly resets the policy.
-    floor:u8,
+    floor: u8,
 }
 
 impl Renderer {
-    pub fn reset(&mut self,policy:RenderPolicy) {
-        self.resources=None;
-        self.policy=policy;
-        self.floor=match policy {
-            RenderPolicy::Automatic=>0,
-            RenderPolicy::RejectHardware=>1,
-            RenderPolicy::RejectDirect2D=>2,
+    pub fn reset(&mut self, policy: RenderPolicy) {
+        self.resources = None;
+        self.policy = policy;
+        self.floor = match policy {
+            RenderPolicy::Automatic => 0,
+            RenderPolicy::RejectHardware => 1,
+            RenderPolicy::RejectDirect2D => 2,
         };
     }
 
     /// Returns None when GDI should perform the same frame. Actual success
     /// is recorded only after EndDraw succeeds; all failed targets are dropped.
-    pub unsafe fn paint(&mut self,hwnd:HWND,rect:RECT,text:&[u16])->Option<Backend> {
-        let width=rect.right.checked_sub(rect.left)?;
-        let height=rect.bottom.checked_sub(rect.top)?;
-        if !(17..=8192).contains(&width)||!(13..=8192).contains(&height) {
+    pub unsafe fn paint(&mut self, hwnd: HWND, rect: RECT, text: &[u16]) -> Option<Backend> {
+        let width = rect.right.checked_sub(rect.left)?;
+        let height = rect.bottom.checked_sub(rect.top)?;
+        if !(17..=8192).contains(&width) || !(13..=8192).contains(&height) {
             return None;
         }
-        let size=(width as u32,height as u32);
-        for (index,backend) in [Backend::Hardware,Backend::Software].into_iter().enumerate() {
-            if index<self.floor as usize { continue; }
-            if self.resources.as_ref().is_none_or(|res|res.backend!=backend||res.size!=size||res.hwnd!=hwnd) {
-                self.resources=None;
-                self.resources=Resources::new(hwnd,size,backend).ok();
+        let size = (width as u32, height as u32);
+        for (index, backend) in [Backend::Hardware, Backend::Software]
+            .into_iter()
+            .enumerate()
+        {
+            if index < self.floor as usize {
+                continue;
             }
-            if let Some(res)=&self.resources {
-                if res.paint(text).is_ok() { return Some(backend); }
+            if self
+                .resources
+                .as_ref()
+                .is_none_or(|res| res.backend != backend || res.size != size || res.hwnd != hwnd)
+            {
+                self.resources = None;
+                self.resources = Resources::new(hwnd, size, backend).ok();
             }
-            self.resources=None;
-            self.floor=index as u8+1;
+            if let Some(res) = &self.resources {
+                if res.paint(text).is_ok() {
+                    return Some(backend);
+                }
+            }
+            self.resources = None;
+            self.floor = index as u8 + 1;
         }
         None
     }

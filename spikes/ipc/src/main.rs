@@ -317,20 +317,26 @@ mod transport {
                         Orientation::Horizontal
                     };
                     match id {
-                        1=>popup.fixture_policy(RenderPolicy::Automatic),
-                        2=>popup.fixture_policy(RenderPolicy::RejectHardware),
-                        3=>popup.fixture_policy(RenderPolicy::RejectDirect2D),
-                        4=>popup.fixture_policy(RenderPolicy::Automatic),
-                        _=>{}
+                        1 => popup.fixture_policy(RenderPolicy::Automatic),
+                        2 => popup.fixture_policy(RenderPolicy::RejectHardware),
+                        3 => popup.fixture_policy(RenderPolicy::RejectDirect2D),
+                        4 => popup.fixture_policy(RenderPolicy::Automatic),
+                        _ => {}
                     }
                     popup.present(stamp, Model::new(stamp, page.total, &entries, orientation)?)?;
                     assert!(popup.visible());
-                    let backend=popup.backend().ok_or("no completed rendering backend")?;
+                    let backend = popup.backend().ok_or("no completed rendering backend")?;
                     match id {
-                        1|4=>println!("Automatic rendering selected: {backend:?}"),
-                        2=>{assert_ne!(backend,Backend::Hardware);println!("Injected hardware failure -> {backend:?}: PASS");},
-                        3=>{assert_eq!(backend,Backend::Gdi);println!("Injected hardware/software failure -> actual GDI: PASS");},
-                        _=>{}
+                        1 | 4 => println!("Automatic rendering selected: {backend:?}"),
+                        2 => {
+                            assert_ne!(backend, Backend::Hardware);
+                            println!("Injected hardware failure -> {backend:?}: PASS");
+                        }
+                        3 => {
+                            assert_eq!(backend, Backend::Gdi);
+                            println!("Injected hardware/software failure -> actual GDI: PASS");
+                        }
+                        _ => {}
                     }
                     if id == 1 {
                         assert!(popup
