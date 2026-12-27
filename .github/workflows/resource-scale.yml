@@ -33,28 +33,20 @@ jobs:
           git fetch --no-tags origin "$EVENT_REF"
           git checkout --detach "$EXPECTED"
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-      - name: Normalize prototype formatting
-        shell: bash
-        run: |
-          cargo fmt --all
-          git diff --check
-          git diff --name-only -z -- '*.rs' | while IFS= read -r -d '' f; do
-            printf 'FMT_FILE_BEGIN %s\n' "$f"
-            base64 -w0 "$f"; printf '\nFMT_FILE_END\n'
-          done
+      - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build -p moxu-core --example unihan_scale --release --locked
       - name: Fetch pinned research-only data
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          tmp="${RUNNER_TEMP}/moxu-scale"
-          mkdir -p "$tmp"
-          curl --fail --location --retry 1 --max-time 120 --output "$tmp/Unihan.zip" https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip
-          echo "f7a48b2b545acfaa77b2d607ae28747404ce02baefee16396c5d2d7a8ef34b5e  $tmp/Unihan.zip" | sha256sum -c -
-          unzip -p "$tmp/Unihan.zip" Unihan_Readings.txt > "$tmp/Unihan_Readings.txt"
-          echo "575e69c9ad85a4737a889a4f94cbd987042a90a1a6cc16dd3f4ed995c715b17c  $tmp/Unihan_Readings.txt" | sha256sum -c -
+          $tmp = Join-Path $env:RUNNER_TEMP 'moxu-scale'
+          New-Item -ItemType Directory -Force $tmp | Out-Null
+          $zip = Join-Path $tmp 'Unihan.zip'
+          Invoke-WebRequest https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip -OutFile $zip -TimeoutSec 120
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'f7a48b2b545acfaa77b2d607ae28747404ce02baefee16396c5d2d7a8ef34b5e') { throw 'archive hash mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $tmp
+          if ((Get-FileHash (Join-Path $tmp 'Unihan_Readings.txt') -Algorithm SHA256).Hash -ne '575e69c9ad85a4737a889a4f94cbd987042a90a1a6cc16dd3f4ed995c715b17c') { throw 'data hash mismatch' }
       - name: Compile and measure separate fresh lookup process
         shell: pwsh
         run: |
