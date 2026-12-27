@@ -7,3 +7,6 @@ Sources: https://learn.microsoft.com/en-us/windows/win32/winmsg/extended-window-
 Run 52028294703 proved popup visible without foreground change and D2D/DWrite factory creation. Added separate hardware/software DrawText+EndDraw probes and mandatory GDI TextOutW. D2D failures are reported individually, not masked as hardware success. No visual screenshot, sustained WM_PAINT or font fallback evidence yet.
 
 GPUI upstream candidate pinned to dae5f99965b8da7f845223060411f6ad9058de72; upstream workspace 0.3.0 / edition 2024 / toolchain 1.100.0. Test with its exact lock and separate toolchain; root TSF toolchain unchanged. See spikes/gpui. Branch-specific extended CI only; no repeated heavy GPUI builds on unrelated native UI edits.
+
+## Runtime evidence (2026-12-27)
+Native run 52028675139 at 68c0f9e: actual hardware and software D2D DrawText/EndDraw, GDI TextOutW, foreground unchanged. GPUI run 52029797533 at 838da1d: pinned 0.3.0 upstream built with Rust 1.100.0 in 3m40s, separate process produced HWND. Both Windows Server 2025; no visual quality, persistent paint, mixed DPI, forced fallback chain or RAM acceptance asserted. GPUI isolated toolchain remains a feasibility choice, not production adoption.
