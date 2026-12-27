@@ -68,6 +68,15 @@ pub struct RankedItem {
     pub boost: u32,
 }
 
+#[derive(Clone, Copy)]
+pub struct Scope {
+    pub generation: u32,
+    pub revision: u64,
+    pub enabled: bool,
+    pub context: Context,
+    pub day: u32,
+}
+
 pub struct RankedSet {
     generation: u32,
     revision: u64,
@@ -84,13 +93,10 @@ impl RankedSet {
         lex: &Lexicon,
         mode: Mode,
         key: &str,
-        generation: u32,
-        revision: u64,
-        enabled: bool,
-        context: Context,
+        scope: Scope,
         scores: Option<&Scores>,
-        day: u32,
     ) -> Result<Self> {
+        let Scope { generation, revision, enabled, context, day } = scope;
         if context != Context::Allowed || generation == 0 || revision == 0 || day > MAX_DAY
             || !matches!(mode,Mode::Zhuyin|Mode::Pinyin) || key.is_empty()
             || key.len()>MAX_KEY || !key.is_ascii() || key.bytes().any(|b|b.is_ascii_control()) {
@@ -136,17 +142,15 @@ impl RankedSet {
     pub fn confirm(
         self,
         learning:&mut Learning,
-        enabled:bool,
-        context:Context,
-        generation:u32,
-        revision:u64,
+        scope: Scope,
         index:usize,
         host_confirmed:bool,
     ) -> Result<bool> {
+        let Scope { generation, revision, enabled, context, day } = scope;
         if !self.learning_enabled || !enabled || context!=Context::Allowed || !host_confirmed {
             return Ok(false);
         }
-        if generation!=self.generation || revision!=self.revision {
+        if generation!=self.generation || revision!=self.revision || day!=self.day {
             return Err(Error::Invalid);
         }
         let item=self.items.get(index).ok_or(Error::Invalid)?;
@@ -159,6 +163,10 @@ mod tests {
     use super::*;
     use rusqlite::Connection;
 
+    fn scope(generation:u32, revision:u64, enabled:bool, context:Context, day:u32) -> Scope {
+        Scope { generation, revision, enabled, context, day }
+    }
+
     fn fixture()->Lexicon {
         Lexicon::from_tsv("pinyin\tming\t命\t100\npinyin\tming\t名\t90\npinyin\tming\t明\t80").unwrap()
     }
@@ -170,15 +178,15 @@ mod tests {
         let mut clock=0;
         for revision in 1..=12 {
             let scores=learning.scores(true,Context::Allowed,7,100,&mut clock).unwrap();
-            let set=RankedSet::build(&lex,Mode::Pinyin,"ming",7,revision,true,Context::Allowed,scores.as_ref(),100).unwrap();
+            let set=RankedSet::build(&lex,Mode::Pinyin,"ming",scope(7,revision,true,Context::Allowed,100),scores.as_ref()).unwrap();
             let index=set.page(7,revision,0,16).unwrap().iter().position(|e|e.surface=="名").unwrap();
-            assert!(set.confirm(&mut learning,true,Context::Allowed,7,revision,index,true).unwrap());
+            assert!(set.confirm(&mut learning,scope(7,revision,true,Context::Allowed,100),index,true).unwrap());
         }
         let scores=learning.scores(true,Context::Allowed,7,100,&mut clock).unwrap();
-        let set=RankedSet::build(&lex,Mode::Pinyin,"ming",7,20,true,Context::Allowed,scores.as_ref(),100).unwrap();
+        let set=RankedSet::build(&lex,Mode::Pinyin,"ming",scope(7,20,true,Context::Allowed,100),scores.as_ref()).unwrap();
         assert_eq!(set.page(7,20,0,16).unwrap()[0].surface,"名");
         let scores=learning.scores(true,Context::Allowed,7,107,&mut clock).unwrap();
-        let set=RankedSet::build(&lex,Mode::Pinyin,"ming",7,21,true,Context::Allowed,scores.as_ref(),107).unwrap();
+        let set=RankedSet::build(&lex,Mode::Pinyin,"ming",scope(7,21,true,Context::Allowed,107),scores.as_ref()).unwrap();
         assert_eq!(set.page(7,21,0,16).unwrap()[0].surface,"命");
         let rollback=learning.scores(true,Context::Allowed,7,90,&mut clock).unwrap().unwrap();
         assert_eq!(rollback.day,107);
@@ -193,17 +201,17 @@ mod tests {
         let scores=learning.scores(true,Context::Allowed,7,100,&mut clock).unwrap();
         assert!(learning.scores(false,Context::Allowed,0,u32::MAX,&mut clock).unwrap().is_none());
         assert!(learning.scores(true,Context::Sensitive,0,u32::MAX,&mut clock).unwrap().is_none());
-        assert!(RankedSet::build(&lex,Mode::Pinyin,"ming",8,1,true,Context::Allowed,scores.as_ref(),100).is_err());
-        assert!(RankedSet::build(&lex,Mode::Pinyin,"ming",7,1,true,Context::Unknown,scores.as_ref(),100).is_err());
-        let set=RankedSet::build(&lex,Mode::Pinyin,"ming",7,1,false,Context::Allowed,scores.as_ref(),100).unwrap();
+        assert!(RankedSet::build(&lex,Mode::Pinyin,"ming",scope(8,1,true,Context::Allowed,100),scores.as_ref()).is_err());
+        assert!(RankedSet::build(&lex,Mode::Pinyin,"ming",scope(7,1,true,Context::Unknown,100),scores.as_ref()).is_err());
+        let set=RankedSet::build(&lex,Mode::Pinyin,"ming",scope(7,1,false,Context::Allowed,100),scores.as_ref()).unwrap();
         assert_eq!(set.total(),3);
         assert_eq!(set.page(7,1,0,1).unwrap()[0].boost,0);
         assert!(set.page(8,1,0,1).is_err());
         assert!(set.page(7,2,0,1).is_err());
-        assert!(!set.confirm(&mut learning,true,Context::Allowed,7,1,0,true).unwrap());
-        let set=RankedSet::build(&lex,Mode::Pinyin,"ming",7,2,true,Context::Allowed,scores.as_ref(),100).unwrap();
+        assert!(!set.confirm(&mut learning,scope(7,1,true,Context::Allowed,100),0,true).unwrap());
+        let set=RankedSet::build(&lex,Mode::Pinyin,"ming",scope(7,2,true,Context::Allowed,100),scores.as_ref()).unwrap();
         let id=set.page(7,2,0,1).unwrap()[0].id;
-        assert!(!set.confirm(&mut learning,true,Context::Allowed,7,2,0,false).unwrap());
+        assert!(!set.confirm(&mut learning,scope(7,2,true,Context::Allowed,100),0,false).unwrap());
         assert_eq!(learning.score(true,Context::Allowed,id,100).unwrap(),0);
         let rebuilt=Lexicon::from_binary(&lex.to_binary()).unwrap();
         let e=rebuilt.lookup(Mode::Pinyin,"ming",1)[0];
