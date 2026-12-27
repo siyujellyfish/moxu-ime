@@ -1,6 +1,10 @@
 //! Native candidate display feasibility, not a production renderer.
 #![cfg(windows)]
-use std::{cell::{Cell, RefCell}, marker::PhantomData, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    marker::PhantomData,
+    rc::Rc,
+};
 mod geometry;
 mod renderer;
 use geometry::{candidate_cell, hit_test_candidate, place, scale_dip};
@@ -12,13 +16,13 @@ thread_local! {
     static SELECTED_INDEX: Cell<Option<u32>> = const { Cell::new(None) };
 }
 use windows::Win32::{
-    Foundation::{E_FAIL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Foundation::{E_FAIL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM, COLORREF},
     Graphics::Gdi::{
-        BeginPaint, DrawTextW, EndPaint, FillRect, GetMonitorInfoW, GetSysColorBrush,
-        GetSysColor, InvalidateRect, MonitorFromRect, MonitorFromWindow, RestoreDC, SaveDC,
-        SetBkMode, SetTextColor, UpdateWindow, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
-        COLOR_WINDOW, COLOR_WINDOWTEXT, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-        MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, TRANSPARENT,
+        BeginPaint, DrawTextW, EndPaint, FillRect, GetMonitorInfoW, GetSysColor, GetSysColorBrush,
+        InvalidateRect, MonitorFromRect, MonitorFromWindow, RestoreDC, SaveDC, SetBkMode,
+        SetTextColor, UpdateWindow, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
+        COLOR_WINDOWTEXT, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, TRANSPARENT,
     },
     System::LibraryLoader::GetModuleHandleW,
     UI::{
@@ -146,14 +150,25 @@ impl Model {
                 return Err(fail());
             }
         }
-        let header = format!("{}–{} / {}", stamp.offset + 1, stamp.offset + surfaces.len() as u32, total);
-        let items = surfaces.iter().enumerate()
+        let header = format!(
+            "{}–{} / {}",
+            stamp.offset + 1,
+            stamp.offset + surfaces.len() as u32,
+            total
+        );
+        let items = surfaces
+            .iter()
+            .enumerate()
             .map(|(i, s)| format!("{} {}", i + 1, s))
             .collect::<Vec<_>>();
         let mut text = format!("{header}\n");
         for (i, item) in items.iter().enumerate() {
             if i > 0 {
-                text.push_str(if orientation == Orientation::Vertical { "\n" } else { "    " });
+                text.push_str(if orientation == Orientation::Vertical {
+                    "\n"
+                } else {
+                    "    "
+                });
             }
             text.push_str(item);
         }
@@ -193,7 +208,9 @@ unsafe fn draw_gdi(
     if FillRect(dc, &client, GetSysColorBrush(COLOR_WINDOW)) == 0 || dpi == 0 {
         return false;
     }
-    let Some(header_height) = scale_dip(24, dpi) else { return false; };
+    let Some(header_height) = scale_dip(24, dpi) else {
+        return false;
+    };
     let saved = SaveDC(dc);
     let _ = SetBkMode(dc, TRANSPARENT);
     let header: Vec<u16> = model.header.encode_utf16().collect();
@@ -204,21 +221,35 @@ unsafe fn draw_gdi(
         bottom: client.top + header_height,
     };
     let mut header_text = header.clone();
-    let header_ok = DrawTextW(dc, &mut header_text, &mut header_rect, DT_NOPREFIX | DT_SINGLELINE) > 0;
+    let header_ok = DrawTextW(
+        dc,
+        &mut header_text,
+        &mut header_rect,
+        DT_NOPREFIX | DT_SINGLELINE,
+    ) > 0;
     let mut ok = header_ok;
     for (index, item) in model.items.iter().enumerate() {
-        let Some(cell) = candidate_cell(client, model.orientation, model.count, header_height, index as u32) else {
+        let Some(cell) = candidate_cell(
+            client,
+            model.orientation,
+            model.count,
+            header_height,
+            index as u32,
+        ) else {
             ok = false;
             break;
         };
         if selected == Some(index as u32) {
             let _ = FillRect(dc, &cell, GetSysColorBrush(COLOR_HIGHLIGHT));
         }
-        let _ = SetTextColor(dc, GetSysColor(if selected == Some(index as u32) {
-            COLOR_HIGHLIGHTTEXT
-        } else {
-            COLOR_WINDOWTEXT
-        }));
+        let _ = SetTextColor(
+            dc,
+            COLORREF(GetSysColor(if selected == Some(index as u32) {
+                COLOR_HIGHLIGHTTEXT
+            } else {
+                COLOR_WINDOWTEXT
+            })),
+        );
         let mut item_rect = RECT {
             left: cell.left + 4,
             top: cell.top + 2,
@@ -226,12 +257,20 @@ unsafe fn draw_gdi(
             bottom: cell.bottom - 2,
         };
         let mut text: Vec<u16> = item.encode_utf16().collect();
-        if DrawTextW(dc, &mut text, &mut item_rect, DT_NOPREFIX | DT_SINGLELINE | DT_CENTER | DT_VCENTER) <= 0 {
+        if DrawTextW(
+            dc,
+            &mut text,
+            &mut item_rect,
+            DT_NOPREFIX | DT_SINGLELINE | DT_CENTER | DT_VCENTER,
+        ) <= 0
+        {
             ok = false;
             break;
         }
     }
-    if saved != 0 { let _ = RestoreDC(dc, saved); }
+    if saved != 0 {
+        let _ = RestoreDC(dc, saved);
+    }
     ok
 }
 
@@ -258,8 +297,12 @@ unsafe extern "system" fn window_proc(
                     scale_dip(24, dpi).and_then(|header| {
                         hit_test_candidate(client, point, model.orientation, model.count, header)
                     })
-                } else { None }
-            } else { None };
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             CLICKED_INDEX.with(|clicked| clicked.set(index));
             SELECTED_INDEX.with(|selected| selected.set(index));
             let _ = InvalidateRect(Some(hwnd), None, false);
@@ -298,10 +341,14 @@ unsafe extern "system" fn window_proc(
                     let model = ACTIVE_MODEL.with(|active| active.borrow().clone());
                     if let Some(model) = model {
                         let selected = SELECTED_INDEX.with(Cell::get);
-                        backend = RENDERER.try_with(|r| {
-                            r.try_borrow_mut().ok().and_then(|mut renderer|
-                                renderer.paint(hwnd, rect, &model, selected))
-                        }).ok().flatten();
+                        backend = RENDERER
+                            .try_with(|r| {
+                                r.try_borrow_mut().ok().and_then(|mut renderer| {
+                                    renderer.paint(hwnd, rect, &model, selected)
+                                })
+                            })
+                            .ok()
+                            .flatten();
                         if backend.is_none() {
                             let dpi = GetDpiForWindow(hwnd);
                             if draw_gdi(dc, rect, &model, selected, dpi) {
@@ -314,8 +361,15 @@ unsafe extern "system" fn window_proc(
                 }
             }
             let ended = EndPaint(hwnd, &ps).as_bool();
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA,
-                if ended { backend.map_or(0, |b| b as isize) } else { 0 });
+            SetWindowLongPtrW(
+                hwnd,
+                GWLP_USERDATA,
+                if ended {
+                    backend.map_or(0, |b| b as isize)
+                } else {
+                    0
+                },
+            );
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -520,9 +574,7 @@ impl Popup {
                 self.hide();
                 return Err(fail());
             }
-            if SendMessageW(self.hwnd, WM_MOUSEACTIVATE, None, None).0
-                != MA_NOACTIVATE as isize
-            {
+            if SendMessageW(self.hwnd, WM_MOUSEACTIVATE, None, None).0 != MA_NOACTIVATE as isize {
                 self.hide();
                 return Err(fail());
             }
@@ -580,11 +632,15 @@ impl Popup {
     /// WndProc hit-test without pretending to validate an external app's message pump.
     pub fn fixture_click_at(&mut self, current: Stamp, point: POINT) -> Option<Intent> {
         let before = unsafe { GetForegroundWindow() };
-        if unsafe { SendMessageW(self.hwnd, WM_MOUSEACTIVATE, None, None).0 } != MA_NOACTIVATE as isize {
+        if unsafe { SendMessageW(self.hwnd, WM_MOUSEACTIVATE, None, None).0 }
+            != MA_NOACTIVATE as isize
+        {
             return None;
         }
         let packed = (point.x as u16 as u32) | ((point.y as u16 as u32) << 16);
-        unsafe { SendMessageW(self.hwnd, WM_LBUTTONUP, WPARAM(0), LPARAM(packed as isize)); }
+        unsafe {
+            SendMessageW(self.hwnd, WM_LBUTTONUP, WPARAM(0), LPARAM(packed as isize));
+        }
         if unsafe { GetForegroundWindow() } != before {
             self.hide();
             return None;
@@ -594,16 +650,23 @@ impl Popup {
 
     pub fn fixture_click_candidate(&mut self, current: Stamp, local_index: u32) -> Option<Intent> {
         let model = self.model.as_ref()?;
-        if model.selection(current, local_index).is_none() { return None; }
+        if model.selection(current, local_index).is_none() {
+            return None;
+        }
         let mut client = RECT::default();
-        unsafe { GetClientRect(self.hwnd, &mut client).ok()?; }
+        unsafe {
+            GetClientRect(self.hwnd, &mut client).ok()?;
+        }
         let dpi = unsafe { GetDpiForWindow(self.hwnd) };
         let header = scale_dip(24, dpi)?;
         let cell = candidate_cell(client, model.orientation, model.count, header, local_index)?;
-        self.fixture_click_at(current, POINT {
-            x: cell.left + (cell.right - cell.left) / 2,
-            y: cell.top + (cell.bottom - cell.top) / 2,
-        })
+        self.fixture_click_at(
+            current,
+            POINT {
+                x: cell.left + (cell.right - cell.left) / 2,
+                y: cell.top + (cell.bottom - cell.top) / 2,
+            },
+        )
     }
 
     pub fn select(&mut self, current: Stamp, local_index: u32) -> Option<Intent> {

@@ -1,6 +1,6 @@
 //! Fixture renderer: retain resources for unchanged size, drop failed targets.
-use super::{fail, Backend, Model, RenderPolicy};
 use super::geometry::{candidate_cell, scale_dip};
+use super::{fail, Backend, Model, RenderPolicy};
 use windows::Win32::{
     Foundation::{HWND, RECT},
     Graphics::{
@@ -80,7 +80,15 @@ impl Resources {
             w!("zh-TW"),
         )?;
         let brush = target.CreateSolidColorBrush(&INK, None)?;
-        let highlight = target.CreateSolidColorBrush(&D2D1_COLOR_F { r: 0.78, g: 0.86, b: 0.98, a: 1.0 }, None)?;
+        let highlight = target.CreateSolidColorBrush(
+            &D2D1_COLOR_F {
+                r: 0.78,
+                g: 0.86,
+                b: 0.98,
+                a: 1.0,
+            },
+            None,
+        )?;
         Ok(Self {
             target,
             brush,
@@ -96,17 +104,33 @@ impl Resources {
     unsafe fn paint(&self, client: RECT, model: &Model, selected: Option<u32>) -> Result<()> {
         let dip_per_pixel = 96.0 / self.dpi as f32;
         let width = self.size.0 as f32 * dip_per_pixel;
-        let height = self.size.1 as f32 * dip_per_pixel;
-        let header_rect = D2D_RECT_F { left: 8.0, top: 4.0, right: width - 8.0, bottom: 24.0 };
+        let header_rect = D2D_RECT_F {
+            left: 8.0,
+            top: 4.0,
+            right: width - 8.0,
+            bottom: 24.0,
+        };
         let header: Vec<u16> = model.header.encode_utf16().collect();
         let header_px = scale_dip(24, self.dpi).ok_or_else(fail)?;
         self.target.BeginDraw();
         self.target.Clear(Some(&PAPER));
-        self.target.DrawText(&header, &self.format, &header_rect, &self.brush,
-            D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        self.target.DrawText(
+            &header,
+            &self.format,
+            &header_rect,
+            &self.brush,
+            D2D1_DRAW_TEXT_OPTIONS_NONE,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
         for (index, item) in model.items.iter().enumerate() {
-            let cell = candidate_cell(client, model.orientation, model.count, header_px, index as u32)
-                .ok_or_else(fail)?;
+            let cell = candidate_cell(
+                client,
+                model.orientation,
+                model.count,
+                header_px,
+                index as u32,
+            )
+            .ok_or_else(fail)?;
             let rect = D2D_RECT_F {
                 left: cell.left as f32 * dip_per_pixel + 4.0,
                 top: cell.top as f32 * dip_per_pixel + 2.0,
@@ -117,8 +141,14 @@ impl Resources {
                 self.target.FillRectangle(&rect, &self.highlight);
             }
             let text: Vec<u16> = item.encode_utf16().collect();
-            self.target.DrawText(&text, &self.format, &rect, &self.brush,
-                D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            self.target.DrawText(
+                &text,
+                &self.format,
+                &rect,
+                &self.brush,
+                D2D1_DRAW_TEXT_OPTIONS_NONE,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
         }
         self.target.EndDraw(None, None)
     }
@@ -149,7 +179,13 @@ impl Renderer {
 
     /// Returns None when GDI should perform the same frame. Actual success
     /// is recorded only after EndDraw succeeds; all failed targets are dropped.
-    pub unsafe fn paint(&mut self, hwnd: HWND, rect: RECT, model: &Model, selected: Option<u32>) -> Option<Backend> {
+    pub unsafe fn paint(
+        &mut self,
+        hwnd: HWND,
+        rect: RECT,
+        model: &Model,
+        selected: Option<u32>,
+    ) -> Option<Backend> {
         let width = rect.right.checked_sub(rect.left)?;
         let height = rect.bottom.checked_sub(rect.top)?;
         if !(17..=8192).contains(&width) || !(13..=8192).contains(&height) {

@@ -21,8 +21,8 @@ mod transport {
     use windows::Win32::{
         Foundation::{
             CloseHandle, LocalFree, ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING,
-            ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, HLOCAL, POINT, RECT,
-            WAIT_OBJECT_0, WAIT_TIMEOUT,
+            ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, HLOCAL, POINT,
+            RECT, WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
         Security::{
             Authorization::{
@@ -375,9 +375,13 @@ mod transport {
                     if id == 51 {
                         assert!(popup.fixture_click_candidate(stamp, 16).is_none());
                         assert!(popup.visible());
-                        assert!(popup.fixture_click_at(stamp, POINT { x: -1, y: -1 }).is_none());
+                        assert!(popup
+                            .fixture_click_at(stamp, POINT { x: -1, y: -1 })
+                            .is_none());
                         assert!(popup.visible());
-                        let intent = popup.fixture_click_candidate(stamp, 3).ok_or("missing mouse selection")?;
+                        let intent = popup
+                            .fixture_click_candidate(stamp, 3)
+                            .ok_or("missing mouse selection")?;
                         assert_eq!(intent.absolute_index, 803);
                         assert!(popup.take_mouse_intent(stamp).is_none());
                         assert!(!popup.visible());

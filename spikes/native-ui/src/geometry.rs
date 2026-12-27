@@ -94,7 +94,12 @@ pub fn candidate_cell(
             } else {
                 left.checked_add(cell_width)?
             };
-            Some(RECT { left, top: content_top, right, bottom: client.bottom })
+            Some(RECT {
+                left,
+                top: content_top,
+                right,
+                bottom: client.bottom,
+            })
         }
         Orientation::Vertical => {
             let cell_height = (client.bottom - content_top) / n;
@@ -107,7 +112,12 @@ pub fn candidate_cell(
             } else {
                 top.checked_add(cell_height)?
             };
-            Some(RECT { left: client.left, top, right: client.right, bottom })
+            Some(RECT {
+                left: client.left,
+                top,
+                right: client.right,
+                bottom,
+            })
         }
     }
 }
@@ -119,14 +129,22 @@ pub fn hit_test_candidate(
     count: u32,
     header_height: i32,
 ) -> Option<u32> {
-    if count == 0 || count > 16 || point.x < client.left || point.x >= client.right
-        || point.y < client.top || point.y >= client.bottom {
+    if count == 0
+        || count > 16
+        || point.x < client.left
+        || point.x >= client.right
+        || point.y < client.top
+        || point.y >= client.bottom
+    {
         return None;
     }
     (0..count).find(|index| {
-        candidate_cell(client, orientation, count, header_height, *index)
-            .is_some_and(|cell| point.x >= cell.left && point.x < cell.right
-                && point.y >= cell.top && point.y < cell.bottom)
+        candidate_cell(client, orientation, count, header_height, *index).is_some_and(|cell| {
+            point.x >= cell.left
+                && point.x < cell.right
+                && point.y >= cell.top
+                && point.y < cell.bottom
+        })
     })
 }
 
@@ -143,14 +161,56 @@ mod tests {
     }
     #[test]
     fn maps_horizontal_and_vertical_candidate_cells() {
-        let client=rect(0,0,640,120);
-        assert_eq!(candidate_cell(client,Orientation::Horizontal,4,24,1),Some(rect(160,24,320,120)));
-        assert_eq!(hit_test_candidate(client,POINT{x:240,y:60},Orientation::Horizontal,4,24),Some(1));
-        assert_eq!(hit_test_candidate(client,POINT{x:320,y:20},Orientation::Horizontal,4,24),None);
-        let vertical=rect(0,0,420,160);
-        assert_eq!(candidate_cell(vertical,Orientation::Vertical,4,24,1),Some(rect(0,58,420,92)));
-        assert_eq!(hit_test_candidate(vertical,POINT{x:100,y:70},Orientation::Vertical,4,24),Some(1));
-        assert_eq!(hit_test_candidate(vertical,POINT{x:100,y:160},Orientation::Vertical,4,24),None);
+        let client = rect(0, 0, 640, 120);
+        assert_eq!(
+            candidate_cell(client, Orientation::Horizontal, 4, 24, 1),
+            Some(rect(160, 24, 320, 120))
+        );
+        assert_eq!(
+            hit_test_candidate(
+                client,
+                POINT { x: 240, y: 60 },
+                Orientation::Horizontal,
+                4,
+                24
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            hit_test_candidate(
+                client,
+                POINT { x: 320, y: 20 },
+                Orientation::Horizontal,
+                4,
+                24
+            ),
+            None
+        );
+        let vertical = rect(0, 0, 420, 160);
+        assert_eq!(
+            candidate_cell(vertical, Orientation::Vertical, 4, 24, 1),
+            Some(rect(0, 58, 420, 92))
+        );
+        assert_eq!(
+            hit_test_candidate(
+                vertical,
+                POINT { x: 100, y: 70 },
+                Orientation::Vertical,
+                4,
+                24
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            hit_test_candidate(
+                vertical,
+                POINT { x: 100, y: 160 },
+                Orientation::Vertical,
+                4,
+                24
+            ),
+            None
+        );
     }
 
     #[test]
