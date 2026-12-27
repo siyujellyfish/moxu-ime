@@ -1,14 +1,14 @@
-name: TSF candidate selection feasibility
+name: TSF layout anchor feasibility
 on:
   push:
-    branches: [work/tsf-selection]
+    branches: [work/tsf-layout-anchor]
     paths:
       - 'crates/moxu-core/**'
       - 'crates/moxu-tsf/**'
       - 'spikes/native-ui/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
-      - '.github/workflows/selection-spike.yml'
+      - '.github/workflows/layout-anchor-spike.yml'
       - '.github/workflows/ci.yml'
 permissions:
   contents: read
@@ -38,16 +38,7 @@ jobs:
           git fetch --no-tags origin "$EVENT_REF"
           git checkout --detach "$EXPECTED"
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-      - name: Normalize selection fixture for review
-        shell: bash
-        run: |
-          cargo fmt --all
-          git diff --check
-          git diff --name-only -z -- '*.rs' | while IFS= read -r -d '' f; do
-            printf 'FMT_FILE_BEGIN %s\n' "$f"
-            base64 -w0 "$f"
-            printf '\nFMT_FILE_END\n'
-          done
+      - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - name: Compile original fixture
