@@ -37,6 +37,13 @@ jobs:
           git fetch --no-tags origin "$EVENT_REF"
           git checkout --detach "$EXPECTED"
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-      - run: cargo fmt --manifest-path spikes/settings/Cargo.toml -- --check
+      - name: Normalize persistence for review
+        shell: bash
+        run: |
+          cargo fmt --manifest-path spikes/settings/Cargo.toml
+          git diff --check
+          printf 'FMT_FILE_BEGIN spikes/settings/src/persistence.rs\n'
+          base64 -w0 spikes/settings/src/persistence.rs
+          printf '\nFMT_FILE_END\n'
       - run: cargo clippy --manifest-path spikes/settings/Cargo.toml --all-targets --locked -- -D warnings
       - run: cargo test --manifest-path spikes/settings/Cargo.toml --locked

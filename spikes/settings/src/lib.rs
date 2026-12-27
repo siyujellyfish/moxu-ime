@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+pub mod persistence;
 pub mod worker;
 
 pub const MAX_BYTES: usize = 16 * 1024;
