@@ -163,7 +163,7 @@ unsafe extern "system" fn window_proc(
         // Mouse selection is not wired in this fixture. Eat the activation click.
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATEANDEAT as isize),
         WM_DPICHANGED => {
-            if lparam.0 != 0 {
+            if IsWindowVisible(hwnd).as_bool() && lparam.0 != 0 {
                 let suggested=*(lparam.0 as *const RECT);
                 let width=suggested.right.saturating_sub(suggested.left);
                 let height=suggested.bottom.saturating_sub(suggested.top);

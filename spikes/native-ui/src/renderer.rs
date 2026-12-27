@@ -52,7 +52,7 @@ impl Resources {
         };
         let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
         let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-        // Fixture uses 96-DPI geometry; per-monitor layout is a separate gate.
+        // Target size is physical pixels; text layout remains in DIPs.
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: kind,
             dpiX: dpi as f32,
