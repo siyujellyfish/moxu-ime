@@ -32,12 +32,15 @@ use windows::Win32::{
             SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT,
             DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
         },
+        Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture},
         WindowsAndMessaging::*,
     },
 };
 use windows_core::{w, Error, Result, PCWSTR};
 
 const MAX_TEXT: usize = 8192;
+const MESSAGE_BUDGET: usize = 64;
+const DISCARD_BUDGET: usize = 256;
 const CLASS: PCWSTR = w!("MoXuCandidateFixtureV1");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,6 +278,48 @@ unsafe fn draw_gdi(
     ok
 }
 
+// PeekMessage can retrieve WM_QUIT despite the message-range filter.
+// Never dispatch it here. Preserve the exit code even if a sent-message
+// callback changes the queue between the peek and the remove.
+unsafe fn next_popup_message(hwnd: HWND, min: u32, max: u32) -> Option<MSG> {
+    let mut message = MSG::default();
+    if !PeekMessageW(&mut message, Some(hwnd), min, max, PM_NOREMOVE).as_bool()
+        || message.message == WM_QUIT
+    {
+        return None;
+    }
+    if !PeekMessageW(&mut message, Some(hwnd), min, max, PM_REMOVE).as_bool() {
+        return None;
+    }
+    if message.message == WM_QUIT {
+        PostQuitMessage(message.wParam.0 as i32);
+        return None;
+    }
+    Some(message)
+}
+
+unsafe fn discard_old_mouse(hwnd: HWND) -> bool {
+    for _ in 0..DISCARD_BUDGET {
+        if next_popup_message(hwnd, WM_MOUSEFIRST, WM_MOUSELAST).is_none() {
+            let mut message = MSG::default();
+            return !PeekMessageW(
+                &mut message,
+                Some(hwnd),
+                WM_MOUSEFIRST,
+                WM_MOUSELAST,
+                PM_NOREMOVE,
+            ).as_bool();
+        }
+    }
+    false
+}
+
+unsafe fn release_own_capture(hwnd: HWND) {
+    if GetCapture() == hwnd {
+        let _ = ReleaseCapture();
+    }
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     msg: u32,
@@ -304,11 +349,19 @@ unsafe extern "system" fn window_proc(
             } else {
                 None
             };
+            let capture = GetCapture();
+            let index = if capture.is_invalid() || capture == hwnd {
+                index
+            } else {
+                None
+            };
             CLICK_ARMED.with(|armed| armed.set(index));
             CLICKED_INDEX.with(|clicked| clicked.set(None));
             SELECTED_INDEX.with(|selected| selected.set(index));
             if index.is_some() {
-                let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetCapture(hwnd);
+                let _ = SetCapture(hwnd);
+            } else {
+                release_own_capture(hwnd);
             }
             let _ = InvalidateRect(Some(hwnd), None, false);
             LRESULT(0)
@@ -316,7 +369,7 @@ unsafe extern "system" fn window_proc(
         WM_LBUTTONUP => {
             let armed = CLICK_ARMED.with(Cell::take);
             if armed.is_some() {
-                let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+                release_own_capture(hwnd);
             }
             let packed = lparam.0 as u32;
             let point = POINT {
@@ -349,7 +402,7 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_CANCELMODE => {
-            let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+            release_own_capture(hwnd);
             CLICK_ARMED.with(|armed| armed.set(None));
             CLICKED_INDEX.with(|clicked| clicked.set(None));
             SELECTED_INDEX.with(|selected| selected.set(None));
@@ -482,11 +535,7 @@ impl Popup {
         self.model = None;
         ACTIVE_MODEL.with(|active| *active.borrow_mut() = None);
         CLICKED_INDEX.with(|clicked| clicked.set(None));
-        if CLICK_ARMED.with(Cell::take).is_some() {
-            unsafe {
-                let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
-            }
-        }
+        unsafe { release_own_capture(self.hwnd) };
         CLICK_ARMED.with(|armed| armed.set(None));
         SELECTED_INDEX.with(|selected| selected.set(None));
         unsafe {
@@ -568,6 +617,12 @@ impl Popup {
         let gap = scale_dip(8, dpi).ok_or_else(fail)?;
         let placement = place(anchor, work, width, height, gap).ok_or_else(fail)?;
         let text: Vec<u16> = model.text.encode_utf16().chain(Some(0)).collect();
+        // A queued click belongs to the previously visible page, not the new model.
+        // Discard only our HWND's old mouse input while hidden, with a finite budget.
+        if !unsafe { discard_old_mouse(self.hwnd) } {
+            self.hide();
+            return Err(fail());
+        }
         ACTIVE_MODEL.with(|active| *active.borrow_mut() = Some(model.clone()));
         CLICKED_INDEX.with(|clicked| clicked.set(None));
         SELECTED_INDEX.with(|selected| selected.set(None));
@@ -685,8 +740,10 @@ impl Popup {
     /// in the host queue. Call on the HWND-owning thread and consume the one-shot intent.
     pub fn pump_messages(&mut self, current: Stamp) -> Option<Intent> {
         unsafe {
-            let mut message = MSG::default();
-            while PeekMessageW(&mut message, Some(self.hwnd), 0, 0, PM_REMOVE).as_bool() {
+            for _ in 0..MESSAGE_BUDGET {
+                let Some(message) = next_popup_message(self.hwnd, 0, 0) else {
+                    break;
+                };
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
                 if let Some(intent) = self.take_mouse_intent(current) {
@@ -695,6 +752,34 @@ impl Popup {
             }
         }
         None
+    }
+
+    /// Fixture only: enqueue a click without dispatch, to model a page transition.
+    pub fn fixture_queue_click_candidate(&self, current: Stamp, local_index: u32) -> Option<()> {
+        let model = self.model.as_ref()?;
+        model.selection(current, local_index)?;
+        let mut client = RECT::default();
+        unsafe { GetClientRect(self.hwnd, &mut client).ok()?; }
+        let header = scale_dip(24, unsafe { GetDpiForWindow(self.hwnd) })?;
+        let cell = candidate_cell(client, model.orientation, model.count, header, local_index)?;
+        let x = cell.left + (cell.right - cell.left) / 2;
+        let y = cell.top + (cell.bottom - cell.top) / 2;
+        let packed = LPARAM(((x as u16 as u32) | ((y as u16 as u32) << 16)) as isize);
+        unsafe {
+            PostMessageW(Some(self.hwnd), WM_LBUTTONDOWN, WPARAM(1), packed).ok()?;
+            PostMessageW(Some(self.hwnd), WM_LBUTTONUP, WPARAM(0), packed).ok()?;
+        }
+        Some(())
+    }
+
+    /// Fixture only: prove the popup pump leaves the owning thread's quit message
+    /// and exit code available to the outer message loop.
+    pub fn fixture_quit_preserved(&mut self, current: Stamp) -> bool {
+        unsafe { PostQuitMessage(73) };
+        let no_intent = self.pump_messages(current).is_none();
+        let mut message = MSG::default();
+        let found = unsafe { PeekMessageW(&mut message, None, WM_QUIT, WM_QUIT, PM_REMOVE) }.as_bool();
+        no_intent && found && message.message == WM_QUIT && message.wParam.0 == 73
     }
 
     /// Post down/up messages to the HWND queue and dispatch them through the real WndProc.

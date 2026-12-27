@@ -372,7 +372,13 @@ mod transport {
                             .is_none());
                         assert!(!popup.visible());
                     }
+                    if id == 50 {
+                        popup.fixture_queue_click_candidate(stamp, 3).ok_or("queue old page click")?;
+                    }
                     if id == 51 {
+                        assert!(popup.pump_messages(stamp).is_none());
+                        assert!(popup.visible());
+                        println!("Queued old-page mouse events discarded before new page: PASS");
                         assert!(popup.fixture_click_candidate(stamp, 16).is_none());
                         assert!(popup.visible());
                         assert!(popup
@@ -388,6 +394,8 @@ mod transport {
                         assert!(popup.take_mouse_intent(stamp).is_none());
                         assert!(!popup.visible());
                         println!("queued WM_LBUTTONDOWN/UP + capture-aware pump: outside/invalid/drag-mismatch rejected, absolute index 803 single-use: PASS");
+                        assert!(popup.fixture_quit_preserved(stamp));
+                        println!("Popup pump preserves outer WM_QUIT and exit code: PASS");
                     }
                     for item in page.entries {
                         assert!(all.insert(item.surface));
