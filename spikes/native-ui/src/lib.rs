@@ -335,8 +335,15 @@ unsafe extern "system" fn window_proc(
             let _ = InvalidateRect(Some(hwnd), None, false);
             LRESULT(0)
         }
-        WM_CAPTURECHANGED | WM_CANCELMODE => {
+        WM_CAPTURECHANGED => {
             CLICK_ARMED.with(|armed| armed.set(None));
+            SELECTED_INDEX.with(|selected| selected.set(None));
+            LRESULT(0)
+        }
+        WM_CANCELMODE => {
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+            CLICK_ARMED.with(|armed| armed.set(None));
+            CLICKED_INDEX.with(|clicked| clicked.set(None));
             SELECTED_INDEX.with(|selected| selected.set(None));
             LRESULT(0)
         }
@@ -467,6 +474,9 @@ impl Popup {
         self.model = None;
         ACTIVE_MODEL.with(|active| *active.borrow_mut() = None);
         CLICKED_INDEX.with(|clicked| clicked.set(None));
+        if CLICK_ARMED.with(Cell::take).is_some() {
+            unsafe { let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture(); }
+        }
         CLICK_ARMED.with(|armed| armed.set(None));
         SELECTED_INDEX.with(|selected| selected.set(None));
         unsafe {
