@@ -64,3 +64,5 @@ jobs:
           }
       - name: Load actual DLL in separate process
         run: cargo run -p moxu-tsf --example tsf_dll_smoke --locked -- target/x86_64-pc-windows-msvc/debug/moxu_tsf.dll
+      - name: Real TSF synthetic document composition
+        run: cargo run -p moxu-tsf --example tsf_composition_smoke --locked
