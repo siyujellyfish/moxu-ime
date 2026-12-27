@@ -1,0 +1,42 @@
+name: Learning feasibility
+on:
+  push:
+    branches: [work/learning-feasibility]
+    paths:
+      - 'spikes/learning/**'
+      - '.github/workflows/learning-spike.yml'
+permissions:
+  contents: read
+concurrency:
+  group: learning-spike-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  engine:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    timeout-minutes: 10
+    steps:
+      - name: Fetch exact event commits (SHA-256 aware)
+        shell: bash
+        env:
+          EXPECTED: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          EVENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "${#EXPECTED}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "https://github.com/$REPO.git"
+          git fetch --no-tags origin "$EVENT_REF"
+          git checkout --detach "$EXPECTED"
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - run: cargo fmt --manifest-path spikes/learning/Cargo.toml -- --check
+      - run: cargo clippy --manifest-path spikes/learning/Cargo.toml --all-targets --locked -- -D warnings
+      - run: cargo test --manifest-path spikes/learning/Cargo.toml --locked
