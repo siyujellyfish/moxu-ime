@@ -3,6 +3,8 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{path::Path, time::Duration};
 
+pub mod ranking;
+
 const APP_ID: i64 = 0x4d4f5855;
 const MAX_ROWS: i64 = 10_000;
 const MAX_COUNT: u32 = 1_000;
@@ -112,7 +114,7 @@ impl Learning {
             )
             .optional()?;
         let (count, last) = old.unwrap_or((0, day));
-        // Clock rollback cannot reset age or increase decay-derived ranking.
+        // A recorded selection never moves its stored last-selection day backward.
         let effective = day.max(last);
         let count = (decay(count, last, effective) + 1).min(MAX_COUNT);
         tx.execute(

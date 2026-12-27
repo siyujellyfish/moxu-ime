@@ -121,9 +121,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "moxu-core"
+version = "0.1.0"
+
+[[package]]
 name = "moxu-learning-spike"
 version = "0.1.0"
 dependencies = [
+ "moxu-core",
  "rusqlite",
 ]
 

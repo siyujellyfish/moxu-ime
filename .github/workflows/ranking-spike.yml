@@ -1,0 +1,55 @@
+name: Learned ranking feasibility
+on:
+  push:
+    branches: [work/learned-ranking]
+    paths:
+      - 'spikes/learning/**'
+      - 'crates/moxu-core/**'
+      - '.github/workflows/ranking-spike.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ranking-spike-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  engine:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    timeout-minutes: 10
+    steps:
+      - name: Fetch exact event commits (SHA-256 aware)
+        shell: bash
+        env:
+          EXPECTED: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          EVENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "${#EXPECTED}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "https://github.com/$REPO.git"
+          git fetch --no-tags origin "$EVENT_REF"
+          git checkout --detach "$EXPECTED"
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - name: Normalize ranking source for review
+        shell: bash
+        run: |
+          cargo fmt --all
+          cargo fmt --manifest-path spikes/learning/Cargo.toml
+          git diff --check
+          for f in crates/moxu-core/src/lexicon.rs spikes/learning/src/ranking.rs; do
+            printf 'FMT_FILE_BEGIN %s\n' "$f"
+            base64 -w0 "$f"
+            printf '\nFMT_FILE_END\n'
+          done
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --manifest-path spikes/learning/Cargo.toml --all-targets --locked -- -D warnings
+      - run: cargo test --manifest-path spikes/learning/Cargo.toml --locked
