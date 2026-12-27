@@ -71,7 +71,7 @@ pub fn candidate_cell(
     header_height: i32,
     index: u32,
 ) -> Option<RECT> {
-    if count == 0 || index >= count || header_height < 0 {
+    if count == 0 || count > 16 || index >= count || header_height < 0 {
         return None;
     }
     let width = client.right.checked_sub(client.left)?;
@@ -119,7 +119,7 @@ pub fn hit_test_candidate(
     count: u32,
     header_height: i32,
 ) -> Option<u32> {
-    if point.x < client.left || point.x >= client.right
+    if count == 0 || count > 16 || point.x < client.left || point.x >= client.right
         || point.y < client.top || point.y >= client.bottom {
         return None;
     }
