@@ -7,8 +7,9 @@ mod probe {
         lexicon::Lexicon,
     };
     use moxu_tsf::{
-        async_edit::{request_async_write, EditStatus, EditTicket},
+        async_edit::{EditStatus, EditTicket},
         composition::{caret_range, Composition},
+        host_edit::{HostEdit, HostOutcome, HostReceipt},
         layout::caret_screen_rect,
         privacy::{inspect, ScopeHint},
     };
@@ -1177,9 +1178,16 @@ mod probe {
             })?;
             Ok(done.get())
         };
-        let queue = |intent: Intent| -> Result<EditTicket> {
+        let queue = |intent: Intent| -> Result<HostEdit> {
+            let selection_id = intent.stamp.request_id;
             let action = prepare(intent).ok_or_else(|| fail(E_UNEXPECTED))?;
-            request_async_write(context, tid, action)
+            HostEdit::request(
+                context,
+                tid,
+                selection_id,
+                std::time::Instant::now() + std::time::Duration::from_secs(3),
+                action,
+            )
         };
         let (stamp, index) = show(&mut popup, 1)?;
         let stale = popup
@@ -1224,12 +1232,13 @@ mod probe {
             .fixture_post_click_candidate(stamp, index)
             .ok_or_else(|| fail(E_UNEXPECTED))?;
         println!("Async selection fixture: queued mouse hit resolved");
-        let cancelled = queue(selected)?;
+        let mut cancelled = queue(selected)?;
+        assert!(cancelled.take_receipt().is_none());
         println!(
             "Async cancellation initial status: {:?}",
-            cancelled.status()
+            cancelled.ticket().status()
         );
-        if cancelled.status() != EditStatus::Pending
+        if cancelled.ticket().status() != EditStatus::Pending
             || !cancelled.cancel()
             || data.borrow().text != text
             || state.borrow().snapshot() != snapshot
@@ -1237,24 +1246,36 @@ mod probe {
             return Err(fail(E_UNEXPECTED));
         }
 
-        if await_fixture_edit(manager, &cancelled)? != EditStatus::Cancelled
+        if await_fixture_edit(manager, cancelled.ticket())? != EditStatus::Cancelled
             || data.borrow().text != text
             || state.borrow().snapshot() != snapshot
         {
             return Err(fail(E_UNEXPECTED));
         }
+        assert_eq!(
+            cancelled.take_receipt(),
+            Some(HostReceipt {
+                selection_id: 3,
+                outcome: HostOutcome::NotApplied,
+            })
+        );
+        assert!(cancelled.take_receipt().is_none());
         println!("Async cancellation before grant and callback retirement: PASS");
         let (stamp, index) = show(&mut popup, 4)?;
         let selected = popup
             .fixture_post_click_candidate(stamp, index)
             .ok_or_else(|| fail(E_UNEXPECTED))?;
-        let stale_focus = queue(selected)?;
-        println!("Async focus initial status: {:?}", stale_focus.status());
-        if stale_focus.status() != EditStatus::Pending {
+        let mut stale_focus = queue(selected)?;
+        assert!(stale_focus.take_receipt().is_none());
+        println!(
+            "Async focus initial status: {:?}",
+            stale_focus.ticket().status()
+        );
+        if stale_focus.ticket().status() != EditStatus::Pending {
             return Err(fail(E_UNEXPECTED));
         }
         focus.set(false);
-        let outcome = await_fixture_edit(manager, &stale_focus)?;
+        let outcome = await_fixture_edit(manager, stale_focus.ticket())?;
         println!("Async stale-focus callback outcome: {outcome:?}");
         focus.set(true);
         if outcome != EditStatus::Skipped
@@ -1264,22 +1285,34 @@ mod probe {
             return Err(fail(E_UNEXPECTED));
         }
 
+        assert_eq!(
+            stale_focus.take_receipt(),
+            Some(HostReceipt {
+                selection_id: 4,
+                outcome: HostOutcome::NotApplied,
+            })
+        );
+        assert!(stale_focus.take_receipt().is_none());
         println!("Async stale focus no mutation: PASS");
         let (stamp, index) = show(&mut popup, 5)?;
         let selected = popup
             .fixture_post_click_candidate(stamp, index)
             .ok_or_else(|| fail(E_UNEXPECTED))?;
-        let applied = queue(selected)?;
-        println!("Async selection initial status: {:?}", applied.status());
-        if applied.status() != EditStatus::Pending
+        let mut applied = queue(selected)?;
+        assert!(applied.take_receipt().is_none());
+        println!(
+            "Async selection initial status: {:?}",
+            applied.ticket().status()
+        );
+        if applied.ticket().status() != EditStatus::Pending
             || data.borrow().text != text
             || state.borrow().snapshot() != snapshot
             || popup.visible()
             || popup.select(stamp, index).is_some()
-            || await_fixture_edit(manager, &applied)? != EditStatus::Applied
+            || await_fixture_edit(manager, applied.ticket())? != EditStatus::Applied
             || slot.borrow().is_some()
             || !state.borrow().snapshot().raw.is_empty()
-            || cancelled.status() != EditStatus::Cancelled
+            || cancelled.ticket().status() != EditStatus::Cancelled
         {
             return Err(fail(E_UNEXPECTED));
         }
@@ -1296,7 +1329,61 @@ mod probe {
         {
             return Err(fail(E_UNEXPECTED));
         }
+        assert_eq!(
+            applied.take_receipt(),
+            Some(HostReceipt {
+                selection_id: 5,
+                outcome: HostOutcome::Applied,
+            })
+        );
+        assert!(applied.take_receipt().is_none());
         println!("Native HWND queued mouse selection -> asynchronous TSF edit -> 名; cancellation, stale focus, denied/replayed intents: PASS");
+
+        // No write is attempted by these standalone deadline/error probes.
+        // The sleep is confined to this disposable fixture, never the DLL.
+        let mut expired = HostEdit::request(
+            context,
+            tid,
+            6,
+            std::time::Instant::now() + std::time::Duration::from_millis(100),
+            |_| panic!("expired callback must not execute"),
+        )?;
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert_eq!(
+            await_fixture_edit(manager, expired.ticket())?,
+            EditStatus::Skipped
+        );
+        assert_eq!(
+            expired.take_receipt(),
+            Some(HostReceipt {
+                selection_id: 6,
+                outcome: HostOutcome::NotApplied,
+            })
+        );
+        assert!(expired.take_receipt().is_none());
+        assert_eq!(data.borrow().text, wanted);
+
+        let mut failed = HostEdit::request(
+            context,
+            tid,
+            7,
+            std::time::Instant::now() + std::time::Duration::from_secs(3),
+            |_| Err(fail(E_UNEXPECTED)),
+        )?;
+        assert_eq!(
+            await_fixture_edit(manager, failed.ticket())?,
+            EditStatus::Failed(E_UNEXPECTED)
+        );
+        assert_eq!(
+            failed.take_receipt(),
+            Some(HostReceipt {
+                selection_id: 7,
+                outcome: HostOutcome::Indeterminate,
+            })
+        );
+        assert!(failed.take_receipt().is_none());
+        assert_eq!(data.borrow().text, wanted);
+        println!("Host outcome one-shot receipt: cancellation, stale focus, actual commit, expired grant, uncertain failure: PASS");
 
         // The TSF manager asks the host text store for screen coordinates under
         // a read-only cookie. This fixture first has no layout, then supplies
