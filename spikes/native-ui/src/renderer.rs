@@ -2,7 +2,6 @@
 use super::{fail, Backend, RenderPolicy};
 use windows::Win32::{
     Foundation::{HWND, RECT},
-    UI::HiDpi::GetDpiForWindow,
     Graphics::{
         Direct2D::{
             Common::{D2D1_COLOR_F, D2D_RECT_F, D2D_SIZE_U},
@@ -17,6 +16,7 @@ use windows::Win32::{
             DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL,
         },
     },
+    UI::HiDpi::GetDpiForWindow,
 };
 use windows_core::{w, Result};
 
@@ -120,7 +120,9 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn invalidate_resources(&mut self) { self.resources = None; }
+    pub fn invalidate_resources(&mut self) {
+        self.resources = None;
+    }
 
     pub fn reset(&mut self, policy: RenderPolicy) {
         self.resources = None;
@@ -142,7 +144,9 @@ impl Renderer {
         }
         let size = (width as u32, height as u32);
         let dpi = GetDpiForWindow(hwnd);
-        if dpi == 0 { return None; }
+        if dpi == 0 {
+            return None;
+        }
         for (index, backend) in [Backend::Hardware, Backend::Software]
             .into_iter()
             .enumerate()
@@ -150,11 +154,9 @@ impl Renderer {
             if index < self.floor as usize {
                 continue;
             }
-            if self
-                .resources
-                .as_ref()
-                .is_none_or(|res| res.backend != backend || res.size != size || res.hwnd != hwnd || res.dpi != dpi)
-            {
+            if self.resources.as_ref().is_none_or(|res| {
+                res.backend != backend || res.size != size || res.hwnd != hwnd || res.dpi != dpi
+            }) {
                 self.resources = None;
                 self.resources = Resources::new(hwnd, size, backend, dpi).ok();
             }
