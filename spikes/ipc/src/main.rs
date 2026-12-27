@@ -373,7 +373,9 @@ mod transport {
                         assert!(!popup.visible());
                     }
                     if id == 50 {
-                        popup.fixture_queue_click_candidate(stamp, 3).ok_or("queue old page click")?;
+                        popup
+                            .fixture_queue_click_candidate(stamp, 3)
+                            .ok_or("queue old page click")?;
                     }
                     if id == 51 {
                         assert!(popup.pump_messages(stamp).is_none());

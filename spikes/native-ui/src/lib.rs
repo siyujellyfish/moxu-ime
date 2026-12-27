@@ -308,7 +308,8 @@ unsafe fn discard_old_mouse(hwnd: HWND) -> bool {
                 WM_MOUSEFIRST,
                 WM_MOUSELAST,
                 PM_NOREMOVE,
-            ).as_bool();
+            )
+            .as_bool();
         }
     }
     false
@@ -759,7 +760,9 @@ impl Popup {
         let model = self.model.as_ref()?;
         model.selection(current, local_index)?;
         let mut client = RECT::default();
-        unsafe { GetClientRect(self.hwnd, &mut client).ok()?; }
+        unsafe {
+            GetClientRect(self.hwnd, &mut client).ok()?;
+        }
         let header = scale_dip(24, unsafe { GetDpiForWindow(self.hwnd) })?;
         let cell = candidate_cell(client, model.orientation, model.count, header, local_index)?;
         let x = cell.left + (cell.right - cell.left) / 2;
@@ -778,7 +781,8 @@ impl Popup {
         unsafe { PostQuitMessage(73) };
         let no_intent = self.pump_messages(current).is_none();
         let mut message = MSG::default();
-        let found = unsafe { PeekMessageW(&mut message, None, WM_QUIT, WM_QUIT, PM_REMOVE) }.as_bool();
+        let found =
+            unsafe { PeekMessageW(&mut message, None, WM_QUIT, WM_QUIT, PM_REMOVE) }.as_bool();
         no_intent && found && message.message == WM_QUIT && message.wParam.0 == 73
     }
 
