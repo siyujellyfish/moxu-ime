@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 use std::io::{self, Read, Write};
 
+pub mod paging;
 pub mod query;
 
 pub const MAX_PAYLOAD: usize = 4096;
