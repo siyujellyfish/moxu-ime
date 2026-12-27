@@ -4,8 +4,7 @@ use windows::Win32::{
     Foundation::E_UNEXPECTED,
     UI::TextServices::{
         ITfComposition, ITfCompositionSink, ITfCompositionSink_Impl, ITfContext,
-        ITfContextComposition, ITfRange, TF_SELECTION, TF_SELECTIONSTYLE, TF_ANCHOR_END,
-        TF_AE_END,
+        ITfContextComposition, ITfRange, TF_AE_END, TF_ANCHOR_END, TF_SELECTION, TF_SELECTIONSTYLE,
     },
 };
 use windows_core::{implement, Error, Interface, Ref, Result};
@@ -84,7 +83,10 @@ impl Composition {
         range.Collapse(cookie, TF_ANCHOR_END)?;
         let selection = TF_SELECTION {
             range: ManuallyDrop::new(Some(range)),
-            style: TF_SELECTIONSTYLE { ase: TF_AE_END, fInterimChar: false.into() },
+            style: TF_SELECTIONSTYLE {
+                ase: TF_AE_END,
+                fInterimChar: false.into(),
+            },
         };
         let result = context.SetSelection(cookie, std::slice::from_ref(&selection));
         drop(ManuallyDrop::into_inner(selection.range));
