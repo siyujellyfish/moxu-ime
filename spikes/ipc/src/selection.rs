@@ -2,7 +2,10 @@
 //! No TSF document mutation or learning is performed by this protocol.
 use crate::{paging, Frame};
 use moxu_core::lexicon::Lexicon;
-use std::{io, time::{Duration, Instant}};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid selection message")
@@ -199,13 +202,19 @@ impl Session {
     }
 
     fn check_deadline(&mut self, now: Instant) -> io::Result<()> {
-        if self.pending_deadline().is_some_and(|deadline| now >= deadline) {
+        if self
+            .pending_deadline()
+            .is_some_and(|deadline| now >= deadline)
+        {
             self.pending = None;
             self.offered = None;
             self.expired = true;
         }
         if self.expired {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "selection outcome deadline exceeded"));
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "selection outcome deadline exceeded",
+            ));
         }
         Ok(())
     }
@@ -275,7 +284,10 @@ impl Session {
             let receipt = if allowed {
                 self.offered = None;
                 self.closed_revision = choice.revision;
-                self.pending = Some((request.request_id, now.checked_add(self.timeout).ok_or_else(invalid)?));
+                self.pending = Some((
+                    request.request_id,
+                    now.checked_add(self.timeout).ok_or_else(invalid)?,
+                ));
                 Receipt::Reserved
             } else {
                 Receipt::Rejected
@@ -283,7 +295,8 @@ impl Session {
             return receipt.encode(request.request_id, request.request_id);
         }
         let ack = Ack::decode(request)?;
-        let receipt = if self.advance(request.request_id) && self.pending.is_some_and(|(id, _)| id == ack.selection_id)
+        let receipt = if self.advance(request.request_id)
+            && self.pending.is_some_and(|(id, _)| id == ack.selection_id)
         {
             self.pending = None;
             // This is a reported host outcome, not independent proof of mutation.
@@ -452,13 +465,33 @@ mod tests {
         let deadline = now + Duration::from_millis(100);
         assert_eq!(s.pending_deadline(), Some(deadline));
         let duplicate = choice().encode(3).unwrap();
-        let rejected = s.control_at(&duplicate, now + Duration::from_millis(99)).unwrap();
+        let rejected = s
+            .control_at(&duplicate, now + Duration::from_millis(99))
+            .unwrap();
         assert_eq!(Receipt::accept(&rejected, 3, 3).unwrap(), Receipt::Rejected);
         assert_eq!(s.pending_deadline(), Some(deadline));
-        let late = Ack { selection_id: 2, outcome: Outcome::Applied }.encode(4).unwrap();
-        assert_eq!(s.control_at(&late, deadline).unwrap_err().kind(), io::ErrorKind::TimedOut);
-        assert_eq!(s.control_at(&late, deadline + Duration::from_secs(1)).unwrap_err().kind(), io::ErrorKind::TimedOut);
-        assert_eq!(s.page(&query(3, 0).encode(5).unwrap(), &lex).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        let late = Ack {
+            selection_id: 2,
+            outcome: Outcome::Applied,
+        }
+        .encode(4)
+        .unwrap();
+        assert_eq!(
+            s.control_at(&late, deadline).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(
+            s.control_at(&late, deadline + Duration::from_secs(1))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+        assert_eq!(
+            s.page(&query(3, 0).encode(5).unwrap(), &lex)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
         assert!(s.pending_deadline().is_none());
         assert!(Session::with_timeout(7, Duration::ZERO).is_err());
         assert!(Session::with_timeout(7, Duration::from_secs(61)).is_err());

@@ -416,16 +416,27 @@ mod transport {
             }
             "client-select-timeout" => {
                 let q = paging::Request {
-                    revision: 2, generation: 7, mode: Mode::Pinyin,
-                    key: "ming".into(), offset: 0, limit: 16,
+                    revision: 2,
+                    generation: 7,
+                    mode: Mode::Pinyin,
+                    key: "ming".into(),
+                    offset: 0,
+                    limit: 16,
                 };
                 q.encode(1)?.write_to(&mut file)?;
                 let _page = paging::accept(&Frame::read_from(&mut file)?, 1, &q, 2, 7)?;
                 let choice = selection::Choice {
-                    revision: 2, generation: 7, page_id: 1, offset: 0, index: 3,
+                    revision: 2,
+                    generation: 7,
+                    page_id: 1,
+                    offset: 0,
+                    index: 3,
                 };
                 choice.encode(2)?.write_to(&mut file)?;
-                assert_eq!(selection::Receipt::accept(&Frame::read_from(&mut file)?, 2, 2)?, selection::Receipt::Reserved);
+                assert_eq!(
+                    selection::Receipt::accept(&Frame::read_from(&mut file)?, 2, 2)?,
+                    selection::Receipt::Reserved
+                );
                 // No host outcome is sent. The server must close at its absolute
                 // reservation deadline, not wait for a new frame indefinitely.
                 assert!(Frame::read_from(&mut file).is_err());
@@ -621,7 +632,9 @@ mod transport {
                 session.page(&q, &lex)?.write_to(&mut pipe)?;
                 let choice = Frame::read_from(&mut pipe)?;
                 let response = session.control(&choice)?;
-                pipe.deadline = session.pending_deadline().ok_or("missing reservation deadline")?;
+                pipe.deadline = session
+                    .pending_deadline()
+                    .ok_or("missing reservation deadline")?;
                 response.write_to(&mut pipe)?;
                 let result = Frame::read_from(&mut pipe);
                 assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
