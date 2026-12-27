@@ -1,0 +1,52 @@
+name: Installer feasibility
+on:
+  push:
+    branches: [work/installer-feasibility]
+    paths:
+      - 'spikes/installer/**'
+      - '.github/workflows/installer-spike.yml'
+permissions:
+  contents: read
+concurrency:
+  group: installer-spike-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Fetch exact event commits (SHA-256 aware)
+        shell: bash
+        env:
+          EXPECTED: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          EVENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "${#EXPECTED}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "https://github.com/$REPO.git"
+          git fetch --no-tags origin "$EVENT_REF"
+          git checkout --detach "$EXPECTED"
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - name: Build x64 release DLL
+        run: cargo build -p moxu-tsf --release --locked
+      - name: Fetch pinned Inno Setup compiler
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = Join-Path $env:RUNNER_TEMP 'innosetup-6.7.3.exe'
+          Invoke-WebRequest -Uri 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe' -OutFile $exe
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732') { throw 'compiler hash mismatch' }
+          $dir = Join-Path $env:RUNNER_TEMP 'moxu-inno-tool'
+          $proc = Start-Process -FilePath $exe -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/CURRENTUSER',('/DIR="' + $dir + '"')) -PassThru -Wait
+          if ($proc.ExitCode -ne 0) { throw "compiler setup failed: $($proc.ExitCode)" }
+          if (!(Test-Path (Join-Path $dir 'ISCC.exe'))) { throw 'compiler not installed' }
+      - name: Package and exercise disposable per-user install
+        run: |
+          $compiler = Join-Path $env:RUNNER_TEMP 'moxu-inno-tool/ISCC.exe'
+          $dll = (Resolve-Path target/release/moxu_tsf.dll).Path
+          & spikes/installer/test-package.ps1 -Compiler $compiler -Dll $dll
