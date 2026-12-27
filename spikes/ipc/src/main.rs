@@ -414,6 +414,23 @@ mod transport {
                 println!("804 distinct exact candidates across 51 pipe pages: PASS");
                 println!("51 native HWND candidate updates, cell hit-testing, no activation, stale and single-use mouse selection: PASS");
             }
+            "client-select-timeout" => {
+                let q = paging::Request {
+                    revision: 2, generation: 7, mode: Mode::Pinyin,
+                    key: "ming".into(), offset: 0, limit: 16,
+                };
+                q.encode(1)?.write_to(&mut file)?;
+                let _page = paging::accept(&Frame::read_from(&mut file)?, 1, &q, 2, 7)?;
+                let choice = selection::Choice {
+                    revision: 2, generation: 7, page_id: 1, offset: 0, index: 3,
+                };
+                choice.encode(2)?.write_to(&mut file)?;
+                assert_eq!(selection::Receipt::accept(&Frame::read_from(&mut file)?, 2, 2)?, selection::Receipt::Reserved);
+                // No host outcome is sent. The server must close at its absolute
+                // reservation deadline, not wait for a new frame indefinitely.
+                assert!(Frame::read_from(&mut file).is_err());
+                println!("Expired selection connection closed without acknowledgement: PASS");
+            }
             "client-select" => {
                 let mut q = paging::Request {
                     revision: 2,
@@ -566,6 +583,7 @@ mod transport {
             "client",
             "client-query",
             "client-page",
+            "client-select-timeout",
             "client-select",
         ] {
             let mut pipe = Pipe::create(&name, &sid)?;
@@ -596,11 +614,30 @@ mod transport {
                 assert!(child.0.wait()?.success());
                 continue;
             }
+            if mode == "client-select-timeout" {
+                let lex = paging::fixture()?;
+                let mut session = selection::Session::with_timeout(7, Duration::from_millis(500))?;
+                let q = Frame::read_from(&mut pipe)?;
+                session.page(&q, &lex)?.write_to(&mut pipe)?;
+                let choice = Frame::read_from(&mut pipe)?;
+                let response = session.control(&choice)?;
+                pipe.deadline = session.pending_deadline().ok_or("missing reservation deadline")?;
+                response.write_to(&mut pipe)?;
+                let result = Frame::read_from(&mut pipe);
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+                drop(pipe);
+                assert!(child.0.wait()?.success());
+                println!("Absolute reservation deadline cancels pending pipe read; fresh connection follows: PASS");
+                continue;
+            }
             if mode == "client-select" {
                 let lex = paging::fixture()?;
                 let mut session = selection::Session::new(7)?;
                 for id in 1..=7 {
                     pipe.reset_deadline(NORMAL);
+                    if let Some(deadline) = session.pending_deadline() {
+                        pipe.deadline = pipe.deadline.min(deadline);
+                    }
                     let request = Frame::read_from(&mut pipe)?;
                     if request.request_id != id {
                         return Err("unexpected selection protocol ID".into());
@@ -610,6 +647,9 @@ mod transport {
                     } else {
                         session.control(&request)?
                     };
+                    if let Some(deadline) = session.pending_deadline() {
+                        pipe.deadline = pipe.deadline.min(deadline);
+                    }
                     response.write_to(&mut pipe)?;
                 }
                 assert!(child.0.wait()?.success());

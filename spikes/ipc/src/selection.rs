@@ -2,7 +2,7 @@
 //! No TSF document mutation or learning is performed by this protocol.
 use crate::{paging, Frame};
 use moxu_core::lexicon::Lexicon;
-use std::io;
+use std::{io, time::{Duration, Instant}};
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid selection message")
@@ -168,11 +168,17 @@ pub struct Session {
     revision: u64,
     closed_revision: u64,
     offered: Option<Offer>,
-    pending: Option<u64>,
+    pending: Option<(u64, Instant)>,
+    timeout: Duration,
+    expired: bool,
 }
 impl Session {
     pub fn new(generation: u64) -> io::Result<Self> {
-        if generation == 0 {
+        Self::with_timeout(generation, Duration::from_secs(3))
+    }
+
+    pub fn with_timeout(generation: u64, timeout: Duration) -> io::Result<Self> {
+        if generation == 0 || timeout.is_zero() || timeout > Duration::from_secs(60) {
             return Err(invalid());
         }
         Ok(Self {
@@ -182,8 +188,28 @@ impl Session {
             closed_revision: 0,
             offered: None,
             pending: None,
+            timeout,
+            expired: false,
         })
     }
+    /// The transport must cap its next read/write deadline at this instant.
+    /// Expiry closes the connection; the host's document outcome is unknown.
+    pub fn pending_deadline(&self) -> Option<Instant> {
+        self.pending.map(|(_, deadline)| deadline)
+    }
+
+    fn check_deadline(&mut self, now: Instant) -> io::Result<()> {
+        if self.pending_deadline().is_some_and(|deadline| now >= deadline) {
+            self.pending = None;
+            self.offered = None;
+            self.expired = true;
+        }
+        if self.expired {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "selection outcome deadline exceeded"));
+        }
+        Ok(())
+    }
+
     fn advance(&mut self, id: u64) -> bool {
         if id <= self.last_id {
             return false;
@@ -195,6 +221,7 @@ impl Session {
     /// Cache only the exact range emitted on the wire, not the requested limit.
     /// An invalid page request closes the connection at the transport boundary.
     pub fn page(&mut self, request: &Frame, lex: &Lexicon) -> io::Result<Frame> {
+        self.check_deadline(Instant::now())?;
         let q = paging::Request::decode(request)?;
         if !self.advance(request.request_id)
             || self.pending.is_some()
@@ -226,6 +253,11 @@ impl Session {
     /// Reservation is not permission to bypass the host's own TSF checks.
     /// No candidate text is supplied by the UI in either message.
     pub fn control(&mut self, request: &Frame) -> io::Result<Frame> {
+        self.control_at(request, Instant::now())
+    }
+
+    fn control_at(&mut self, request: &Frame, now: Instant) -> io::Result<Frame> {
+        self.check_deadline(now)?;
         if request.payload.starts_with(b"C1") {
             let choice = Choice::decode(request)?;
             let allowed = self.advance(request.request_id)
@@ -243,7 +275,7 @@ impl Session {
             let receipt = if allowed {
                 self.offered = None;
                 self.closed_revision = choice.revision;
-                self.pending = Some(request.request_id);
+                self.pending = Some((request.request_id, now.checked_add(self.timeout).ok_or_else(invalid)?));
                 Receipt::Reserved
             } else {
                 Receipt::Rejected
@@ -251,7 +283,7 @@ impl Session {
             return receipt.encode(request.request_id, request.request_id);
         }
         let ack = Ack::decode(request)?;
-        let receipt = if self.advance(request.request_id) && self.pending == Some(ack.selection_id)
+        let receipt = if self.advance(request.request_id) && self.pending.is_some_and(|(id, _)| id == ack.selection_id)
         {
             self.pending = None;
             // This is a reported host outcome, not independent proof of mutation.
@@ -406,6 +438,30 @@ mod tests {
         assert_eq!(Receipt::accept(&reply, 2, 2).unwrap(), Receipt::Reserved);
         assert!(Receipt::accept(&reply, 3, 2).is_err());
         assert!(Receipt::accept(&reply, 2, 3).is_err());
+    }
+
+    #[test]
+    fn deadline_is_absolute_and_expiry_permanently_closes_connection() {
+        let lex = paging::fixture().unwrap();
+        let mut s = Session::with_timeout(7, Duration::from_millis(100)).unwrap();
+        s.page(&query(2, 0).encode(1).unwrap(), &lex).unwrap();
+        let now = Instant::now();
+        let request = choice().encode(2).unwrap();
+        let reserved = s.control_at(&request, now).unwrap();
+        assert_eq!(Receipt::accept(&reserved, 2, 2).unwrap(), Receipt::Reserved);
+        let deadline = now + Duration::from_millis(100);
+        assert_eq!(s.pending_deadline(), Some(deadline));
+        let duplicate = choice().encode(3).unwrap();
+        let rejected = s.control_at(&duplicate, now + Duration::from_millis(99)).unwrap();
+        assert_eq!(Receipt::accept(&rejected, 3, 3).unwrap(), Receipt::Rejected);
+        assert_eq!(s.pending_deadline(), Some(deadline));
+        let late = Ack { selection_id: 2, outcome: Outcome::Applied }.encode(4).unwrap();
+        assert_eq!(s.control_at(&late, deadline).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(s.control_at(&late, deadline + Duration::from_secs(1)).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(s.page(&query(3, 0).encode(5).unwrap(), &lex).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(s.pending_deadline().is_none());
+        assert!(Session::with_timeout(7, Duration::ZERO).is_err());
+        assert!(Session::with_timeout(7, Duration::from_secs(61)).is_err());
     }
 
     #[test]
