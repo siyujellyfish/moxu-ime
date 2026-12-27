@@ -42,6 +42,8 @@ mod probe {
     struct Data {
         text: Vec<u16>,
         selection: TS_SELECTION_ACP,
+        layout_rect: Option<RECT>,
+        layout_clipped: bool,
     }
     impl Data {
         fn span(&self, start: i32, end: i32) -> Result<(usize, usize)> {
@@ -415,8 +417,24 @@ mod probe {
         fn GetACPFromPoint(&self, _: u32, _: *const POINT, _: u32) -> Result<i32> {
             unsupported()
         }
-        fn GetTextExt(&self, _: u32, _: i32, _: i32, _: *mut RECT, _: *mut BOOL) -> Result<()> {
-            Err(fail(TS_E_NOLAYOUT))
+        fn GetTextExt(
+            &self,
+            _: u32,
+            start: i32,
+            end: i32,
+            rect_out: *mut RECT,
+            clipped_out: *mut BOOL,
+        ) -> Result<()> {
+            self.require(false)?;
+            let data = self.data.try_borrow().map_err(|_| fail(E_UNEXPECTED))?;
+            data.span(start, end)?;
+            let Some(rect) = data.layout_rect else {
+                return Err(fail(TS_E_NOLAYOUT));
+            };
+            unsafe {
+                put(rect_out, rect)?;
+                put(clipped_out, BOOL(if data.layout_clipped { 1 } else { 0 }))
+            }
         }
         fn GetScreenExt(&self, _: u32) -> Result<RECT> {
             unsupported()
@@ -466,6 +484,43 @@ mod probe {
             return Err(fail(E_UNEXPECTED));
         }
         Ok(())
+    }
+
+    /// Request a read-only TSF edit session for APIs that require a read cookie.
+    fn edit_read(
+        context: &ITfContext,
+        tid: u32,
+        action: impl FnOnce(u32) -> Result<()> + 'static,
+    ) -> Result<()> {
+        let called = Rc::new(Cell::new(false));
+        let session: ITfEditSession = Session {
+            action: RefCell::new(Some(Box::new(action))),
+            called: called.clone(),
+        }
+        .into();
+        let hr = unsafe {
+            context.RequestEditSession(tid, &session, TF_ES_ASYNCDONTCARE | TF_ES_READ)?
+        };
+        hr.ok()?;
+        if !called.get() || hr != S_OK {
+            return Err(fail(E_UNEXPECTED));
+        }
+        Ok(())
+    }
+
+    /// Returns None for TS_E_NOLAYOUT, clipped text, or the documented zero
+    /// rectangle used when the document is minimized/not visible.
+    fn caret_screen_rect(context: &ITfContext, cookie: u32) -> Result<Option<RECT>> {
+        let view = unsafe { context.GetActiveView()? };
+        let range = unsafe { caret_range(context, cookie)? };
+        let mut rect = RECT::default();
+        let mut clipped = BOOL(0);
+        match unsafe { view.GetTextExt(cookie, &range, &mut rect, &mut clipped) } {
+            Ok(()) if !clipped.as_bool() && rect.bottom > rect.top => Ok(Some(rect)),
+            Ok(()) => Ok(None),
+            Err(error) if error.code() == TS_E_NOLAYOUT => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     // Test-only adapter: explicit fixture eligibility, no actual keystroke interception.
@@ -1115,6 +1170,78 @@ mod probe {
             return Err(fail(E_UNEXPECTED));
         }
         println!("Native HWND selection of non-first candidate -> granted TSF edit -> 名; stale/denied/replayed intents: PASS");
+
+        // The TSF manager asks the host text store for screen coordinates under
+        // a read-only cookie. This fixture first has no layout, then supplies
+        // deterministic layout metadata, and finally exercises clipped/zero rects.
+        let no_layout = Rc::new(Cell::new(false));
+        let no_layout_result = no_layout.clone();
+        let ctx = context.clone();
+        edit_read(context, tid, move |cookie| {
+            if caret_screen_rect(&ctx, cookie)?.is_some() {
+                return Err(fail(E_UNEXPECTED));
+            }
+            no_layout_result.set(true);
+            Ok(())
+        })?;
+        if !no_layout.get() {
+            return Err(fail(E_UNEXPECTED));
+        }
+
+        let expected = RECT { left: 640, top: 480, right: 640, bottom: 504 };
+        {
+            let mut host = data.borrow_mut();
+            host.layout_rect = Some(expected);
+            host.layout_clipped = false;
+        }
+        let actual = Rc::new(Cell::new(None::<RECT>));
+        let actual_result = actual.clone();
+        let ctx = context.clone();
+        edit_read(context, tid, move |cookie| {
+            actual_result.set(caret_screen_rect(&ctx, cookie)?);
+            Ok(())
+        })?;
+        if actual.get() != Some(expected) {
+            return Err(fail(E_UNEXPECTED));
+        }
+
+        data.borrow_mut().layout_clipped = true;
+        let clipped = Rc::new(Cell::new(false));
+        let clipped_result = clipped.clone();
+        let ctx = context.clone();
+        edit_read(context, tid, move |cookie| {
+            if caret_screen_rect(&ctx, cookie)?.is_none() {
+                clipped_result.set(true);
+            }
+            Ok(())
+        })?;
+        if !clipped.get() {
+            return Err(fail(E_UNEXPECTED));
+        }
+
+        {
+            let mut host = data.borrow_mut();
+            host.layout_rect = Some(RECT::default());
+            host.layout_clipped = false;
+        }
+        let zero = Rc::new(Cell::new(false));
+        let zero_result = zero.clone();
+        let ctx = context.clone();
+        edit_read(context, tid, move |cookie| {
+            if caret_screen_rect(&ctx, cookie)?.is_none() {
+                zero_result.set(true);
+            }
+            Ok(())
+        })?;
+        if !zero.get() {
+            return Err(fail(E_UNEXPECTED));
+        }
+        {
+            let mut host = data.borrow_mut();
+            host.layout_rect = None;
+            host.layout_clipped = false;
+        }
+        println!("ITfContextView::GetTextExt read-lock screen rect, TS_E_NOLAYOUT, clipped and zero-rect fallback: PASS");
         Ok(())
     }
 
@@ -1149,6 +1276,8 @@ mod probe {
                         fInterimChar: BOOL(0),
                     },
                 },
+                layout_rect: None,
+                layout_clipped: false,
             }));
             let deny_lock = Rc::new(Cell::new(false));
             let store: ITextStoreACP = MemoryStore {

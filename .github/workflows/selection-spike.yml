@@ -1,14 +1,14 @@
-name: TSF candidate selection feasibility
+name: TSF layout anchor feasibility
 on:
   push:
-    branches: [work/tsf-selection]
+    branches: [work/tsf-layout-anchor]
     paths:
       - 'crates/moxu-core/**'
       - 'crates/moxu-tsf/**'
       - 'spikes/native-ui/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
-      - '.github/workflows/selection-spike.yml'
+      - '.github/workflows/layout-anchor-spike.yml'
       - '.github/workflows/ci.yml'
 permissions:
   contents: read
