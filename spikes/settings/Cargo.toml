@@ -1,0 +1,12 @@
+[package]
+name = "moxu-settings-spike"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+serde = { version = "=1.0.228", features = ["derive"] }
+toml = "=0.8.23"
