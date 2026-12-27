@@ -3,7 +3,7 @@ use windows::Win32::{
     Foundation::RECT,
     UI::TextServices::{ITfContext, TS_E_NOLAYOUT},
 };
-use windows_core::{BOOL, Result};
+use windows_core::{Result, BOOL};
 
 /// Accept a visible, unclipped caret rectangle. A collapsed caret may have zero width,
 /// but must have positive height; TSF uses a zero rectangle for minimized/invisible text.
