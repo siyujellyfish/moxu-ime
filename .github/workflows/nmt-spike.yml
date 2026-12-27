@@ -40,13 +40,9 @@ jobs:
           Invoke-WebRequest -Uri 'https://github.com/microsoft/onnxruntime/releases/download/v1.22.1/onnxruntime-win-x64-1.22.1.zip' -OutFile $zip
           if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '855276cd4be3cda14fe636c69eb038d75bf5bcd552bda1193a5d79c51f436dfe') { throw 'runtime hash mismatch' }
           Expand-Archive $zip (Join-Path $env:RUNNER_TEMP 'ort')
-      - name: Resolve initial spike lock and build standalone worker
+      - name: Build locked standalone worker
         shell: pwsh
         run: |
-          if (!(Test-Path spikes/nmt/Cargo.lock)) {
-            cargo generate-lockfile --manifest-path spikes/nmt/Cargo.toml
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
           Get-Content spikes/nmt/Cargo.lock
           cargo build --manifest-path spikes/nmt/Cargo.toml --release --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
