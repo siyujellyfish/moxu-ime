@@ -34,14 +34,7 @@ jobs:
           git fetch --no-tags origin "$EVENT_REF"
           git checkout --detach "$EXPECTED"
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-      - name: Normalize helper source for review
-        shell: bash
-        run: |
-          cargo fmt --manifest-path spikes/settings/Cargo.toml
-          git diff --check
-          printf 'FMT_FILE_BEGIN spikes/settings/examples/settings_helper.rs\n'
-          base64 -w0 spikes/settings/examples/settings_helper.rs
-          printf '\nFMT_FILE_END\n'
+      - run: cargo fmt --manifest-path spikes/settings/Cargo.toml -- --check
       - run: cargo clippy --manifest-path spikes/settings/Cargo.toml --all-targets --locked -- -D warnings
       - name: Build locked settings helper and verify CLI contract
         run: |

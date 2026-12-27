@@ -13,14 +13,19 @@ fn watch(root: PathBuf, expected: u8, next: u8) -> Result<(), ()> {
         return Err(());
     }
     let store = Arc::new(Store::default());
-    store.reload_file(&root.join("settings.toml")).map_err(|_| ())?;
+    store
+        .reload_file(&root.join("settings.toml"))
+        .map_err(|_| ())?;
     let initial = store.snapshot().map_err(|_| ())?;
     if initial.settings.page_size != expected {
         return Err(());
     }
     let worker = ReloadWorker::spawn(
-        store.clone(), root.join("settings.toml"), Duration::from_millis(50),
-    ).map_err(|_| ())?;
+        store.clone(),
+        root.join("settings.toml"),
+        Duration::from_millis(50),
+    )
+    .map_err(|_| ())?;
     println!("watch ready");
     io::stdout().flush().map_err(|_| ())?;
     let deadline = Instant::now() + Duration::from_secs(25);
@@ -39,7 +44,6 @@ fn watch(root: PathBuf, expected: u8, next: u8) -> Result<(), ()> {
         thread::sleep(Duration::from_millis(20));
     }
 }
-
 
 fn run() -> Result<(), ()> {
     let mut args = std::env::args_os().skip(1);
@@ -80,7 +84,10 @@ fn run() -> Result<(), ()> {
     if expected != old.page_size {
         return Err(());
     }
-    let next = Settings { page_size: page, ..old };
+    let next = Settings {
+        page_size: page,
+        ..old
+    };
     persistence::save(&root, current.as_ref(), &next).map_err(|_| ())?;
     if persistence::load(&root).map_err(|_| ())? != Some(next) {
         return Err(());
