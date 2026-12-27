@@ -5,3 +5,5 @@ Next acceptance: actual D2D hardware/software HWND render targets and draw/end-d
 Sources: https://learn.microsoft.com/en-us/windows/win32/winmsg/extended-window-styles ; https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos ; https://microsoft.github.io/windows-docs-rs/doc/windows/Win32/Graphics/Direct2D/fn.D2D1CreateFactory.html ; https://microsoft.github.io/windows-docs-rs/doc/windows/Win32/Graphics/DirectWrite/fn.DWriteCreateFactory.html .
 
 Run 52028294703 proved popup visible without foreground change and D2D/DWrite factory creation. Added separate hardware/software DrawText+EndDraw probes and mandatory GDI TextOutW. D2D failures are reported individually, not masked as hardware success. No visual screenshot, sustained WM_PAINT or font fallback evidence yet.
+
+GPUI upstream candidate pinned to dae5f99965b8da7f845223060411f6ad9058de72; upstream workspace 0.3.0 / edition 2024 / toolchain 1.100.0. Test with its exact lock and separate toolchain; root TSF toolchain unchanged. See spikes/gpui. Branch-specific extended CI only; no repeated heavy GPUI builds on unrelated native UI edits.
