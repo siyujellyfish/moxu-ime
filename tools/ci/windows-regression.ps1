@@ -30,7 +30,7 @@ try {
     $dll = (Resolve-Path -LiteralPath 'target/release/moxu_tsf.dll').Path
     Invoke-Fixture 'target/release/examples/tsf_dll_smoke.exe' @(('"' + $dll + '"')) 30000
     Invoke-Fixture 'target/release/examples/tsf_composition_smoke.exe' @() 30000
-    foreach ($name in @('settings','learning','ipc')) {
+    foreach ($name in @('settings','learning','ipc','native-ui')) {
         $manifest = "spikes/$name/Cargo.toml"
         Invoke-Cargo @('fmt','--manifest-path',$manifest,'--','--check')
         Invoke-Cargo @('clippy','--manifest-path',$manifest,'--all-targets','--locked','--','-D','warnings')

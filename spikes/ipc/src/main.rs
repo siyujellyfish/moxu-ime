@@ -21,7 +21,7 @@ mod transport {
     use windows::Win32::{
         Foundation::{
             CloseHandle, LocalFree, ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING,
-            ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, HLOCAL,
+            ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, HLOCAL, RECT,
             WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
         Security::{
@@ -323,7 +323,29 @@ mod transport {
                         4 => popup.fixture_policy(RenderPolicy::Automatic),
                         _ => {}
                     }
-                    popup.present(stamp, Model::new(stamp, page.total, &entries, orientation)?)?;
+                    let model = Model::new(stamp, page.total, &entries, orientation)?;
+                    if id == 1 {
+                        let work = popup.work_area()?;
+                        let anchor = RECT {
+                            left: work.right - 1,
+                            top: work.bottom - 1,
+                            right: work.right,
+                            bottom: work.bottom,
+                        };
+                        popup.present_at(stamp, model, anchor)?;
+                        let actual = popup.window_rect()?;
+                        let dpi = popup.dpi();
+                        assert!(popup.per_monitor_v2() && dpi > 0);
+                        assert!(
+                            actual.left >= work.left
+                                && actual.top >= work.top
+                                && actual.right <= work.right
+                                && actual.bottom <= work.bottom
+                        );
+                        println!("PMv2 window DPI={dpi}; bottom-right anchor clamped inside work area: PASS");
+                    } else {
+                        popup.present(stamp, model)?;
+                    }
                     assert!(popup.visible());
                     let backend = popup.backend().ok_or("no completed rendering backend")?;
                     match id {

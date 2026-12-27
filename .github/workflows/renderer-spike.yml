@@ -1,12 +1,14 @@
-name: Native renderer fallback
+name: Native candidate DPI and placement
 on:
   push:
-    branches: [work/renderer-fallback]
+    branches: [work/candidate-geometry]
     paths:
       - 'spikes/ipc/**'
       - 'spikes/native-ui/**'
       - '.github/workflows/ci.yml'
       - '.github/workflows/renderer-spike.yml'
+      - 'spikes/native-ui/Cargo.toml'
+      - 'spikes/ipc/Cargo.toml'
       - 'crates/moxu-core/**'
 permissions:
   contents: read
@@ -36,7 +38,8 @@ jobs:
           git fetch --no-tags origin "$EVENT_REF"
           git checkout --detach "$EXPECTED"
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-      - run: rustfmt --edition 2021 --check spikes/native-ui/src/lib.rs
+      - name: Check native UI formatting
+        run: cargo fmt --manifest-path spikes/native-ui/Cargo.toml -- --check
       - run: cargo clippy --manifest-path spikes/native-ui/Cargo.toml --lib --locked -- -D warnings
       - run: cargo test --manifest-path spikes/native-ui/Cargo.toml --lib --locked
       - run: cargo fmt --manifest-path spikes/ipc/Cargo.toml -- --check
