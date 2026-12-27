@@ -19,20 +19,28 @@ impl ReloadWorker {
     /// The worker is the only writer to Store for its lifetime.
     pub fn spawn(store: Arc<Store>, path: PathBuf, interval: Duration) -> io::Result<Self> {
         if interval < Duration::from_millis(50) || interval > Duration::from_secs(60) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid reload interval"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid reload interval",
+            ));
         }
         let (stop, receiver) = mpsc::channel();
-        let thread = thread::Builder::new().name("moxu-settings-reload".into()).spawn(move || {
-            loop {
-                // Invalid, missing or unchanged settings never displace last good snapshot.
-                let _ = store.reload_file(&path);
-                match receiver.recv_timeout(interval) {
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                    _ => break,
+        let thread = thread::Builder::new()
+            .name("moxu-settings-reload".into())
+            .spawn(move || {
+                loop {
+                    // Invalid, missing or unchanged settings never displace last good snapshot.
+                    let _ = store.reload_file(&path);
+                    match receiver.recv_timeout(interval) {
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        _ => break,
+                    }
                 }
-            }
-        })?;
-        Ok(Self { stop, thread: Some(thread) })
+            })?;
+        Ok(Self {
+            stop,
+            thread: Some(thread),
+        })
     }
 
     /// Shutdown is a worker-owner operation, never a TSF callback.
@@ -74,9 +82,8 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let path = root.join("settings.toml");
         let store = Arc::new(Store::default());
-        let worker = ReloadWorker::spawn(
-            store.clone(), path.clone(), Duration::from_millis(50),
-        ).unwrap();
+        let worker =
+            ReloadWorker::spawn(store.clone(), path.clone(), Duration::from_millis(50)).unwrap();
         std::fs::write(&path, VALID.replace("page_size = 9", "page_size = 7")).unwrap();
         await_page(&store, 7);
         let old = store.snapshot().unwrap();
@@ -97,7 +104,10 @@ mod tests {
     #[test]
     fn rejects_unbounded_poll_frequency() {
         assert!(ReloadWorker::spawn(
-            Arc::new(Store::default()), PathBuf::from("unused"), Duration::ZERO
-        ).is_err());
+            Arc::new(Store::default()),
+            PathBuf::from("unused"),
+            Duration::ZERO
+        )
+        .is_err());
     }
 }
