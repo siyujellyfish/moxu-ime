@@ -300,19 +300,40 @@ mod transport {
                     assert!(paging::accept(&response, id, &q, 2, 8).is_err());
                     let page = paging::accept(&response, id, &q, 2, 7)?;
                     assert_eq!(page.total, 804);
-                    let stamp = Stamp { revision:q.revision,generation:q.generation,request_id:id,offset:q.offset };
-                    let entries=page.entries.iter().map(|i|i.surface.clone()).collect::<Vec<_>>();
-                    let orientation=if id%2==0 { Orientation::Vertical } else { Orientation::Horizontal };
-                    popup.present(stamp,Model::new(stamp,page.total,&entries,orientation)?)?;
+                    let stamp = Stamp {
+                        revision: q.revision,
+                        generation: q.generation,
+                        request_id: id,
+                        offset: q.offset,
+                    };
+                    let entries = page
+                        .entries
+                        .iter()
+                        .map(|i| i.surface.clone())
+                        .collect::<Vec<_>>();
+                    let orientation = if id % 2 == 0 {
+                        Orientation::Vertical
+                    } else {
+                        Orientation::Horizontal
+                    };
+                    popup.present(stamp, Model::new(stamp, page.total, &entries, orientation)?)?;
                     assert!(popup.visible());
-                    if id==1 {
-                        assert!(popup.select(Stamp { revision:stamp.revision+1,..stamp },0).is_none());
+                    if id == 1 {
+                        assert!(popup
+                            .select(
+                                Stamp {
+                                    revision: stamp.revision + 1,
+                                    ..stamp
+                                },
+                                0
+                            )
+                            .is_none());
                         assert!(!popup.visible());
                     }
-                    if id==51 {
-                        let intent=popup.select(stamp,3).ok_or("missing final selection")?;
-                        assert_eq!(intent.absolute_index,803);
-                        assert!(popup.select(stamp,3).is_none());
+                    if id == 51 {
+                        let intent = popup.select(stamp, 3).ok_or("missing final selection")?;
+                        assert_eq!(intent.absolute_index, 803);
+                        assert!(popup.select(stamp, 3).is_none());
                         assert!(!popup.visible());
                     }
                     for item in page.entries {
