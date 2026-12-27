@@ -47,3 +47,15 @@ jobs:
       - run: cargo test --workspace --locked
       - name: Compile original fixture
         run: cargo run -p moxu-core --example compile_lexicon --locked -- resources/fixtures/lexicon.tsv "${{ runner.temp }}/moxu-fixture.mxd"
+      - name: Fetch official Unicode 17.0 sample for temporary research
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="${RUNNER_TEMP}/moxu-unihan"
+          mkdir -p "$tmp"
+          curl --fail --location --retry 1 --max-time 120 --output "$tmp/Unihan.zip" https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip
+          sha256sum "$tmp/Unihan.zip"
+          unzip -p "$tmp/Unihan.zip" Unihan_Readings.txt > "$tmp/Unihan_Readings.txt"
+          sha256sum "$tmp/Unihan_Readings.txt"
+          head -n 12 "$tmp/Unihan_Readings.txt"
+          cargo run -p moxu-core --example unihan_sample --locked -- "$tmp/Unihan_Readings.txt"

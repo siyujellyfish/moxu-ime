@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 const MAGIC: &[u8; 4] = b"MXD1";
 pub const MAX_RESOURCE_BYTES: usize = 32 * 1024 * 1024;
 const MAX_ROWS: usize = 100_000;
+const MAX_NODES: usize = 250_000;
 const MAX_KEY: usize = 256;
 const MAX_SURFACE: usize = 256;
 const MAX_SCORE: u32 = 1_000_000;
@@ -109,6 +110,9 @@ impl Lexicon {
                 if let Some(&next) = nodes[node].edges.get(&byte) {
                     node = next;
                 } else {
+                    if nodes.len() >= MAX_NODES {
+                        return Err(InvalidResource);
+                    }
                     let next = nodes.len();
                     nodes.push(Node::default());
                     nodes[node].edges.insert(byte, next);
@@ -137,8 +141,8 @@ impl Lexicon {
                 return Err(InvalidResource);
             }
             let mut fields = line.split('\t');
-            let mode = Mode::from_label(fields.next().ok_or(InvalidResource)?)
-                .ok_or(InvalidResource)?;
+            let mode =
+                Mode::from_label(fields.next().ok_or(InvalidResource)?).ok_or(InvalidResource)?;
             let key = fields.next().ok_or(InvalidResource)?.to_owned();
             let surface = fields.next().ok_or(InvalidResource)?.to_owned();
             let score = fields
@@ -185,10 +189,15 @@ impl Lexicon {
             Ok(value)
         }
         fn u16_le(bytes: &mut &[u8]) -> Result<usize> {
-            Ok(u16::from_le_bytes(take(bytes, 2)?.try_into().map_err(|_| InvalidResource)?) as usize)
+            Ok(
+                u16::from_le_bytes(take(bytes, 2)?.try_into().map_err(|_| InvalidResource)?)
+                    as usize,
+            )
         }
         fn u32_le(bytes: &mut &[u8]) -> Result<u32> {
-            Ok(u32::from_le_bytes(take(bytes, 4)?.try_into().map_err(|_| InvalidResource)?))
+            Ok(u32::from_le_bytes(
+                take(bytes, 4)?.try_into().map_err(|_| InvalidResource)?,
+            ))
         }
         fn text(bytes: &mut &[u8], n: usize) -> Result<String> {
             std::str::from_utf8(take(bytes, n)?)
@@ -213,7 +222,12 @@ impl Lexicon {
             }
             let key = text(&mut bytes, key_len)?;
             let surface = text(&mut bytes, surface_len)?;
-            let entry = Entry { mode, key, surface, score };
+            let entry = Entry {
+                mode,
+                key,
+                surface,
+                score,
+            };
             if entries.last().is_some_and(|last| last >= &entry) {
                 return Err(InvalidResource);
             }
@@ -285,14 +299,22 @@ impl Lexicon {
         let root = *self.roots.get(&mode)?;
         let n = raw.len();
         let mut dp: Vec<Option<Path>> = vec![None; n + 1];
-        dp[n] = Some(Path { text: String::new(), score: 0, words: 0 });
+        dp[n] = Some(Path {
+            text: String::new(),
+            score: 0,
+            words: 0,
+        });
         for start in (0..n).rev() {
             let mut node = root;
             for (offset, byte) in raw.as_bytes()[start..].iter().enumerate() {
-                let Some(&next) = self.nodes[node].edges.get(byte) else { break };
+                let Some(&next) = self.nodes[node].edges.get(byte) else {
+                    break;
+                };
                 node = next;
                 let end = start + offset + 1;
-                let Some(tail) = dp[end].as_ref() else { continue };
+                let Some(tail) = dp[end].as_ref() else {
+                    continue;
+                };
                 let mut best = dp[start].clone();
                 for &id in &self.nodes[node].entries {
                     let e = &self.entries[id];

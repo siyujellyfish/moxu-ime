@@ -67,10 +67,7 @@ pub fn parse_dachen(raw: &str) -> Option<(Syllable, Tone)> {
             _ => return None,
         }
     }
-    if s.medial.is_none()
-        && s.final_sound.is_none()
-        && !matches!(s.initial, Some('ㄓ'..='ㄙ'))
-    {
+    if s.medial.is_none() && s.final_sound.is_none() && !matches!(s.initial, Some('ㄓ'..='ㄙ')) {
         return None;
     }
     Some((s, tone))
@@ -106,7 +103,10 @@ mod tests {
         assert_eq!(dachen_symbol('r'), Some('ㄐ'));
         assert_eq!(dachen_symbol('p'), Some('ㄣ'));
         let (s, t) = parse_dachen("au/4").unwrap();
-        assert_eq!((s.initial, s.medial, s.final_sound), (Some('ㄇ'), Some('ㄧ'), Some('ㄥ')));
+        assert_eq!(
+            (s.initial, s.medial, s.final_sound),
+            (Some('ㄇ'), Some('ㄧ'), Some('ㄥ'))
+        );
         assert_eq!(t, Tone::Fourth);
         assert_eq!(parse_dachen("rup ").unwrap().1, Tone::First);
         assert_eq!(parse_dachen("b").unwrap().0.initial, Some('ㄖ'));

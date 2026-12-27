@@ -19,7 +19,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dictionary = Lexicon::from_tsv(&text)?;
     let binary = dictionary.to_binary();
     assert_eq!(Lexicon::from_binary(&binary)?.to_binary(), binary);
-    let mut file = OpenOptions::new().write(true).create_new(true).open(output)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)?;
     file.write_all(&binary)?;
     file.sync_all()?;
     println!("compiled {} bytes; binary roundtrip verified", binary.len());
