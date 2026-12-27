@@ -1,0 +1,12 @@
+# W03 native UI spike
+Standalone, branch-only experiment to avoid altering W02 workspace and lockfile concurrently. Use fixed windows 0.62.2 with same dependency resolution from W02; --locked checks validity.
+The first native window uses STATIC, WS_EX_NOACTIVATE/WS_EX_TOOLWINDOW and SWP_NOACTIVATE. It checks visibility and that the popup itself is not foreground; it reports but does not assert equality of foreground before/after because unrelated programs may change focus. This is not proof of zero focus stealing on Win11. Direct2D and DirectWrite factory creation separately tests API availability; no renderer fallback is implemented yet.
+Next acceptance: actual D2D hardware/software HWND render targets and draw/end-draw; explicit GDI fallback under injected failure; DWrite Chinese layout/font fallback; DPI v2, multi-monitor placement, horizontal/vertical list, keyboard/mouse and UIA. GPUI remains a separate management process, exact revision and MSRV compatibility must be verified. No selection change to GPUI+Win32.
+Sources: https://learn.microsoft.com/en-us/windows/win32/winmsg/extended-window-styles ; https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowpos ; https://microsoft.github.io/windows-docs-rs/doc/windows/Win32/Graphics/Direct2D/fn.D2D1CreateFactory.html ; https://microsoft.github.io/windows-docs-rs/doc/windows/Win32/Graphics/DirectWrite/fn.DWriteCreateFactory.html .
+
+Run 52028294703 proved popup visible without foreground change and D2D/DWrite factory creation. Added separate hardware/software DrawText+EndDraw probes and mandatory GDI TextOutW. D2D failures are reported individually, not masked as hardware success. No visual screenshot, sustained WM_PAINT or font fallback evidence yet.
+
+GPUI upstream candidate pinned to dae5f99965b8da7f845223060411f6ad9058de72; upstream workspace 0.3.0 / edition 2024 / toolchain 1.100.0. Test with its exact lock and separate toolchain; root TSF toolchain unchanged. See spikes/gpui. Branch-specific extended CI only; no repeated heavy GPUI builds on unrelated native UI edits.
+
+## Runtime evidence (2026-12-27)
+Native run 52028675139 at 68c0f9e: actual hardware and software D2D DrawText/EndDraw, GDI TextOutW, foreground unchanged. GPUI run 52029797533 at 838da1d: pinned 0.3.0 upstream built with Rust 1.100.0 in 3m40s, separate process produced HWND. Both Windows Server 2025; no visual quality, persistent paint, mixed DPI, forced fallback chain or RAM acceptance asserted. GPUI isolated toolchain remains a feasibility choice, not production adoption.

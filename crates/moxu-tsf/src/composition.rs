@@ -46,10 +46,15 @@ impl Composition {
         let sink: ITfCompositionSink = Termination {
             _life: Lifetime::new(),
             ended: Rc::clone(&ended),
-        }.into();
+        }
+        .into();
         let owner: ITfContextComposition = context.cast()?;
         let inner = owner.StartComposition(cookie, range, &sink)?;
-        Ok(Self { inner, ended, poisoned: false })
+        Ok(Self {
+            inner,
+            ended,
+            poisoned: false,
+        })
     }
 
     pub fn is_active(&self) -> bool {

@@ -1,0 +1,76 @@
+name: GPUI feasibility
+on:
+  push:
+    branches: [work/ui-feasibility]
+    paths:
+      - 'spikes/gpui/**'
+      - '.github/workflows/gpui-spike.yml'
+permissions:
+  contents: read
+concurrency:
+  group: gpui-spike-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  gpui:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Fetch exact MoXu event commit
+        shell: bash
+        env:
+          EXPECTED: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          EVENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "${#EXPECTED}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "https://github.com/$REPO.git"
+          git fetch --no-tags origin "$EVENT_REF"
+          git checkout --detach "$EXPECTED"
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - name: Fetch pinned GPUI source and upstream lock
+        shell: bash
+        env:
+          GPUI_REV: dae5f99965b8da7f845223060411f6ad9058de72
+        run: |
+          set -euo pipefail
+          git init --object-format=sha1 gpui-upstream
+          git -C gpui-upstream remote add origin https://github.com/zed-industries/gpui.git
+          git -C gpui-upstream fetch --depth=1 --no-tags origin "$GPUI_REV"
+          git -C gpui-upstream checkout --detach "$GPUI_REV"
+          test "$(git -C gpui-upstream rev-parse HEAD)" = "$GPUI_REV"
+          cp spikes/gpui/settings_view.rs gpui-upstream/crates/gpui/examples/hello_world.rs
+      - name: Build settings prototype with isolated upstream toolchain
+        working-directory: gpui-upstream
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.100.0 build -p gpui --example hello_world --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify visible independent settings process
+        working-directory: gpui-upstream
+        run: |
+          $exe = Resolve-Path target/debug/examples/hello_world.exe
+          $log = Join-Path $env:RUNNER_TEMP 'moxu-gpui.stdout'
+          $err = Join-Path $env:RUNNER_TEMP 'moxu-gpui.stderr'
+          $process = Start-Process -FilePath $exe.Path -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
+          try {
+            $deadline = [DateTime]::UtcNow.AddSeconds(30)
+            do {
+              Start-Sleep -Milliseconds 250
+              $process.Refresh()
+              if ($process.HasExited) { throw "GPUI exited early: $($process.ExitCode)" }
+              if ($process.MainWindowHandle -ne 0) { break }
+            } while ([DateTime]::UtcNow -lt $deadline)
+            if ($process.MainWindowHandle -eq 0) { throw 'GPUI main window not observed' }
+            "GPUI independent settings HWND: PASS"
+          } finally {
+            if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }
+            if (Test-Path $log) { Get-Content $log }
+            if (Test-Path $err) { Get-Content $err }
+          }

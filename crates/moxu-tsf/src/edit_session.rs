@@ -1,11 +1,17 @@
 //! One-shot edit-session boundary. No document writes are wired to the key sink.
-use std::{cell::{Cell, RefCell}, panic::{catch_unwind, AssertUnwindSafe}, rc::Rc};
+use crate::server::Lifetime;
+use std::{
+    cell::{Cell, RefCell},
+    panic::{catch_unwind, AssertUnwindSafe},
+    rc::Rc,
+};
 use windows::Win32::{
     Foundation::{E_UNEXPECTED, S_OK},
-    UI::TextServices::{ITfContext, ITfEditSession, ITfEditSession_Impl, TF_ES_READWRITE, TF_ES_SYNC},
+    UI::TextServices::{
+        ITfContext, ITfEditSession, ITfEditSession_Impl, TF_ES_READWRITE, TF_ES_SYNC,
+    },
 };
 use windows_core::{implement, Error, Result};
-use crate::server::Lifetime;
 
 type EditAction = Box<dyn FnOnce(u32) -> Result<()>>;
 
@@ -17,8 +23,11 @@ struct OnceSession {
 }
 impl ITfEditSession_Impl for OnceSession_Impl {
     fn DoEditSession(&self, cookie: u32) -> Result<()> {
-        let action = self.action.try_borrow_mut()
-            .map_err(|_| Error::from_hresult(E_UNEXPECTED))?.take()
+        let action = self
+            .action
+            .try_borrow_mut()
+            .map_err(|_| Error::from_hresult(E_UNEXPECTED))?
+            .take()
             .ok_or_else(|| Error::from_hresult(E_UNEXPECTED))?;
         self.called.set(true);
         catch_unwind(AssertUnwindSafe(|| action(cookie)))
@@ -31,7 +40,8 @@ fn once(action: impl FnOnce(u32) -> Result<()> + 'static) -> (ITfEditSession, Rc
         _life: Lifetime::new(),
         action: RefCell::new(Some(Box::new(action))),
         called: Rc::clone(&called),
-    }.into();
+    }
+    .into();
     (session, called)
 }
 
@@ -47,7 +57,8 @@ pub unsafe fn request_sync_write(
     action: impl FnOnce(u32) -> Result<()> + 'static,
 ) -> Result<()> {
     let (session, called) = once(action);
-    let session_result = context.RequestEditSession(client_id, &session, TF_ES_SYNC | TF_ES_READWRITE)?;
+    let session_result =
+        context.RequestEditSession(client_id, &session, TF_ES_SYNC | TF_ES_READWRITE)?;
     session_result.ok()?;
     if session_result != S_OK || !called.get() {
         return Err(Error::from_hresult(E_UNEXPECTED));
@@ -63,7 +74,10 @@ mod tests {
         let _serial = crate::server::COM_TEST_LOCK.lock().unwrap();
         let seen = Rc::new(Cell::new(0));
         let value = Rc::clone(&seen);
-        let (session, called) = once(move |cookie| { value.set(cookie); Ok(()) });
+        let (session, called) = once(move |cookie| {
+            value.set(cookie);
+            Ok(())
+        });
         unsafe {
             session.DoEditSession(42).unwrap();
             assert!(session.DoEditSession(43).is_err());
@@ -75,6 +89,9 @@ mod tests {
     fn callback_error_propagates() {
         let _serial = crate::server::COM_TEST_LOCK.lock().unwrap();
         let (session, _) = once(|_| Err(Error::from_hresult(E_UNEXPECTED)));
-        assert_eq!(unsafe { session.DoEditSession(1) }.unwrap_err().code(), E_UNEXPECTED);
+        assert_eq!(
+            unsafe { session.DoEditSession(1) }.unwrap_err().code(),
+            E_UNEXPECTED
+        );
     }
 }

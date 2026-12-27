@@ -19,7 +19,11 @@ impl Preedit {
             }
             8 if !self.text.is_empty() => {
                 self.text.pop();
-                if self.text.is_empty() { Intent::Cancel } else { Intent::Update(self.text.clone()) }
+                if self.text.is_empty() {
+                    Intent::Cancel
+                } else {
+                    Intent::Update(self.text.clone())
+                }
             }
             13 if !self.text.is_empty() => Intent::Commit(std::mem::take(&mut self.text)),
             27 if !self.text.is_empty() => {
