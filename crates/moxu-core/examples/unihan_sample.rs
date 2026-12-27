@@ -42,9 +42,13 @@ fn normalize(reading: &str) -> Option<(String, u8)> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let path = std::env::args_os().nth(1).ok_or("expected Unihan_Readings.txt")?;
+    let path = std::env::args_os()
+        .nth(1)
+        .ok_or("expected Unihan_Readings.txt")?;
     let mut content = String::new();
-    File::open(path)?.take(64 * 1024 * 1024 + 1).read_to_string(&mut content)?;
+    File::open(path)?
+        .take(64 * 1024 * 1024 + 1)
+        .read_to_string(&mut content)?;
     if content.len() > 64 * 1024 * 1024 {
         return Err("oversized data".into());
     }
@@ -83,14 +87,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut tsv = String::new();
     for (&ch, (key, tone)) in &selected {
-        tsv.push_str(&format!("pinyin\t{key}\t{ch}\t0\npinyin\t{key}{tone}\t{ch}\t0\n"));
+        tsv.push_str(&format!(
+            "pinyin\t{key}\t{ch}\t0\npinyin\t{key}{tone}\t{ch}\t0\n"
+        ));
     }
     let lex = Lexicon::from_tsv(&tsv)?;
     let binary = lex.to_binary();
     let lex = Lexicon::from_binary(&binary)?;
     for (&ch, (key, tone)) in &selected {
         let surface = ch.to_string();
-        if !lex.lookup(Mode::Pinyin, &format!("{key}{tone}"), 64).iter().any(|entry| entry.surface == surface) {
+        if !lex
+            .lookup(Mode::Pinyin, &format!("{key}{tone}"), 64)
+            .iter()
+            .any(|entry| entry.surface == surface)
+        {
             return Err("sample lookup missing".into());
         }
     }
