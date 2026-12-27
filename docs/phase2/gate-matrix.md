@@ -1,13 +1,15 @@
 # Phase 2 gate tracker
-Grounded in original V1.0 draft DOC-021 (W01–W12 span overall development; W02/W03/W04/W09 key prototypes precede large-scale implementation), plus current V1.2 public workflow. Do not equate all W12 product targets with initial feasibility. Status as of 2026-12-26.
-| Gate | Evidence | Missing before acceptance |
+Grounded in V1.0 DOC-021 and V1.2 public workflow. Prototype evidence does not establish production readiness. Updated 2026-12-27.
+
+| Gate | Verified evidence | Missing before acceptance |
 |---|---|---|
-| W01 baseline | main PR #1 + integration run 51952455388 passed | original draft comparison ongoing; release workflow deferred |
-| W02 TSF | 51953415215 initial DLL, 3 unit tests/exports; 51954229576 integrated compile | standard-user profile registration, real host activation, edit sessions/composition, focus/privacy, rollback |
-| W03 native/GPUI | upstream Windows requirements and license screened | pinned GPUI + native window prototypes, focus/DPI/fallback and resource measurements |
-| W04 resources | candidate screening, synthetic fixture | exact release and hash, source-level notices and rights review, actual licensed sample, coverage |
-| W05 IPC | prior DOC-013 design | depends on W02; named pipe peer isolation, bounded queues, deadlines, reconnect/fallback |
-| W06 engine | tiny fixture only | licensed sample, compiler, phonetic/trie/DAG/ranking correctness |
-| W09 translation | bidirectional candidates and license notes | exact model revisions, CPU INT8, tokenizer, cold/warm latency and RAM, offline cancellation/worker isolation |
-| W07/W08/W10/W11/W12 | original WBS prerequisites | subsequent integration, correction/learning/symbols, settings, installer and complete K validation; no acceptance asserted |
-All rows except verified W01 CI foundation are partial or pending. Real Windows 11 interactive desktop and legally available AIM comparison evidence are required; CI Server is not a substitute.
+| W01 baseline | PR #1 merged; integration 51952455388 | release workflow deferred; original draft comparison ongoing |
+| W02 TSF | PR #5 merged; 52031187940 Windows synthetic document edit/commit/cancel, denied edits, stale-write rejection, DLL load/unload, strict checks | standard-user profile registration, interactive hosts and active key sink, focus/privacy and rollback |
+| W03 native/GPUI | PR #4 merged; 52029797533 pinned GPUI HWND smoke; main integration 52030675338 | Win11 interactive focus/DPI/multimonitor/fallback and resource measurements; production toolchain decision |
+| W04 resources | 52031628754 official Unicode 17.0.0 archive/file hashes, 20/20 sample lookup | full corpus, coverage/frequencies, source-level notices and redistribution review |
+| W05 IPC | PR #3 merged; 52029507756 same-user DACL, deadlines, disconnect and reconnect | cross-user/session isolation, bounded queue/stale request policy, actual worker/TSF integration and fallback |
+| W06 engine | 52030985206 / 52031628754 nine tests, trie/DAG, binary roundtrip, phonetic and lookup fixtures | mixed input integration, correction, production FST/ranking, real corpus/performance |
+| W09 translation | 52030531997 locked local CPU INT8 synthetic inference; 52031531288 actual Marian tokenizer failure after verified model download | actual bilingual inference, tokenizer fidelity, rights, memory/latency, offline worker cancellation and isolation |
+| W07/W08/W10/W11/W12 | original WBS prerequisites | subsequent integration, correction/learning/symbols, settings, installer, complete K validation |
+
+No Phase 2 overall acceptance. CI Windows Server is not a substitute for Win11 interactive desktop or legally available AIM reference evidence. No third-party model or full corpus is distributed.
