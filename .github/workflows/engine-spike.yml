@@ -1,7 +1,7 @@
 name: Engine spike
 on:
   push:
-    branches: [work/engine-feasibility, work/ci-windows-only]
+    branches: [work/engine-feasibility]
     paths:
       - 'crates/moxu-core/**'
       - '.github/workflows/engine-spike.yml'
