@@ -239,6 +239,11 @@ impl Lexicon {
         Self::new(entries)
     }
 
+    /// Iterate validated rows for offline index construction, not a keystroke scan.
+    pub fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter()
+    }
+
     fn node_for(&self, mode: Mode, key: &str) -> Option<usize> {
         if key.len() > MAX_KEY {
             return None;

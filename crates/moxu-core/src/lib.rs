@@ -1,6 +1,7 @@
 //! Platform-independent input-engine boundary.
 #![forbid(unsafe_code)]
 
+pub mod input;
 pub mod lexicon;
 pub mod phonetic;
 

@@ -2,6 +2,10 @@
 //! or edits another application's document. It is not a general application text store.
 #[cfg(windows)]
 mod probe {
+    use moxu_core::{
+        input::{Eligibility, Engine, InputMode, InputSession, Key, KeyResult},
+        lexicon::Lexicon,
+    };
     use moxu_tsf::composition::Composition;
     use std::{
         cell::{Cell, RefCell},
@@ -456,6 +460,127 @@ mod probe {
         Ok(())
     }
 
+    // Test-only adapter: explicit fixture eligibility, no actual keystroke interception.
+    // The selection is consumed only after TSF grants a lock and the composition is live.
+    unsafe fn exercise_engine(
+        context: &ITfContext,
+        tid: u32,
+        data: &Rc<RefCell<Data>>,
+        deny_lock: &Rc<Cell<bool>>,
+    ) -> Result<()> {
+        let lexicon = Lexicon::from_tsv(include_str!("../../../resources/fixtures/lexicon.tsv"))
+            .map_err(|_| fail(E_UNEXPECTED))?;
+        let engine = Engine::new(lexicon, &["hello", "test"]);
+        let state = Rc::new(RefCell::new(InputSession::default()));
+        let before = String::from_utf16_lossy(&data.borrow().text);
+        let mut expected = before.clone();
+
+        for (raw, mode, wanted) in [
+            ("au/", InputMode::Auto, "命"),
+            ("ming", InputMode::Pinyin, "命"),
+            ("ripu", InputMode::Zhuyin, "今"),
+            ("Hello", InputMode::Auto, "Hello"),
+        ] {
+            state.borrow_mut().reset(Eligibility::Allowed, mode);
+            let slot = Rc::new(RefCell::new(None::<Composition>));
+            for key in raw.chars() {
+                if state.borrow_mut().key(Key::Character(key), &engine) != KeyResult::Changed {
+                    return Err(fail(E_UNEXPECTED));
+                }
+                let raw_display = state.borrow().snapshot().raw;
+                let saved = slot.clone();
+                let ctx = context.clone();
+                edit(context, tid, move |cookie| {
+                    let current = saved.borrow_mut().take();
+                    let mut comp = match current {
+                        Some(comp) => comp,
+                        None => Composition::start(&ctx, &ctx.GetEnd(cookie)?, cookie)?,
+                    };
+                    comp.replace(cookie, &raw_display)?;
+                    *saved.borrow_mut() = Some(comp);
+                    Ok(())
+                })?;
+            }
+            if String::from_utf16_lossy(&data.borrow().text) != format!("{expected}{raw}") {
+                return Err(fail(E_UNEXPECTED));
+            }
+            let chosen = state.borrow().snapshot();
+            let index = chosen
+                .candidates
+                .iter()
+                .position(|c| c.surface == wanted)
+                .ok_or_else(|| fail(E_UNEXPECTED))?;
+            let rev = chosen.revision;
+            let saved = slot.clone();
+            let session = state.clone();
+            edit(context, tid, move |cookie| {
+                let mut comp = saved
+                    .borrow_mut()
+                    .take()
+                    .ok_or_else(|| fail(E_UNEXPECTED))?;
+                if !comp.is_active() {
+                    session.borrow_mut().reset(Eligibility::Unknown, mode);
+                    return Err(fail(E_UNEXPECTED));
+                }
+                let selected = session
+                    .borrow_mut()
+                    .select(rev, index)
+                    .ok_or_else(|| fail(E_UNEXPECTED))?;
+                comp.replace(cookie, &selected)?;
+                comp.commit(cookie)?;
+                Ok(())
+            })?;
+            expected.push_str(wanted);
+            if state.borrow_mut().select(rev, index).is_some()
+                || String::from_utf16_lossy(&data.borrow().text) != expected
+            {
+                return Err(fail(E_UNEXPECTED));
+            }
+            println!("Core -> real TSF synthetic composition {raw} -> {wanted}: PASS");
+        }
+
+        // No candidate is consumed or applied on denial of the host's edit lock.
+        state
+            .borrow_mut()
+            .reset(Eligibility::Allowed, InputMode::Auto);
+        for key in "au/".chars() {
+            state.borrow_mut().key(Key::Character(key), &engine);
+        }
+        let ready = state.borrow().snapshot();
+        let rev = ready.revision;
+        let session = state.clone();
+        let ctx = context.clone();
+        deny_lock.set(true);
+        let denied = edit(context, tid, move |cookie| {
+            let selected = session
+                .borrow_mut()
+                .select(rev, 0)
+                .ok_or_else(|| fail(E_UNEXPECTED))?;
+            let mut comp = Composition::start(&ctx, &ctx.GetEnd(cookie)?, cookie)?;
+            comp.replace(cookie, &selected)?;
+            comp.commit(cookie)
+        });
+        deny_lock.set(false);
+        if denied.is_ok()
+            || state.borrow().snapshot() != ready
+            || String::from_utf16_lossy(&data.borrow().text) != expected
+        {
+            return Err(fail(E_UNEXPECTED));
+        }
+        state
+            .borrow_mut()
+            .reset(Eligibility::Sensitive, InputMode::Auto);
+        if state.borrow_mut().key(Key::Character('p'), &engine) != KeyResult::Pass
+            || state.borrow_mut().select(rev, 0).is_some()
+            || !state.borrow().snapshot().raw.is_empty()
+            || String::from_utf16_lossy(&data.borrow().text) != expected
+        {
+            return Err(fail(E_UNEXPECTED));
+        }
+        println!("Core -> TSF denied lock and sensitive fixture reset: PASS");
+        Ok(())
+    }
+
     pub fn run() -> Result<()> {
         struct Apartment;
         impl Drop for Apartment {
@@ -610,6 +735,7 @@ mod probe {
                     return Err(fail(E_UNEXPECTED));
                 }
                 println!("Real TSF denied edit session leaves document untouched: PASS");
+                exercise_engine(&context, tid, &data, &deny_lock)?;
                 Ok(())
             })();
             let cleanup = doc.Pop(TF_POPF_ALL);
