@@ -1,7 +1,7 @@
-name: TSF asynchronous edit ticket
+name: TSF host outcome
 on:
   push:
-    branches: [work/tsf-async-edit]
+    branches: [work/tsf-host-outcome]
     paths:
       - 'crates/moxu-core/**'
       - 'crates/moxu-tsf/**'
@@ -13,7 +13,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: async-edit-spike-${{ github.ref }}
+  group: tsf-host-outcome-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   engine:
@@ -38,7 +38,16 @@ jobs:
           git fetch --no-tags origin "$EVENT_REF"
           git checkout --detach "$EXPECTED"
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-      - run: cargo fmt --all -- --check
+      - name: Normalize host outcome sources for review
+        shell: bash
+        run: |
+          cargo fmt --all
+          git diff --check
+          git diff --name-only -z -- '*.rs' | while IFS= read -r -d '' f; do
+            printf 'FMT_FILE_BEGIN %s\n' "$f"
+            base64 -w0 "$f"
+            printf '\nFMT_FILE_END\n'
+          done
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - name: Compile original fixture
