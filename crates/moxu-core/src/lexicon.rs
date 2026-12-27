@@ -121,6 +121,15 @@ impl Lexicon {
             }
             nodes[node].entries.push(idx);
         }
+        // Rank exact-key groups once, at load time; paging then only slices IDs.
+        for node in &mut nodes {
+            node.entries.sort_unstable_by(|&a, &b| {
+                entries[b]
+                    .score
+                    .cmp(&entries[a].score)
+                    .then_with(|| entries[a].surface.cmp(&entries[b].surface))
+            });
+        }
         Ok(Self {
             entries,
             nodes,
@@ -259,7 +268,37 @@ impl Lexicon {
         let Some(node) = self.node_for(mode, key) else {
             return Vec::new();
         };
-        self.rank(self.nodes[node].entries.iter().copied(), limit)
+        self.nodes[node]
+            .entries
+            .iter()
+            .take(limit.min(MAX_RESULTS))
+            .map(|&id| &self.entries[id])
+            .collect()
+    }
+
+    /// Exact-key page in stable score/surface order. The immutable lexicon must
+    /// remain the same across pages; adapters must invalidate on resource change.
+    /// No offset arithmetic overflow, and each response is bounded to 64 entries.
+    pub fn lookup_page(&self, mode: Mode, key: &str, offset: usize, limit: usize) -> Page<'_> {
+        let Some(node) = self.node_for(mode, key) else {
+            return Page {
+                total: 0,
+                next_offset: None,
+                entries: Vec::new(),
+            };
+        };
+        let ids = &self.nodes[node].entries;
+        let total = ids.len();
+        let start = offset.min(total);
+        let end = start.saturating_add(limit.min(MAX_RESULTS)).min(total);
+        Page {
+            total,
+            next_offset: (end > start && end < total).then_some(end),
+            entries: ids[start..end]
+                .iter()
+                .map(|&id| &self.entries[id])
+                .collect(),
+        }
     }
 
     pub fn prefix(&self, mode: Mode, key: &str, limit: usize) -> Vec<&Entry> {
@@ -339,6 +378,13 @@ impl Lexicon {
     }
 }
 
+#[derive(Debug)]
+pub struct Page<'a> {
+    pub total: usize,
+    pub next_offset: Option<usize>,
+    pub entries: Vec<&'a Entry>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Path {
     pub text: String,
@@ -359,6 +405,62 @@ impl Path {
 mod tests {
     use super::*;
     const FIXTURE: &str = include_str!("../../../resources/fixtures/lexicon.tsv");
+
+    #[test]
+    fn all_ranked_homophones_are_pageable() {
+        let mut tsv = String::new();
+        for i in 0..804u32 {
+            tsv.push_str(&format!(
+                "pinyin\tming\t{}\t{}\n",
+                char::from_u32(0x4e00 + i).unwrap(),
+                i % 7
+            ));
+        }
+        let d = Lexicon::from_tsv(&tsv).unwrap();
+        let mut offset = 0;
+        let mut all = Vec::new();
+        loop {
+            let page = d.lookup_page(Mode::Pinyin, "ming", offset, 16);
+            assert_eq!(page.total, 804);
+            assert!(page.entries.len() <= 16);
+            all.extend(page.entries);
+            match page.next_offset {
+                Some(next) => offset = next,
+                None => break,
+            }
+        }
+        assert_eq!(all.len(), 804);
+        assert_eq!(
+            all.iter()
+                .map(|e| &e.surface)
+                .collect::<BTreeSet<_>>()
+                .len(),
+            804
+        );
+        assert!(all.windows(2).all(|w| w[0].score > w[1].score
+            || (w[0].score == w[1].score && w[0].surface < w[1].surface)));
+        assert_eq!(d.lookup(Mode::Pinyin, "ming", 64), all[..64]);
+        let rebuilt = Lexicon::from_binary(&d.to_binary()).unwrap();
+        assert_eq!(
+            rebuilt.lookup_page(Mode::Pinyin, "ming", 800, 16).entries,
+            all[800..]
+        );
+        assert!(d
+            .lookup_page(Mode::Pinyin, "ming", usize::MAX, usize::MAX)
+            .entries
+            .is_empty());
+        assert_eq!(
+            d.lookup_page(Mode::Pinyin, "ming", 0, usize::MAX)
+                .entries
+                .len(),
+            64
+        );
+        assert!(d
+            .lookup_page(Mode::Pinyin, "ming", 0, 0)
+            .next_offset
+            .is_none());
+        assert_eq!(d.lookup_page(Mode::Zhuyin, "ming", 0, 16).total, 0);
+    }
 
     #[test]
     fn requested_modes_and_ranking() {
