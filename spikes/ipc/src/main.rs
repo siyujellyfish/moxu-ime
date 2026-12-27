@@ -283,24 +283,33 @@ mod transport {
             }
             "client-page" => {
                 let mut q = paging::Request {
-                    revision: 2, generation: 7, mode: Mode::Pinyin,
-                    key: "ming".into(), offset: 0, limit: 16,
+                    revision: 2,
+                    generation: 7,
+                    mode: Mode::Pinyin,
+                    key: "ming".into(),
+                    offset: 0,
+                    limit: 16,
                 };
                 let mut all = std::collections::BTreeSet::new();
                 for id in 1..=51 {
                     q.encode(id)?.write_to(&mut file)?;
                     let response = Frame::read_from(&mut file)?;
-                    assert!(paging::accept(&response,id,&q,3,7).is_err());
-                    assert!(paging::accept(&response,id,&q,2,8).is_err());
-                    let page = paging::accept(&response,id,&q,2,7)?;
-                    assert_eq!(page.total,804);
-                    for item in page.entries { assert!(all.insert(item.surface)); }
+                    assert!(paging::accept(&response, id, &q, 3, 7).is_err());
+                    assert!(paging::accept(&response, id, &q, 2, 8).is_err());
+                    let page = paging::accept(&response, id, &q, 2, 7)?;
+                    assert_eq!(page.total, 804);
+                    for item in page.entries {
+                        assert!(all.insert(item.surface));
+                    }
                     match page.next_offset {
-                        Some(next) => q.offset=next,
-                        None => { assert_eq!(id,51); break; }
+                        Some(next) => q.offset = next,
+                        None => {
+                            assert_eq!(id, 51);
+                            break;
+                        }
                     }
                 }
-                assert_eq!(all.len(),804);
+                assert_eq!(all.len(), 804);
                 println!("804 distinct exact candidates across 51 pipe pages: PASS");
             }
             "client-query" => {
@@ -400,8 +409,10 @@ mod transport {
                 for id in 1..=51 {
                     pipe.reset_deadline(NORMAL);
                     let request = Frame::read_from(&mut pipe)?;
-                    if request.request_id != id { return Err("unexpected paging ID".into()); }
-                    paging::reply(&request,&lex,7)?.write_to(&mut pipe)?;
+                    if request.request_id != id {
+                        return Err("unexpected paging ID".into());
+                    }
+                    paging::reply(&request, &lex, 7)?.write_to(&mut pipe)?;
                 }
                 assert!(child.0.wait()?.success());
                 continue;
