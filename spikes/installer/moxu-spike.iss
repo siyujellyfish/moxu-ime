@@ -27,6 +27,7 @@ DisableWelcomePage=yes
 SetupLogging=yes
 [Files]
 Source: "payload\moxu_tsf.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "payload\release-marker.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "payload\version.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "payload\default.toml"; DestDir: "{app}\data"; DestName: "settings.toml"; Flags: onlyifdoesntexist uninsneveruninstall
 ; Intentionally no [Run], [Registry] or [UninstallDelete] section.

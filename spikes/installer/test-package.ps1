@@ -20,6 +20,7 @@ function Run-Checked([string]$Exe, [string[]]$Arguments) {
 function Verify-Install([string]$Dir,[string]$Version,[string]$UserData) {
     if ((Get-FileHash (Join-Path $Dir 'moxu_tsf.dll') -Algorithm SHA256).Hash -ne $expectedHash) { throw 'payload hash mismatch' }
     if ((Get-Content (Join-Path $Dir 'version.txt') -Raw).Trim() -ne $Version) { throw 'version mismatch' }
+    if ((Get-Content (Join-Path $Dir 'release-marker.txt') -Raw).Trim() -ne "marker-$Version") { throw 'rollback marker mismatch' }
     if ((Get-Content (Join-Path $Dir 'data\settings.toml') -Raw).Trim() -ne $UserData) { throw 'user settings mismatch' }
     if (!(Test-Path $reg)) { throw 'HKCU uninstall metadata missing' }
     $meta = Get-ItemProperty $reg
@@ -30,11 +31,12 @@ function Verify-Install([string]$Dir,[string]$Version,[string]$UserData) {
 function Uninstall-Checked([string]$Dir,[string]$UserData) {
     $exe = Join-Path $Dir 'unins000.exe'
     Run-Checked $exe @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART')
-    if ((Test-Path (Join-Path $Dir 'moxu_tsf.dll')) -or (Test-Path (Join-Path $Dir 'version.txt')) -or (Test-Path $reg)) { throw 'uninstall left product files or metadata' }
+    if ((Test-Path (Join-Path $Dir 'moxu_tsf.dll')) -or (Test-Path (Join-Path $Dir 'version.txt')) -or (Test-Path (Join-Path $Dir 'release-marker.txt')) -or (Test-Path $reg)) { throw 'uninstall left product files or metadata' }
     if ((Get-Content (Join-Path $Dir 'data\settings.toml') -Raw).Trim() -ne $UserData) { throw 'user settings were lost' }
 }
 foreach ($version in @('0.0.1','0.0.2')) {
     Set-Content -LiteralPath (Join-Path $payload 'version.txt') -Value $version -Encoding ascii
+    Set-Content -LiteralPath (Join-Path $payload 'release-marker.txt') -Value "marker-$version" -Encoding ascii
     Set-Content -LiteralPath (Join-Path $payload 'default.toml') -Value ('fixture_version = "'+$version+'"') -Encoding ascii
     & $Compiler "/DSpikeVersion=$version" (Join-Path $here 'moxu-spike.iss')
     if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
@@ -52,6 +54,23 @@ Run-Checked $v1 ($flags + @('/DIR="' + $custom + '"'))
 Verify-Install $custom '0.0.1' 'fixture_version = "0.0.1"'
 $edited = 'custom_user_value = "keep"'
 Set-Content -LiteralPath (Join-Path $custom 'data\settings.toml') -Value $edited -Encoding ascii
+# Deny replace/delete of the existing version marker after the preceding marker
+# is eligible for update. No production file or registry key is involved.
+$locked = [IO.File]::Open((Join-Path $custom 'version.txt'),[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+try {
+    $failureLog = Join-Path $env:RUNNER_TEMP 'moxu-locked-update.log'
+    $failed = Start-Process -FilePath $v2 -ArgumentList ($flags + @('/LOG="' + $failureLog + '"')) -PassThru
+    if (!$failed.WaitForExit(60000)) {
+        taskkill /PID $failed.Id /T /F
+        throw 'blocked upgrade exceeded watchdog'
+    }
+    "Injected locked-file upgrade exit=$($failed.ExitCode)"
+    if ($failed.ExitCode -eq 0) { throw 'blocked upgrade reported success' }
+} finally {
+    $locked.Dispose()
+}
+Verify-Install $custom '0.0.1' $edited
+"Locked-file update rejection preserves prior version, marker and settings: PASS"
 Run-Checked $v2 $flags
 Verify-Install $custom '0.0.2' $edited
 Uninstall-Checked $custom $edited
