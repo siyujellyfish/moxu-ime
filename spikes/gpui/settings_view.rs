@@ -27,8 +27,8 @@ fn main() {
                 ..Default::default()
             },
             |_, cx| cx.new(|_| SettingsView),
-        ).expect("open MoXu GPUI settings window");
+        ).detach_and_log_err(cx);
         cx.activate(true);
-        println!("MoXu GPUI window created");
+        println!("MoXu GPUI window requested");
     });
 }
