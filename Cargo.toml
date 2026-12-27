@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/moxu-core", "crates/moxu-tsf"]
+exclude = ["spikes/native-ui"]
 resolver = "2"
 
 [workspace.package]
