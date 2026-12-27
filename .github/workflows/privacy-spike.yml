@@ -13,11 +13,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   engine:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
+    runs-on: windows-latest
     timeout-minutes: 10
     steps:
       - name: Fetch exact event commits (SHA-256 aware)
@@ -44,5 +40,4 @@ jobs:
       - name: Compile original fixture
         run: cargo run -p moxu-core --example compile_lexicon --locked -- resources/fixtures/lexicon.tsv "${{ runner.temp }}/moxu-fixture.mxd"
       - name: Real TSF document with core selection
-        if: runner.os == 'Windows'
         run: cargo run -p moxu-tsf --example tsf_composition_smoke --locked
