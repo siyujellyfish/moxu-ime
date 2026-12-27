@@ -498,9 +498,8 @@ mod probe {
             called: called.clone(),
         }
         .into();
-        let hr = unsafe {
-            context.RequestEditSession(tid, &session, TF_ES_ASYNCDONTCARE | TF_ES_READ)?
-        };
+        let hr =
+            unsafe { context.RequestEditSession(tid, &session, TF_ES_ASYNCDONTCARE | TF_ES_READ)? };
         hr.ok()?;
         if !called.get() || hr != S_OK {
             return Err(fail(E_UNEXPECTED));
@@ -1188,7 +1187,12 @@ mod probe {
             return Err(fail(E_UNEXPECTED));
         }
 
-        let expected = RECT { left: 640, top: 480, right: 640, bottom: 504 };
+        let expected = RECT {
+            left: 640,
+            top: 480,
+            right: 640,
+            bottom: 504,
+        };
         {
             let mut host = data.borrow_mut();
             host.layout_rect = Some(expected);
