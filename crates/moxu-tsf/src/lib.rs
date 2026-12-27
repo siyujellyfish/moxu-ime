@@ -7,4 +7,6 @@ pub mod edit_session;
 mod key_sink;
 pub mod preedit;
 #[cfg(windows)]
+pub mod privacy;
+#[cfg(windows)]
 mod server;

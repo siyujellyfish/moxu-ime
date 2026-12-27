@@ -6,7 +6,8 @@ mod probe {
         input::{Eligibility, Engine, InputMode, InputSession, Key, KeyResult},
         lexicon::Lexicon,
     };
-    use moxu_tsf::composition::Composition;
+    use moxu_tsf::{composition::Composition, privacy::{inspect, ScopeHint}};
+    use windows::Win32::System::Variant::VARIANT;
     use std::{
         cell::{Cell, RefCell},
         rc::Rc,
@@ -627,6 +628,32 @@ mod probe {
             let context = context.ok_or_else(|| fail(E_UNEXPECTED))?;
             doc.Push(&context)?;
             let result = (|| -> Result<()> {
+                let cm: ITfCompartmentMgr = context.cast()?;
+                let disabled=cm.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)?;
+                disabled.SetValue(tid,&VARIANT::from(1i32))?;
+                let ctx=context.clone();
+                edit(&context,tid,move |cookie| {
+                    let at=ctx.GetEnd(cookie)?;
+                    if inspect(&ctx,&at,cookie)!=ScopeHint::Restricted {
+                        return Err(fail(E_UNEXPECTED));
+                    }
+                    Ok(())
+                })?;
+                disabled.SetValue(tid,&VARIANT::from(0i32))?;
+                let ctx=context.clone();
+                edit(&context,tid,move |cookie| {
+                    let at=ctx.GetEnd(cookie)?;
+                    // This store publishes no input-scope attributes.
+                    if inspect(&ctx,&at,cookie)==ScopeHint::OrdinaryHint {
+                        return Err(fail(E_UNEXPECTED));
+                    }
+                    Ok(())
+                })?;
+                cm.ClearCompartment(tid,&GUID_COMPARTMENT_KEYBOARD_DISABLED)?;
+                if String::from_utf16_lossy(&data.borrow().text)!="前" {
+                    return Err(fail(E_UNEXPECTED));
+                }
+                println!("Real TSF disabled compartment and absent scope never authorize input: PASS");
                 let ctx = context.clone();
                 edit(&context, tid, move |cookie| {
                     let at = ctx.GetEnd(cookie)?;
