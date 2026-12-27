@@ -5,3 +5,5 @@ The disposable HWND fixture creates its window under DPI_AWARENESS_CONTEXT_PER_M
 Windows CI #52116305778 caught a compile-time trait error before runtime: Win32 RECT implements PartialEq but not Eq. Removed the unsupported Eq derive; no behavior or assertion was weakened. Committed the exact Windows rustfmt output and restored strict format checks.
 
 Windows compile then caught a missing RECT import in the IPC edge-placement fixture (the geometry library and its 5 unit tests had already passed). Added the explicit Foundation binding; rerun all IPC Clippy and runtime smoke checks.
+
+Post-smoke hardening: if GetWindowRect fails after showing the HWND, present now hides the window before returning an error. DPI validation checks nonzero rather than assuming a 96-DPI minimum, preserving compatibility with unusual effective DPI configurations.

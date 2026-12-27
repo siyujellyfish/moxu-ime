@@ -335,7 +335,7 @@ mod transport {
                         popup.present_at(stamp, model, anchor)?;
                         let actual = popup.window_rect()?;
                         let dpi = popup.dpi();
-                        assert!(popup.per_monitor_v2() && dpi >= 96);
+                        assert!(popup.per_monitor_v2() && dpi > 0);
                         assert!(
                             actual.left >= work.left
                                 && actual.top >= work.top

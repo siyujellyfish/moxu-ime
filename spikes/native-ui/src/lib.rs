@@ -427,7 +427,10 @@ impl Popup {
                 return Err(fail());
             }
             let mut actual = RECT::default();
-            GetWindowRect(self.hwnd, &mut actual)?;
+            if GetWindowRect(self.hwnd, &mut actual).is_err() {
+                self.hide();
+                return Err(fail());
+            }
             if actual.left != placement.rect.left
                 || actual.top != placement.rect.top
                 || actual.right != placement.rect.right
