@@ -1,0 +1,55 @@
+name: Translation runtime feasibility
+on:
+  push:
+    branches: [work/translation-feasibility]
+    paths:
+      - 'spikes/nmt/**'
+      - '.github/workflows/nmt-spike.yml'
+permissions:
+  contents: read
+concurrency:
+  group: nmt-spike-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  cpu:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fetch exact commit
+        shell: bash
+        env:
+          EXPECTED: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          EVENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "${#EXPECTED}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "https://github.com/$REPO.git"
+          git fetch --no-tags origin "$EVENT_REF"
+          git checkout --detach "$EXPECTED"
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - name: Fetch pinned CPU runtime and verify official SHA256
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'ort.zip'
+          Invoke-WebRequest -Uri 'https://github.com/microsoft/onnxruntime/releases/download/v1.22.1/onnxruntime-win-x64-1.22.1.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '855276cd4be3cda14fe636c69eb038d75bf5bcd552bda1193a5d79c51f436dfe') { throw 'runtime hash mismatch' }
+          Expand-Archive $zip (Join-Path $env:RUNNER_TEMP 'ort')
+      - name: Build locked standalone worker
+        shell: pwsh
+        run: |
+          Get-Content spikes/nmt/Cargo.lock
+          cargo build --manifest-path spikes/nmt/Cargo.toml --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run CPU inference from local verified DLL
+        shell: pwsh
+        run: |
+          $dll = Join-Path $env:RUNNER_TEMP 'ort/onnxruntime-win-x64-1.22.1/lib/onnxruntime.dll'
+          if (!(Test-Path $dll)) { throw 'runtime DLL missing' }
+          & spikes/nmt/target/release/moxu-nmt-spike.exe $dll
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
