@@ -9,4 +9,6 @@ pub mod preedit;
 #[cfg(windows)]
 pub mod privacy;
 #[cfg(windows)]
+pub mod layout;
+#[cfg(windows)]
 mod server;

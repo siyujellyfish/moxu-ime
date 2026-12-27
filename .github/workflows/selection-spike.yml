@@ -1,14 +1,14 @@
-name: TSF layout anchor feasibility
+name: TSF popup anchor integration
 on:
   push:
-    branches: [work/tsf-layout-anchor]
+    branches: [work/tsf-popup-anchor]
     paths:
       - 'crates/moxu-core/**'
       - 'crates/moxu-tsf/**'
       - 'spikes/native-ui/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
-      - '.github/workflows/layout-anchor-spike.yml'
+      - '.github/workflows/popup-anchor-spike.yml'
       - '.github/workflows/ci.yml'
 permissions:
   contents: read
