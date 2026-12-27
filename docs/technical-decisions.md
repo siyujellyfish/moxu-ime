@@ -29,3 +29,5 @@ Core 安裝包 ≤80 MB、Full ≤300 MB、安裝後 ≤600 MB；idle RAM ≤20 
 
 ## O 類
 採納 O01–O20、PR01–PR12、CI01–CI18、AG01–AG20，詳見 [GitHub Workflow](github-workflow.md)。L02、M06 依公開開發決策更新，其餘 A–N 不變。Actions 安全規範見 Workflow 文件。
+
+2026-12-27 使用者確認：CI13/CI14 修訂為 Windows Only，產品 Windows 11 x64 不變，無 Linux/macOS CI 驗收要求。詳見 ADR 0003 與 GitHub Workflow。

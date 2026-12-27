@@ -12,7 +12,7 @@ concurrency:
 jobs:
   classify:
     if: github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
@@ -45,7 +45,22 @@ jobs:
             git cat-file -e "$BASE^{commit}"
             git -c user.name=CI -c user.email=ci@example.invalid merge --no-edit --no-ff "$BASE"
           fi
+      - name: Verify Windows x64 workflow policy
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Windows x64 runner required' }
+          $files = @(Get-ChildItem .github/workflows -File | Where-Object { $_.Extension -in '.yml', '.yaml' })
+          if ($files.Count -eq 0) { throw 'no workflows found' }
+          foreach ($file in $files) {
+            $entries = [regex]::Matches((Get-Content -LiteralPath $file.FullName -Raw), '(?m)^[ \t]*runs-on:[ \t]*([^\r\n]*)')
+            if ($entries.Count -eq 0) { throw "No literal runner declaration: $($file.Name)" }
+            foreach ($entry in $entries) {
+              if ($entry.Groups[1].Value.Trim() -ne 'windows-latest') { throw "Non-Windows or dynamic runner declaration: $($file.Name)" }
+            }
+          }
+          Write-Output "Windows-only runner policy: $($files.Count) workflow files checked"
       - id: diff
+        shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
@@ -107,13 +122,14 @@ jobs:
   pr-gate:
     if: always() && (github.event_name == 'workflow_dispatch' || !github.event.pull_request.draft)
     needs: [classify, fast]
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     timeout-minutes: 5
     steps:
       - env:
           CLASSIFY: ${{ needs.classify.result }}
           FAST: ${{ needs.fast.result }}
           DOCS_ONLY: ${{ needs.classify.outputs.docs_only }}
+        shell: bash
         run: |
           test "$CLASSIFY" = success
           if [ "$DOCS_ONLY" = true ]; then
