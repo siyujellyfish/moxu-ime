@@ -9,6 +9,8 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+pub mod worker;
+
 pub const MAX_BYTES: usize = 16 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
