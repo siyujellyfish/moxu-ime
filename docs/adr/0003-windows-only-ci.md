@@ -1,0 +1,5 @@
+# ADR 0003 — Windows-only CI
+
+Status: accepted by user, 2026-12-27. Product Windows 11 x64 remains unchanged. Platform-independent Rust boundaries are architectural isolation, not a cross-platform support promise.
+
+Use hosted Windows x64 for every job, including classification and pr-gate. Remove Ubuntu and OS matrices. Preserve all Windows tests, exact event SHA checkout, dependency locks, read-only permissions, required check name and branch rules. Migrate the pinned Unihan sample to PowerShell Expand-Archive/Get-FileHash; both hashes stay fixed. Git Bash on Windows remains permitted for SHA-aware Git scripts. The runner policy guard checks conventional literal declarations, not a full YAML parser. Windows Server automation does not replace interactive Win11 acceptance. Actual runtime/cost effect must be measured, not assumed; moving two lightweight admin jobs to Windows can cost more, while eliminating duplicated suites reduces redundant validation. No changes to target metrics, artifact/release authorization, or branch protection.

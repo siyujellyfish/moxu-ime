@@ -1,7 +1,7 @@
 name: Engine spike
 on:
   push:
-    branches: [work/engine-feasibility]
+    branches: [work/engine-feasibility, work/ci-windows-only]
     paths:
       - 'crates/moxu-core/**'
       - '.github/workflows/engine-spike.yml'
@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   engine:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     timeout-minutes: 10
     steps:
       - name: Fetch exact event commits (SHA-256 aware)
@@ -39,14 +39,16 @@ jobs:
       - name: Compile original fixture
         run: cargo run -p moxu-core --example compile_lexicon --locked -- resources/fixtures/lexicon.tsv "${{ runner.temp }}/moxu-fixture.mxd"
       - name: Fetch official Unicode 17.0 sample for temporary research
-        shell: bash
+        shell: pwsh
         run: |
-          set -euo pipefail
-          tmp="${RUNNER_TEMP}/moxu-unihan"
-          mkdir -p "$tmp"
-          curl --fail --location --retry 1 --max-time 120 --output "$tmp/Unihan.zip" https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip
-          echo "f7a48b2b545acfaa77b2d607ae28747404ce02baefee16396c5d2d7a8ef34b5e  $tmp/Unihan.zip" | sha256sum -c -
-          unzip -p "$tmp/Unihan.zip" Unihan_Readings.txt > "$tmp/Unihan_Readings.txt"
-          echo "575e69c9ad85a4737a889a4f94cbd987042a90a1a6cc16dd3f4ed995c715b17c  $tmp/Unihan_Readings.txt" | sha256sum -c -
-          head -n 12 "$tmp/Unihan_Readings.txt"
-          cargo run -p moxu-core --example unihan_sample --locked -- "$tmp/Unihan_Readings.txt"
+          $tmp = Join-Path $env:RUNNER_TEMP 'moxu-unihan'
+          New-Item -ItemType Directory -Force $tmp | Out-Null
+          $zip = Join-Path $tmp 'Unihan.zip'
+          Invoke-WebRequest https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip -OutFile $zip -TimeoutSec 120
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'f7a48b2b545acfaa77b2d607ae28747404ce02baefee16396c5d2d7a8ef34b5e') { throw 'archive hash mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $tmp
+          $data = Join-Path $tmp 'Unihan_Readings.txt'
+          if ((Get-FileHash $data -Algorithm SHA256).Hash -ne '575e69c9ad85a4737a889a4f94cbd987042a90a1a6cc16dd3f4ed995c715b17c') { throw 'data hash mismatch' }
+          Get-Content -LiteralPath $data -TotalCount 12
+          cargo run -p moxu-core --example unihan_sample --locked -- $data
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
