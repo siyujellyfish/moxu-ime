@@ -21,11 +21,11 @@ pub fn validate_screen_rect(rect: RECT, clipped: bool) -> Option<RECT> {
 /// TSF apartment. The caller remains responsible for focus, input-scope/privacy checks,
 /// and ensuring screen coordinates are normalized for the candidate HWND's DPI context.
 pub unsafe fn caret_screen_rect(context: &ITfContext, cookie: u32) -> Result<Option<RECT>> {
-    let view = context.GetActiveView()?;
-    let range = crate::composition::caret_range(context, cookie)?;
+    let view = unsafe { context.GetActiveView()? };
+    let range = unsafe { crate::composition::caret_range(context, cookie)? };
     let mut rect = RECT::default();
     let mut clipped = BOOL(0);
-    match view.GetTextExt(cookie, &range, &mut rect, &mut clipped) {
+    match unsafe { view.GetTextExt(cookie, &range, &mut rect, &mut clipped) } {
         Ok(()) => Ok(validate_screen_rect(rect, clipped.as_bool())),
         Err(error) if error.code() == TS_E_NOLAYOUT => Ok(None),
         Err(error) => Err(error),

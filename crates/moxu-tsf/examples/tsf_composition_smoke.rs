@@ -1173,6 +1173,11 @@ mod probe {
         // The TSF manager asks the host text store for screen coordinates under
         // a read-only cookie. This fixture first has no layout, then supplies
         // deterministic layout metadata, and finally exercises clipped/zero rects.
+        {
+            let mut host = data.borrow_mut();
+            host.layout_rect = None;
+            host.layout_clipped = false;
+        }
         let no_layout = Rc::new(Cell::new(false));
         let no_layout_result = no_layout.clone();
         let ctx = context.clone();
