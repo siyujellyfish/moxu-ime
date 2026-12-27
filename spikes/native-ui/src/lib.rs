@@ -16,7 +16,7 @@ thread_local! {
     static SELECTED_INDEX: Cell<Option<u32>> = const { Cell::new(None) };
 }
 use windows::Win32::{
-    Foundation::{E_FAIL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM, COLORREF},
+    Foundation::{COLORREF, E_FAIL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{
         BeginPaint, DrawTextW, EndPaint, FillRect, GetMonitorInfoW, GetSysColor, GetSysColorBrush,
         InvalidateRect, MonitorFromRect, MonitorFromWindow, RestoreDC, SaveDC, SetBkMode,
@@ -639,7 +639,12 @@ impl Popup {
         }
         let packed = (point.x as u16 as u32) | ((point.y as u16 as u32) << 16);
         unsafe {
-            SendMessageW(self.hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(LPARAM(packed as isize)));
+            SendMessageW(
+                self.hwnd,
+                WM_LBUTTONUP,
+                Some(WPARAM(0)),
+                Some(LPARAM(packed as isize)),
+            );
         }
         if unsafe { GetForegroundWindow() } != before {
             self.hide();
@@ -650,9 +655,7 @@ impl Popup {
 
     pub fn fixture_click_candidate(&mut self, current: Stamp, local_index: u32) -> Option<Intent> {
         let model = self.model.as_ref()?;
-        if model.selection(current, local_index).is_none() {
-            return None;
-        }
+        model.selection(current, local_index)?;
         let mut client = RECT::default();
         unsafe {
             GetClientRect(self.hwnd, &mut client).ok()?;
