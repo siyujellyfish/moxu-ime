@@ -1031,11 +1031,24 @@ mod probe {
         }
         let show = |popup: &mut Popup, request_id: u64| -> Result<(Stamp, u32)> {
             let snap = state.borrow().snapshot();
-            let surfaces = snap.candidates.iter().map(|c| c.surface.clone()).collect::<Vec<_>>();
-            let index = surfaces.iter().position(|s| s == "名")
+            let surfaces = snap
+                .candidates
+                .iter()
+                .map(|c| c.surface.clone())
+                .collect::<Vec<_>>();
+            let index = surfaces
+                .iter()
+                .position(|s| s == "名")
                 .ok_or_else(|| fail(E_UNEXPECTED))? as u32;
-            if index == 0 { return Err(fail(E_UNEXPECTED)); }
-            let stamp = Stamp { revision: snap.revision, generation: 7, request_id, offset: 0 };
+            if index == 0 {
+                return Err(fail(E_UNEXPECTED));
+            }
+            let stamp = Stamp {
+                revision: snap.revision,
+                generation: 7,
+                request_id,
+                offset: 0,
+            };
             popup_stamp.set(None);
             let anchor = Rc::new(Cell::new(None::<RECT>));
             let anchor_out = anchor.clone();
@@ -1044,14 +1057,23 @@ mod probe {
                 anchor_out.set(unsafe { caret_screen_rect(&ctx, cookie)? });
                 Ok(())
             })?;
-            let model = Model::new(stamp, surfaces.len() as u32, &surfaces, Orientation::Horizontal)?;
+            let model = Model::new(
+                stamp,
+                surfaces.len() as u32,
+                &surfaces,
+                Orientation::Horizontal,
+            )?;
             if let Some(anchor) = anchor.get() {
                 popup.present_at(stamp, model, anchor)?;
                 let actual = popup.window_rect()?;
                 let work = popup.work_area()?;
-                if actual.left < work.left || actual.top < work.top
-                    || actual.right > work.right || actual.bottom > work.bottom
-                    || !popup.per_monitor_v2() || popup.dpi() == 0 {
+                if actual.left < work.left
+                    || actual.top < work.top
+                    || actual.right > work.right
+                    || actual.bottom > work.bottom
+                    || !popup.per_monitor_v2()
+                    || popup.dpi() == 0
+                {
                     return Err(fail(E_UNEXPECTED));
                 }
             } else {
@@ -1250,7 +1272,9 @@ mod probe {
             host.layout_rect = None;
             host.layout_clipped = false;
         }
-        println!("TSF GetTextExt -> PMv2 HWND present_at; clipped layout falls back to pointer: PASS");
+        println!(
+            "TSF GetTextExt -> PMv2 HWND present_at; clipped layout falls back to pointer: PASS"
+        );
         println!("ITfContextView::GetTextExt read-lock screen rect, TS_E_NOLAYOUT, clipped and zero-rect fallback: PASS");
         Ok(())
     }

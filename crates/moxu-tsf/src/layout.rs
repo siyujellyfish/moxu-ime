@@ -1,9 +1,9 @@
 //! Read the active TSF caret's screen-space extent for candidate-window anchoring.
 use windows::Win32::{
-    Foundation::{BOOL, RECT},
+    Foundation::RECT,
     UI::TextServices::{ITfContext, TS_E_NOLAYOUT},
 };
-use windows_core::{Error, Result};
+use windows_core::{BOOL, Result};
 
 /// Accept a visible, unclipped caret rectangle. A collapsed caret may have zero width,
 /// but must have positive height; TSF uses a zero rectangle for minimized/invisible text.
@@ -37,13 +37,24 @@ mod tests {
     use super::*;
 
     fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
-        RECT { left, top, right, bottom }
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
     }
 
     #[test]
     fn accepts_zero_width_caret_and_rejects_hidden_or_clipped_rects() {
-        assert_eq!(validate_screen_rect(rect(640, 480, 640, 504), false), Some(rect(640, 480, 640, 504)));
-        assert_eq!(validate_screen_rect(rect(-120, 40, -120, 64), false), Some(rect(-120, 40, -120, 64)));
+        assert_eq!(
+            validate_screen_rect(rect(640, 480, 640, 504), false),
+            Some(rect(640, 480, 640, 504))
+        );
+        assert_eq!(
+            validate_screen_rect(rect(-120, 40, -120, 64), false),
+            Some(rect(-120, 40, -120, 64))
+        );
         assert_eq!(validate_screen_rect(RECT::default(), false), None);
         assert_eq!(validate_screen_rect(rect(1, 10, 1, 10), false), None);
         assert_eq!(validate_screen_rect(rect(2, 10, 1, 20), false), None);
