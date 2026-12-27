@@ -7,7 +7,7 @@ mod probe {
         lexicon::Lexicon,
     };
     use moxu_tsf::{
-        composition::Composition,
+        composition::{caret_range, Composition},
         privacy::{inspect, ScopeHint},
     };
     use std::{
@@ -693,17 +693,21 @@ mod probe {
             // The synthetic store grants a synchronous callback in this harness.
             // Never edit or advance session state before the granted callback.
             edit(&self.context, self.tid, move |cookie| {
-                let at = unsafe { ctx.GetEnd(cookie)? };
-                if !focused.get()
-                    || unsafe { inspect(&ctx, &at, cookie) } == ScopeHint::Restricted
-                    || slot.borrow().as_ref().is_some_and(|c| !c.is_active())
-                {
+                let at = unsafe { caret_range(&ctx,cookie) };
+                let allowed = at.as_ref().is_ok_and(|at| {
+                    focused.get()
+                        && unsafe { inspect(&ctx,at,cookie) }!=ScopeHint::Restricted
+                        && slot.borrow().as_ref().is_none_or(|c|
+                            unsafe { c.caret_at_end(at,cookie) }.unwrap_or(false))
+                });
+                if !allowed {
                     focused.set(false);
                     state
                         .borrow_mut()
                         .reset(Eligibility::Unknown, InputMode::Auto);
                     return Ok(());
                 }
+                let at=at?;
                 // Missing metadata is accepted ONLY here, for the private fixture.
                 // No ordinary/unknown host scope authorizes the production sink.
                 match action {
@@ -726,6 +730,7 @@ mod probe {
                             };
                             unsafe {
                                 comp.replace(cookie, &raw)?;
+                                comp.place_caret_at_end(&ctx,cookie)?;
                             }
                             *slot.borrow_mut() = Some(comp);
                         }
@@ -740,6 +745,7 @@ mod probe {
                             .ok_or_else(|| fail(E_UNEXPECTED))?;
                         unsafe {
                             comp.replace(cookie, &selected)?;
+                            comp.place_caret_at_end(&ctx,cookie)?;
                             comp.commit(cookie)?;
                         }
                     }
@@ -759,6 +765,24 @@ mod probe {
         fn OnPreservedKey(&self, _: Ref<'_, ITfContext>, _: *const GUID) -> Result<BOOL> {
             Ok(BOOL(0))
         }
+    }
+
+    // Set an ACP selection inside the private synthetic document via TSF,
+    // not by mutating the text store's internal selection without notification.
+    fn set_fixture_selection(context:&ITfContext,tid:u32,start:i32,len:i32)->Result<()> {
+        let ctx=context.clone();
+        edit(context,tid,move |cookie| unsafe {
+            let range=ctx.GetStart(cookie)?;
+            let acp:ITfRangeACP=range.cast()?;
+            acp.SetExtent(start,len)?;
+            let selection=TF_SELECTION {
+                range:std::mem::ManuallyDrop::new(Some(range)),
+                style:TF_SELECTIONSTYLE {ase:TF_AE_END,fInterimChar:BOOL(0)}
+            };
+            let result=ctx.SetSelection(cookie,std::slice::from_ref(&selection));
+            drop(std::mem::ManuallyDrop::into_inner(selection.range));
+            result
+        })
     }
 
     unsafe fn exercise_key_callbacks(
@@ -876,6 +900,47 @@ mod probe {
             return Err(fail(E_UNEXPECTED));
         }
         println!("Fixture COM key callbacks -> TSF preedit/commit/cancel; test-only purity, denied lock, focus loss and disabled context: PASS");
+        // Start the next composition at a nonempty document's actual interior caret.
+        set_fixture_selection(context,tid,1,0)?;
+        sink.OnSetFocus(true)?;
+        for vk in [0x41,0x55,0xbf,13] {
+            if !down(vk)?.as_bool() { return Err(fail(E_UNEXPECTED)); }
+        }
+        let mut inserted=expected.encode_utf16().collect::<Vec<_>>();
+        inserted.splice(1..1,"命".encode_utf16());
+        if data.borrow().text!=inserted || data.borrow().selection.acpStart!=2
+            || data.borrow().selection.acpEnd!=2 {
+            return Err(fail(E_UNEXPECTED));
+        }
+        // Nonempty selection is never replaced by this prototype.
+        set_fixture_selection(context,tid,1,1)?;
+        sink.OnSetFocus(true)?;
+        let selection=data.borrow().selection;
+        if down(0x41)?.as_bool() || focus.get() || !state.borrow().snapshot().raw.is_empty()
+            || data.borrow().text!=inserted
+            || data.borrow().selection.acpStart!=selection.acpStart
+            || data.borrow().selection.acpEnd!=selection.acpEnd {
+            return Err(fail(E_UNEXPECTED));
+        }
+        // Move the caret out of an active composition. Reject stale commit and
+        // let the private fixture owner end it without changing text.
+        set_fixture_selection(context,tid,2,0)?;
+        sink.OnSetFocus(true)?;
+        if !down(0x41)?.as_bool() { return Err(fail(E_UNEXPECTED)); }
+        let old=state.borrow().snapshot();
+        set_fixture_selection(context,tid,0,0)?;
+        let pending=data.borrow().text.clone();
+        if down(13)?.as_bool() || focus.get() || data.borrow().text!=pending
+            || state.borrow_mut().select(old.revision,0).is_some() {
+            return Err(fail(E_UNEXPECTED));
+        }
+        let saved=slot.clone();
+        edit(context,tid,move |cookie| unsafe {
+            let mut comp=saved.borrow_mut().take().ok_or_else(||fail(E_UNEXPECTED))?;
+            comp.commit(cookie)
+        })?;
+        if data.borrow().text!=pending { return Err(fail(E_UNEXPECTED)); }
+        println!("Real TSF fixture caret insertion, selection refusal, external caret move invalidation: PASS");
         Ok(())
     }
 
