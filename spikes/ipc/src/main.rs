@@ -1,7 +1,8 @@
 //! Disposable Rust named-pipe probe; all payloads are synthetic.
 #[cfg(windows)]
 mod transport {
-    use moxu_ipc_spike::Frame;
+    use moxu_ipc_spike::{Frame, query::{Query, accept, reply}};
+    use moxu_core::{input::{Engine,InputMode},lexicon::Lexicon};
     use std::{
         fs::OpenOptions,
         io::{self, Read, Write},
@@ -171,6 +172,29 @@ mod transport {
                 std::thread::sleep(Duration::from_millis(100));
                 std::process::exit(0);
             }
+            "client-query" => {
+                let mut micros = Vec::new();
+                let cases = [
+                    (InputMode::Auto,"au/","命"),
+                    (InputMode::Pinyin,"ming","命"),
+                    (InputMode::Zhuyin,"ripu","今"),
+                    (InputMode::Auto,"Hello","Hello"),
+                ];
+                for i in 0..100u64 {
+                    let (mode,raw,wanted)=cases[i as usize%cases.len()];
+                    let q=Query{revision:i+100,mode,raw:raw.into()};
+                    let request_id=i+1;
+                    let start=Instant::now();
+                    q.encode(request_id)?.write_to(&mut file)?;
+                    let response=Frame::read_from(&mut file)?;
+                    let candidates=accept(&response,request_id,q.revision)?;
+                    assert_eq!(candidates.first().ok_or("empty candidates")?.surface,wanted);
+                    assert!(accept(&response,request_id,q.revision+1).is_err());
+                    micros.push(start.elapsed().as_micros());
+                }
+                micros.sort_unstable();
+                println!("100 typed candidate round trips and stale revision rejection: PASS; p50_us={} p95_us={}",micros[49],micros[94]);
+            }
             "client" => {
                 Frame { kind: 1, request_id: 1, payload: b"synthetic-ping".to_vec() }.write_to(&mut file)?;
                 let reply = Frame::read_from(&mut file)?;
@@ -190,13 +214,25 @@ mod transport {
         let sid = current_sid()?;
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let name = format!(r"\\.\pipe\MoXu-spike-{}-{stamp}", std::process::id());
-        for mode in ["client", "client-stall", "client-crash", "client"] {
+        let engine=Engine::new(Lexicon::from_tsv(include_str!("../../../resources/fixtures/lexicon.tsv"))?,&["hello","test"]);
+        for mode in ["client", "client-stall", "client-crash", "client", "client-query"] {
             let mut pipe = Pipe::create(&name, &sid)?;
             let mut child = ChildGuard(Command::new(std::env::current_exe()?)
                 .arg(mode).arg(&name).arg(std::process::id().to_string()).spawn()?);
             pipe.connect()?;
             pipe.verify_client(child.0.id())?;
             pipe.reset_deadline(if mode == "client-stall" { Duration::from_millis(150) } else { NORMAL });
+            if mode == "client-query" {
+                for id in 1..=100 {
+                    pipe.reset_deadline(NORMAL);
+                    let request=Frame::read_from(&mut pipe)?;
+                    if request.request_id!=id { return Err("unexpected query ID".into()); }
+                    reply(&request,&engine)?.write_to(&mut pipe)?;
+                }
+                assert!(child.0.wait()?.success());
+                println!("Independent core service query session: PASS");
+                continue;
+            }
             let result = Frame::read_from(&mut pipe);
             match mode {
                 "client-stall" => {

@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 use std::io::{self, Read, Write};
 
+pub mod query;
+
 pub const MAX_PAYLOAD: usize = 4096;
 const MAGIC: [u8; 4] = *b"MOXU";
 const VERSION: u16 = 1;

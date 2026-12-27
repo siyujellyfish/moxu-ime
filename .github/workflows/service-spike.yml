@@ -1,0 +1,56 @@
+name: Core service feasibility
+on:
+  push:
+    branches: [work/service-feasibility]
+    paths:
+      - 'spikes/ipc/**'
+      - '.github/workflows/service-spike.yml'
+      - 'crates/moxu-core/**'
+permissions:
+  contents: read
+concurrency:
+  group: service-spike-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ipc:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fetch exact commit
+        shell: bash
+        env:
+          EXPECTED: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          EVENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "${#EXPECTED}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "https://github.com/$REPO.git"
+          git fetch --no-tags origin "$EVENT_REF"
+          git checkout --detach "$EXPECTED"
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - name: Normalize standalone source for review
+        shell: bash
+        run: |
+          cargo fmt --manifest-path spikes/ipc/Cargo.toml
+          git diff --check
+          git diff --name-only -z -- 'spikes/ipc/*.rs' 'spikes/ipc/src/*.rs' | while IFS= read -r -d '' path; do
+            printf 'FMT_FILE_BEGIN %s\n' "$path"
+            base64 -w 0 "$path"
+            printf '\nFMT_FILE_END\n'
+          done
+      - run: cargo test --manifest-path spikes/ipc/Cargo.toml --locked
+      - run: cargo build --manifest-path spikes/ipc/Cargo.toml --release --locked
+      - name: Bounded synthetic cross-process smoke
+        run: |
+          $process = Start-Process -FilePath spikes/ipc/target/release/moxu-ipc-spike.exe -ArgumentList @('server') -NoNewWindow -PassThru
+          if (!$process.WaitForExit(20000)) {
+            taskkill /PID $process.Id /T /F
+            throw 'IPC smoke exceeded 20 seconds'
+          }
+          if ($process.ExitCode -ne 0) { exit $process.ExitCode }
