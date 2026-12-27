@@ -1,0 +1,123 @@
+name: GPUI settings persistence
+on:
+  push:
+    branches: [work/settings-ui]
+    paths:
+      - 'spikes/gpui/**'
+      - 'spikes/settings/**'
+      - '.github/workflows/settings-ui-spike.yml'
+permissions:
+  contents: read
+concurrency:
+  group: settings-ui-spike-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  gpui:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Fetch exact MoXu event commit
+        shell: bash
+        env:
+          EXPECTED: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          EVENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "${#EXPECTED}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "https://github.com/$REPO.git"
+          git fetch --no-tags origin "$EVENT_REF"
+          git checkout --detach "$EXPECTED"
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - run: cargo fmt --manifest-path spikes/settings/Cargo.toml -- --check
+      - run: cargo clippy --manifest-path spikes/settings/Cargo.toml --all-targets --locked -- -D warnings
+      - name: Build locked settings helper and verify CLI contract
+        run: |
+          cargo build --manifest-path spikes/settings/Cargo.toml --example settings_helper --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $helper = (Resolve-Path spikes/settings/target/release/examples/settings_helper.exe).Path
+          $root = Join-Path $env:RUNNER_TEMP 'moxu-helper-fixture'
+          New-Item -ItemType Directory $root | Out-Null
+          if ((& $helper $root read) -ne '9' -or $LASTEXITCODE -ne 0) { throw 'default read' }
+          if ((& $helper $root save-page 9 7) -ne '7' -or $LASTEXITCODE -ne 0) { throw 'save' }
+          & $helper $root save-page 9 6
+          if ($LASTEXITCODE -eq 0) { throw 'stale expected page accepted' }
+          if ((& $helper $root read) -ne '7' -or $LASTEXITCODE -ne 0) { throw 'stale write changed state' }
+          "Settings helper read/save/conflict: PASS"
+      - name: Fetch pinned GPUI source and upstream lock
+        shell: bash
+        env:
+          GPUI_REV: dae5f99965b8da7f845223060411f6ad9058de72
+        run: |
+          set -euo pipefail
+          git init --object-format=sha1 gpui-upstream
+          git -C gpui-upstream remote add origin https://github.com/zed-industries/gpui.git
+          git -C gpui-upstream fetch --depth=1 --no-tags origin "$GPUI_REV"
+          git -C gpui-upstream checkout --detach "$GPUI_REV"
+          test "$(git -C gpui-upstream rev-parse HEAD)" = "$GPUI_REV"
+          cp spikes/gpui/settings_persistence.rs gpui-upstream/crates/gpui/examples/hello_world.rs
+      - name: Build settings prototype with isolated upstream toolchain
+        working-directory: gpui-upstream
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +1.100.0 build -p gpui --example hello_world --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify visible independent settings process
+        working-directory: gpui-upstream
+        run: |
+          $exe = Resolve-Path target/debug/examples/hello_world.exe
+          $log = Join-Path $env:RUNNER_TEMP 'moxu-gpui.stdout'
+          $err = Join-Path $env:RUNNER_TEMP 'moxu-gpui.stderr'
+          $helper = (Resolve-Path ../spikes/settings/target/release/examples/settings_helper.exe).Path
+          $root = Join-Path $env:RUNNER_TEMP 'moxu-gpui-fixture'
+          New-Item -ItemType Directory $root | Out-Null
+          & $helper $root save-page 9 9
+          if ($LASTEXITCODE -ne 0) { throw 'seed settings' }
+          $watchLog = Join-Path $env:RUNNER_TEMP 'moxu-settings-watch.stdout'
+          $watchErr = Join-Path $env:RUNNER_TEMP 'moxu-settings-watch.stderr'
+          $watch = Start-Process -FilePath $helper -ArgumentList @(('"' + $root + '"'), 'watch-page', '9', '7') -PassThru -RedirectStandardOutput $watchLog -RedirectStandardError $watchErr
+          $process = $null
+          try {
+            $readyDeadline = [DateTime]::UtcNow.AddSeconds(5)
+            do {
+              Start-Sleep -Milliseconds 100
+              $ready = (Get-Content $watchLog -Raw -ErrorAction SilentlyContinue) -match 'watch ready'
+            } while (!$ready -and !$watch.HasExited -and [DateTime]::UtcNow -lt $readyDeadline)
+            if (!$ready) { throw 'settings reload watcher not ready' }
+            $process = Start-Process -FilePath $exe.Path -ArgumentList @(('"' + $helper + '"'), ('"' + $root + '"'), '--smoke') -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
+            $deadline = [DateTime]::UtcNow.AddSeconds(15)
+            do {
+              Start-Sleep -Milliseconds 250
+              $process.Refresh()
+              if ($process.HasExited) { throw "GPUI exited early: $($process.ExitCode)" }
+              if ($process.MainWindowHandle -ne 0) { break }
+            } while ([DateTime]::UtcNow -lt $deadline)
+            if ($process.MainWindowHandle -eq 0) { throw 'GPUI main window not observed' }
+            "GPUI independent settings HWND: PASS"
+            $deadline = [DateTime]::UtcNow.AddSeconds(20)
+            do {
+              Start-Sleep -Milliseconds 200
+              $page = & $helper $root read
+              if ($LASTEXITCODE -ne 0) { throw "settings verification read failed" }
+              $ack = (Get-Content $log -Raw -ErrorAction SilentlyContinue) -match "GPUI settings save acknowledged: page_size=7"
+              if ($page -eq "7" -and $ack) { break }
+            } while ([DateTime]::UtcNow -lt $deadline)
+            if ($page -ne "7" -or !$ack) { throw "GPUI save not acknowledged" }
+            if ((Get-Content (Join-Path $root "settings.previous.toml") -Raw) -notmatch "page_size = 9") { throw "previous settings missing" }
+            if (!$watch.WaitForExit(5000) -or $watch.ExitCode -ne 0) { throw "reload watcher failed" }
+            if ((Get-Content $watchLog -Raw) -notmatch "watch observed page_size=7") { throw "reload evidence missing" }
+            "GPUI handler -> helper -> TOML -> independent reload worker: PASS"
+          } finally {
+            if ($process -and !$process.HasExited) { Stop-Process -Id $process.Id -Force }
+            if (!$watch.HasExited) { Stop-Process -Id $watch.Id -Force }
+            if (Test-Path $watchLog) { Get-Content $watchLog }
+            if (Test-Path $watchErr) { Get-Content $watchErr }
+            if (Test-Path $log) { Get-Content $log }
+            if (Test-Path $err) { Get-Content $err }
+          }
