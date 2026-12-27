@@ -1,12 +1,12 @@
-name: Native renderer fallback
+name: Native candidate DPI and placement
 on:
   push:
-    branches: [work/renderer-fallback]
+    branches: [work/candidate-geometry]
     paths:
       - 'spikes/ipc/**'
       - 'spikes/native-ui/**'
       - '.github/workflows/ci.yml'
-      - '.github/workflows/renderer-spike.yml'
+      - '.github/workflows/candidate-geometry.yml'
       - 'crates/moxu-core/**'
 permissions:
   contents: read

@@ -2,16 +2,18 @@
 #![cfg(windows)]
 use std::{cell::RefCell, marker::PhantomData, rc::Rc};
 mod renderer;
+mod geometry;
+use geometry::{place, scale_dip};
 use renderer::Renderer;
 thread_local! { static RENDERER: RefCell<Renderer> = RefCell::new(Renderer::default()); }
 use windows::Win32::{
-    Foundation::{E_FAIL, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
+    Foundation::{E_FAIL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{
-        BeginPaint, DrawTextW, EndPaint, FillRect, GetSysColorBrush, InvalidateRect, UpdateWindow,
+        BeginPaint, DrawTextW, EndPaint, FillRect, GetMonitorInfoW, GetSysColorBrush, InvalidateRect, MonitorFromRect, MonitorFromWindow, UpdateWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
         COLOR_WINDOW, DT_NOPREFIX, DT_WORDBREAK, PAINTSTRUCT,
     },
     System::LibraryLoader::GetModuleHandleW,
-    UI::WindowsAndMessaging::*,
+    UI::{HiDpi::{AreDpiAwarenessContextsEqual, GetDpiForWindow, GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2}, WindowsAndMessaging::*},
 };
 use windows_core::{w, Error, Result, PCWSTR};
 
@@ -64,6 +66,26 @@ pub struct Model {
 }
 fn fail() -> Error {
     Error::from_hresult(E_FAIL)
+}
+struct DpiContextGuard(DPI_AWARENESS_CONTEXT);
+impl DpiContextGuard {
+    unsafe fn enter() -> Result<Self> {
+        let previous=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if previous.is_invalid() { return Err(Error::from_thread()); }
+        Ok(Self(previous))
+    }
+}
+impl Drop for DpiContextGuard {
+    fn drop(&mut self) { unsafe { let _=SetThreadDpiAwarenessContext(self.0); } }
+}
+fn monitor_work_area(rect:RECT)->Result<RECT> {
+    unsafe {
+        let monitor=MonitorFromRect(&rect,MONITOR_DEFAULTTONEAREST);
+        if monitor.is_invalid() { return Err(fail()); }
+        let mut info=MONITORINFO{cbSize:std::mem::size_of::<MONITORINFO>() as u32,..Default::default()};
+        if !GetMonitorInfoW(monitor,&mut info).as_bool() { return Err(Error::from_thread()); }
+        Ok(info.rcWork)
+    }
 }
 
 impl Model {
@@ -140,6 +162,17 @@ unsafe extern "system" fn window_proc(
     match msg {
         // Mouse selection is not wired in this fixture. Eat the activation click.
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATEANDEAT as isize),
+        WM_DPICHANGED => {
+            if lparam.0 != 0 {
+                let suggested=*(lparam.0 as *const RECT);
+                let width=suggested.right.saturating_sub(suggested.left);
+                let height=suggested.bottom.saturating_sub(suggested.top);
+                let _=SetWindowPos(hwnd,None,suggested.left,suggested.top,width,height,SWP_NOACTIVATE|SWP_NOZORDER);
+            }
+            let _=RENDERER.try_with(|r| if let Ok(mut renderer)=r.try_borrow_mut(){renderer.invalidate_resources();});
+            let _=InvalidateRect(Some(hwnd),None,true);
+            LRESULT(0)
+        }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let dc = BeginPaint(hwnd, &mut ps);
@@ -203,6 +236,7 @@ pub struct Popup {
 impl Popup {
     pub fn new() -> Result<Self> {
         unsafe {
+            let _dpi = DpiContextGuard::enter()?;
             let module = HINSTANCE(GetModuleHandleW(None)?.0);
             let class = WNDCLASSW {
                 hInstance: module,
@@ -269,69 +303,88 @@ impl Popup {
         }
     }
 
-    pub fn present(&mut self, current: Stamp, model: Model) -> Result<()> {
-        // Unique monotonically increasing request IDs within this one fixture connection.
-        if model.stamp != current || current.request_id <= self.last_request {
-            self.hide();
-            return Err(fail());
+    /// Default fixture anchor: current pointer. Production TSF should pass GetTextExt.
+    pub fn present(&mut self,current:Stamp,model:Model)->Result<()> {
+        let _dpi=unsafe{DpiContextGuard::enter()?};
+        let mut point=POINT::default(); unsafe{GetCursorPos(&mut point)?;}
+        let anchor=RECT{left:point.x,top:point.y,right:point.x.saturating_add(1),bottom:point.y.saturating_add(1)};
+        self.present_at_inner(current,model,anchor)
+    }
+    /// Anchor is a physical screen-coordinate rectangle supplied by a PMv2-aware TSF view.
+    pub fn present_at(&mut self,current:Stamp,model:Model,anchor:RECT)->Result<()> {
+        let _dpi=unsafe{DpiContextGuard::enter()?};
+        self.present_at_inner(current,model,anchor)
+    }
+    fn present_at_inner(&mut self,current:Stamp,model:Model,anchor:RECT)->Result<()> {
+        if model.stamp!=current || current.request_id<=self.last_request
+            || anchor.right<anchor.left || anchor.bottom<anchor.top {
+            self.hide(); return Err(fail());
         }
         self.hide();
-        let before = unsafe { GetForegroundWindow() };
-        let size = match model.orientation {
-            Orientation::Horizontal => (640, 120),
-            Orientation::Vertical => (420, 40 + 24 * model.count as i32),
-        };
-        let text: Vec<u16> = model.text.encode_utf16().chain(Some(0)).collect();
+        let before=unsafe{GetForegroundWindow()};
+        let work=monitor_work_area(anchor)?;
         unsafe {
-            if SetWindowTextW(self.hwnd, PCWSTR(text.as_ptr())).is_err() {
-                self.hide();
-                return Err(fail());
+            SetWindowPos(self.hwnd,None,anchor.left,anchor.top,0,0,
+                SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOREDRAW)?;
+        }
+        let dpi=unsafe{GetDpiForWindow(self.hwnd)};
+        if dpi==0 { self.hide(); return Err(fail()); }
+        let (width_dip,height_dip)=match model.orientation {
+            Orientation::Horizontal=>(640,120),
+            Orientation::Vertical=>(420,40+24*model.count as i32),
+        };
+        let width=scale_dip(width_dip,dpi).ok_or_else(fail)?;
+        let height=scale_dip(height_dip,dpi).ok_or_else(fail)?;
+        let gap=scale_dip(8,dpi).ok_or_else(fail)?;
+        let placement=place(anchor,work,width,height,gap).ok_or_else(fail)?;
+        let text:Vec<u16>=model.text.encode_utf16().chain(Some(0)).collect();
+        unsafe {
+            if SetWindowTextW(self.hwnd,PCWSTR(text.as_ptr())).is_err(){self.hide();return Err(fail());}
+            if SetWindowPos(self.hwnd,None,placement.rect.left,placement.rect.top,
+                placement.rect.right-placement.rect.left,placement.rect.bottom-placement.rect.top,
+                SWP_NOACTIVATE|SWP_NOZORDER|SWP_SHOWWINDOW).is_err(){self.hide();return Err(fail());}
+            SetWindowLongPtrW(self.hwnd,GWLP_USERDATA,0);
+            if !InvalidateRect(Some(self.hwnd),None,true).as_bool()
+                || !UpdateWindow(self.hwnd).as_bool() || self.backend().is_none()
+                || !IsWindowVisible(self.hwnd).as_bool() || GetForegroundWindow()==self.hwnd {
+                self.hide();return Err(fail());
             }
-            if SetWindowPos(
-                self.hwnd,
-                None,
-                24,
-                24,
-                size.0,
-                size.1,
-                SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
-            )
-            .is_err()
-            {
-                self.hide();
-                return Err(fail());
+            if before!=GetForegroundWindow(){self.hide();return Err(fail());}
+            let mut actual=RECT::default(); GetWindowRect(self.hwnd,&mut actual)?;
+            if actual.left!=placement.rect.left || actual.top!=placement.rect.top
+                || actual.right!=placement.rect.right || actual.bottom!=placement.rect.bottom
+                || actual.left<work.left || actual.top<work.top
+                || actual.right>work.right || actual.bottom>work.bottom {
+                self.hide();return Err(fail());
             }
-            SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
-            if !InvalidateRect(Some(self.hwnd), None, true).as_bool()
-                || !UpdateWindow(self.hwnd).as_bool()
-                || self.backend().is_none()
-                || !IsWindowVisible(self.hwnd).as_bool()
-                || GetForegroundWindow() == self.hwnd
-            {
-                self.hide();
-                return Err(fail());
+            let mut actual_text=[0u16;MAX_TEXT]; let n=GetWindowTextW(self.hwnd,&mut actual_text);
+            if n<0 || actual_text[..n as usize]!=text[..text.len()-1] {
+                self.hide();return Err(fail());
             }
-            let after = GetForegroundWindow();
-            if before != after {
-                self.hide();
-                return Err(fail());
-            }
-            let mut actual = [0u16; MAX_TEXT];
-            let n = GetWindowTextW(self.hwnd, &mut actual);
-            if n < 0 || actual[..n as usize] != text[..text.len() - 1] {
-                self.hide();
-                return Err(fail());
-            }
-            if SendMessageW(self.hwnd, WM_MOUSEACTIVATE, None, None).0
-                != MA_NOACTIVATEANDEAT as isize
-            {
-                self.hide();
-                return Err(fail());
+            if SendMessageW(self.hwnd,WM_MOUSEACTIVATE,None,None).0!=MA_NOACTIVATEANDEAT as isize {
+                self.hide();return Err(fail());
             }
         }
-        self.last_request = current.request_id;
-        self.model = Some(model);
-        Ok(())
+        self.last_request=current.request_id; self.model=Some(model); Ok(())
+    }
+    pub fn window_rect(&self)->Result<RECT> {
+        let _dpi=unsafe{DpiContextGuard::enter()?}; let mut rect=RECT::default();
+        unsafe{GetWindowRect(self.hwnd,&mut rect)?;} Ok(rect)
+    }
+    pub fn work_area(&self)->Result<RECT> {
+        let _dpi=unsafe{DpiContextGuard::enter()?};
+        let monitor=unsafe{MonitorFromWindow(self.hwnd,MONITOR_DEFAULTTONEAREST)};
+        if monitor.is_invalid(){return Err(fail());}
+        unsafe{
+            let mut info=MONITORINFO{cbSize:std::mem::size_of::<MONITORINFO>() as u32,..Default::default()};
+            if !GetMonitorInfoW(monitor,&mut info).as_bool(){return Err(Error::from_thread());}
+            Ok(info.rcWork)
+        }
+    }
+    pub fn dpi(&self)->u32 { unsafe{GetDpiForWindow(self.hwnd)} }
+    pub fn per_monitor_v2(&self)->bool {
+        unsafe{AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(self.hwnd),
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).as_bool()}
     }
 
     pub fn select(&mut self, current: Stamp, local_index: u32) -> Option<Intent> {

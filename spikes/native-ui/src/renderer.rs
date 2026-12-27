@@ -2,6 +2,7 @@
 use super::{fail, Backend, RenderPolicy};
 use windows::Win32::{
     Foundation::{HWND, RECT},
+    UI::HiDpi::GetDpiForWindow,
     Graphics::{
         Direct2D::{
             Common::{D2D1_COLOR_F, D2D_RECT_F, D2D_SIZE_U},
@@ -39,10 +40,11 @@ struct Resources {
     backend: Backend,
     size: (u32, u32),
     hwnd: HWND,
+    dpi: u32,
 }
 
 impl Resources {
-    unsafe fn new(hwnd: HWND, size: (u32, u32), backend: Backend) -> Result<Self> {
+    unsafe fn new(hwnd: HWND, size: (u32, u32), backend: Backend, dpi: u32) -> Result<Self> {
         let kind = match backend {
             Backend::Hardware => D2D1_RENDER_TARGET_TYPE_HARDWARE,
             Backend::Software => D2D1_RENDER_TARGET_TYPE_SOFTWARE,
@@ -53,8 +55,8 @@ impl Resources {
         // Fixture uses 96-DPI geometry; per-monitor layout is a separate gate.
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: kind,
-            dpiX: 96.0,
-            dpiY: 96.0,
+            dpiX: dpi as f32,
+            dpiY: dpi as f32,
             ..Default::default()
         };
         let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
@@ -83,15 +85,17 @@ impl Resources {
             backend,
             size,
             hwnd,
+            dpi,
         })
     }
 
     unsafe fn paint(&self, text: &[u16]) -> Result<()> {
+        let dip_per_pixel = 96.0 / self.dpi as f32;
         let rect = D2D_RECT_F {
             left: 8.0,
             top: 6.0,
-            right: self.size.0 as f32 - 8.0,
-            bottom: self.size.1 as f32 - 6.0,
+            right: self.size.0 as f32 * dip_per_pixel - 8.0,
+            bottom: self.size.1 as f32 * dip_per_pixel - 6.0,
         };
         self.target.BeginDraw();
         self.target.Clear(Some(&PAPER));
@@ -116,6 +120,8 @@ pub struct Renderer {
 }
 
 impl Renderer {
+    pub fn invalidate_resources(&mut self) { self.resources = None; }
+
     pub fn reset(&mut self, policy: RenderPolicy) {
         self.resources = None;
         self.policy = policy;
@@ -135,6 +141,8 @@ impl Renderer {
             return None;
         }
         let size = (width as u32, height as u32);
+        let dpi = GetDpiForWindow(hwnd);
+        if dpi == 0 { return None; }
         for (index, backend) in [Backend::Hardware, Backend::Software]
             .into_iter()
             .enumerate()
@@ -145,10 +153,10 @@ impl Renderer {
             if self
                 .resources
                 .as_ref()
-                .is_none_or(|res| res.backend != backend || res.size != size || res.hwnd != hwnd)
+                .is_none_or(|res| res.backend != backend || res.size != size || res.hwnd != hwnd || res.dpi != dpi)
             {
                 self.resources = None;
-                self.resources = Resources::new(hwnd, size, backend).ok();
+                self.resources = Resources::new(hwnd, size, backend, dpi).ok();
             }
             if let Some(res) = &self.resources {
                 if res.paint(text).is_ok() {
