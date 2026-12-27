@@ -5,3 +5,6 @@ Sources: https://github.com/microsoft/onnxruntime/releases/tag/v1.22.1 ; https:/
 
 ## Evidence
 Run https://github.com/siyujellyfish/moxu-ime/actions/runs/52030198583 at d0e2429: official CPU zip SHA256 verified; release build; 101/101 synthetic inferences correct, setup 60893 us, first 151 us, warm P95 6 us. Lockfile recovered verbatim from CI. No actual translation or OS network isolation demonstrated.
+
+## Actual Marian baseline
+Run 52032280339 (3c0393a): original source/target SentencePiece and pinned vocab on isolated Rust 1.88.0. 15/15 target-script outputs per direction, not semantic accuracy. zh-en setup 2889 ms, warm P95 73647 us, sampled peak private 902696960 B; en-zh setup 2774 ms, warm P95 69618 us, peak private 911278080 B. "天雨路滑。" -> "It's raining." loses content. Both directions together ~498.2 MB uncompressed before runtime. Not product acceptance. Next experiment fixes all ten observed SHA256 values and compares the same models with baseline vs prepacking/memory-pattern/CPU arena disabled and spin disabled, separate process per profile. Record peak working set separately. No requirement changes. References: https://onnxruntime.ai/docs/performance/tune-performance/memory.html and ort v2.0.0-rc.10 SessionBuilder API.

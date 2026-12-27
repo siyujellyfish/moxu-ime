@@ -11,9 +11,9 @@ $tree = Invoke-RestMethod "https://huggingface.co/api/models/$($item.repo)/tree/
 $files = @(
     @{ source='onnx/encoder_model_quantized.onnx'; target='encoder.onnx'; expected=$item.encoder_sha256; max=100MB },
     @{ source='onnx/decoder_model_quantized.onnx'; target='decoder.onnx'; expected=$item.decoder_sha256; max=250MB },
-    @{ source='source.spm'; target='source.spm'; expected=$null; max=4MB },
-    @{ source='target.spm'; target='target.spm'; expected=$null; max=4MB },
-    @{ source='vocab.json'; target='vocab.json'; expected=$null; max=8MB }
+    @{ source='source.spm'; target='source.spm'; expected=$item.source_sha256; max=4MB },
+    @{ source='target.spm'; target='target.spm'; expected=$item.target_sha256; max=4MB },
+    @{ source='vocab.json'; target='vocab.json'; expected=$item.vocab_sha256; max=8MB }
 )
 foreach ($f in $files) {
     $meta = @($tree | Where-Object path -eq $f.source)
@@ -28,6 +28,6 @@ foreach ($f in $files) {
         if (!$lfsSha) { $lfsSha = $meta[0].lfs.sha256 }
         if (!$lfsSha -or $sha -ne $lfsSha) { throw "LFS hash mismatch: $($f.source)" }
     }
-    if ($f.expected -and $sha -ne $f.expected) { throw "pinned hash mismatch: $($f.source)" }
+    if (!$f.expected -or $sha -ne $f.expected) { throw "pinned hash mismatch: $($f.source)" }
     "MODEL_FILE $Direction $($item.revision) $($f.source) $((Get-Item $dest).Length) $sha"
 }

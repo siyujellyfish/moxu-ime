@@ -21,7 +21,7 @@ struct Marian {
 }
 
 impl Marian {
-    fn load(dir: &Path, traditional: bool) -> AnyResult<Self> {
+    fn load(dir: &Path, traditional: bool, lean: bool) -> AnyResult<Self> {
         let source = SentencePieceProcessor::open(dir.join("source.spm"))?;
         let target = SentencePieceProcessor::open(dir.join("target.spm"))?;
         let vocab: BTreeMap<String, u32> = serde_json::from_reader(std::fs::File::open(dir.join("vocab.json"))?)?;
@@ -45,10 +45,17 @@ impl Marian {
         } else {
             None
         };
-        let encoder = Session::builder()?.with_intra_threads(2)?
-            .commit_from_file(dir.join("encoder.onnx"))?;
-        let decoder = Session::builder()?.with_intra_threads(2)?
-            .commit_from_file(dir.join("decoder.onnx"))?;
+        let session = |file: &str| -> AnyResult<Session> {
+            let builder = Session::builder()?.with_intra_threads(2)?;
+            let builder = if lean {
+                builder.with_prepacking(false)?.with_memory_pattern(false)?
+                    .with_config_entry("session.enable_cpu_mem_arena", "0")?
+                    .with_intra_op_spinning(false)?
+            } else { builder };
+            Ok(builder.commit_from_file(dir.join(file))?)
+        };
+        let encoder = session("encoder.onnx")?;
+        let decoder = session("decoder.onnx")?;
         Ok(Self { source, target, vocab, pieces, encoder, decoder, traditional_prefix })
     }
 
@@ -112,6 +119,9 @@ fn main() -> AnyResult<()> {
     let dll = PathBuf::from(args.next().ok_or("runtime DLL required")?).canonicalize()?;
     let model = PathBuf::from(args.next().ok_or("model directory required")?).canonicalize()?;
     let direction = args.next().ok_or("direction required")?;
+    let profile = args.next().ok_or("baseline or lean profile required")?;
+    let lean = profile == "lean";
+    if !lean && profile != "baseline" { return Err("unknown profile".into()); }
     let traditional = direction == "en-zh";
     if !traditional && direction != "zh-en" {
         return Err("invalid direction".into());
@@ -124,8 +134,8 @@ fn main() -> AnyResult<()> {
     let start = Instant::now();
     ort::init_from(dll.to_str().ok_or("non-Unicode DLL path")?)
         .with_telemetry(false).commit()?;
-    let mut translator = Marian::load(&model, traditional)?;
-    println!("setup_ms={}", start.elapsed().as_millis());
+    let mut translator = Marian::load(&model, traditional, lean)?;
+    println!("profile={profile:?} setup_ms={}", start.elapsed().as_millis());
     let mut times = Vec::new();
     for iteration in 0..3 {
         for sentence in examples {
