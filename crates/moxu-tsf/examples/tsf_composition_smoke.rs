@@ -16,7 +16,7 @@ mod probe {
     };
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::{
-        Foundation::{E_INVALIDARG, E_NOTIMPL, E_POINTER, E_UNEXPECTED, HWND, POINT, RECT, S_OK},
+        Foundation::{E_INVALIDARG, E_NOTIMPL, E_POINTER, E_UNEXPECTED, HWND, LPARAM, POINT, RECT, S_OK, WPARAM},
         System::Com::{
             CoCreateInstance, CoInitializeEx, CoUninitialize, IDataObject, CLSCTX_INPROC_SERVER,
             COINIT_APARTMENTTHREADED, FORMATETC,
@@ -585,6 +585,205 @@ mod probe {
         Ok(())
     }
 
+    // Deliberately example-only. This COM object is never advised by the
+    // installed service. Its allow decision is bound to this owned text store.
+    #[derive(Clone, Copy)]
+    enum FixtureAction {
+        Edit(Key),
+        Commit,
+    }
+
+    #[implement(ITfKeyEventSink)]
+    struct FixtureKeys {
+        context: ITfContext,
+        tid: u32,
+        engine: Rc<Engine>,
+        session: Rc<RefCell<InputSession>>,
+        slot: Rc<RefCell<Option<Composition>>>,
+        focused: Rc<Cell<bool>>,
+        busy: Cell<bool>,
+    }
+
+    impl FixtureKeys_Impl {
+        fn action(&self, context: Ref<'_, ITfContext>, w: WPARAM, l: LPARAM) -> Option<FixtureAction> {
+            // lParam=1 is the harness's deliberately restricted event format.
+            // This is not a Windows keyboard layout/modifier decoder.
+            if !self.focused.get() || self.busy.get() || context.as_ref()!=Some(&self.context)
+                || l.0!=1 {
+                return None;
+            }
+            let session=self.session.try_borrow().ok()?;
+            let raw=session.snapshot().raw;
+            match w.0 {
+                0x41..=0x5a if raw.len()<64 => Some(FixtureAction::Edit(Key::Character((w.0 as u8+32) as char))),
+                0xbf if raw.len()<64 => Some(FixtureAction::Edit(Key::Character('/'))),
+                8 if !raw.is_empty() => Some(FixtureAction::Edit(Key::Backspace)),
+                27 if !raw.is_empty() => Some(FixtureAction::Edit(Key::Escape)),
+                13 if !raw.is_empty() => Some(FixtureAction::Commit),
+                _=>None,
+            }
+        }
+    }
+
+    impl ITfKeyEventSink_Impl for FixtureKeys_Impl {
+        fn OnSetFocus(&self, foreground: BOOL) -> Result<()> {
+            if self.busy.get() { return Err(fail(E_UNEXPECTED)); }
+            // A focus loss invalidates the selection immediately; the fixture
+            // owner, not this callback, must settle any outstanding composition.
+            self.focused.set(false);
+            self.session.borrow_mut().reset(Eligibility::Unknown,InputMode::Auto);
+            if foreground.as_bool() {
+                if self.slot.borrow().is_some() { return Err(fail(E_UNEXPECTED)); }
+                self.session.borrow_mut().reset(Eligibility::Allowed,InputMode::Auto);
+                self.focused.set(true);
+            }
+            Ok(())
+        }
+
+        fn OnTestKeyDown(&self, context: Ref<'_, ITfContext>, w: WPARAM, l: LPARAM) -> Result<BOOL> {
+            // Query only; do not create composition, advance generation or mutate text.
+            Ok(BOOL(i32::from(self.action(context,w,l).is_some())))
+        }
+
+        fn OnKeyDown(&self, context: Ref<'_, ITfContext>, w: WPARAM, l: LPARAM) -> Result<BOOL> {
+            let Some(action)=self.action(context,w,l) else { return Ok(BOOL(0)); };
+            struct Busy<'a>(&'a Cell<bool>);
+            impl Drop for Busy<'_> { fn drop(&mut self) { self.0.set(false); } }
+            self.busy.set(true);
+            let _busy=Busy(&self.busy);
+            let ctx=self.context.clone();
+            let state=self.session.clone();
+            let slot=self.slot.clone();
+            let engine=self.engine.clone();
+            let focused=self.focused.clone();
+            let handled=Rc::new(Cell::new(false));
+            let result=handled.clone();
+            // The synthetic store grants a synchronous callback in this harness.
+            // Never edit or advance session state before the granted callback.
+            edit(&self.context,self.tid,move |cookie| {
+                let at=unsafe { ctx.GetEnd(cookie)? };
+                if !focused.get() || unsafe { inspect(&ctx,&at,cookie) }==ScopeHint::Restricted
+                    || slot.borrow().as_ref().is_some_and(|c|!c.is_active()) {
+                    focused.set(false);
+                    state.borrow_mut().reset(Eligibility::Unknown,InputMode::Auto);
+                    return Ok(());
+                }
+                // Missing metadata is accepted ONLY here, for the private fixture.
+                // No ordinary/unknown host scope authorizes the production sink.
+                match action {
+                    FixtureAction::Edit(key) => {
+                        if state.borrow_mut().key(key,&engine)!=KeyResult::Changed { return Ok(()); }
+                        let raw=state.borrow().snapshot().raw;
+                        let current=slot.borrow_mut().take();
+                        if raw.is_empty() {
+                            if let Some(mut comp)=current { unsafe { comp.cancel(cookie)?; } }
+                        } else {
+                            let mut comp=match current {
+                                Some(comp)=>comp,
+                                None=>unsafe { Composition::start(&ctx,&at,cookie)? },
+                            };
+                            unsafe { comp.replace(cookie,&raw)?; }
+                            *slot.borrow_mut()=Some(comp);
+                        }
+                    }
+                    FixtureAction::Commit => {
+                        let ready=state.borrow().snapshot();
+                        let mut comp=slot.borrow_mut().take().ok_or_else(||fail(E_UNEXPECTED))?;
+                        let selected=state.borrow_mut().select(ready.revision,0).ok_or_else(||fail(E_UNEXPECTED))?;
+                        unsafe { comp.replace(cookie,&selected)?; comp.commit(cookie)?; }
+                    }
+                }
+                result.set(true);
+                Ok(())
+            })?;
+            Ok(BOOL(i32::from(handled.get())))
+        }
+
+        fn OnTestKeyUp(&self, _:Ref<'_,ITfContext>, _:WPARAM, _:LPARAM)->Result<BOOL>{Ok(BOOL(0))}
+        fn OnKeyUp(&self, _:Ref<'_,ITfContext>, _:WPARAM, _:LPARAM)->Result<BOOL>{Ok(BOOL(0))}
+        fn OnPreservedKey(&self, _:Ref<'_,ITfContext>, _:*const GUID)->Result<BOOL>{Ok(BOOL(0))}
+    }
+
+    unsafe fn exercise_key_callbacks(
+        context:&ITfContext, tid:u32, data:&Rc<RefCell<Data>>, deny_lock:&Rc<Cell<bool>>,
+    )->Result<()> {
+        let engine=Rc::new(Engine::new(
+            Lexicon::from_tsv(include_str!("../../../resources/fixtures/lexicon.tsv")).map_err(|_|fail(E_UNEXPECTED))?,
+            &["hello","test"],
+        ));
+        let state=Rc::new(RefCell::new(InputSession::default()));
+        let slot=Rc::new(RefCell::new(None));
+        let focus=Rc::new(Cell::new(false));
+        let sink:ITfKeyEventSink=FixtureKeys {
+            context:context.clone(),tid,engine,session:state.clone(),slot:slot.clone(),
+            focused:focus.clone(),busy:Cell::new(false),
+        }.into();
+        let before=String::from_utf16_lossy(&data.borrow().text);
+        let down=|vk|sink.OnKeyDown(context,WPARAM(vk),LPARAM(1));
+        let test=|vk|sink.OnTestKeyDown(context,WPARAM(vk),LPARAM(1));
+        if test(0x41)?.as_bool() || down(0x41)?.as_bool() { return Err(fail(E_UNEXPECTED)); }
+        sink.OnSetFocus(true)?;
+        let initial=state.borrow().snapshot();
+        if !test(0x41)?.as_bool() || !test(0x41)?.as_bool()
+            || state.borrow().snapshot()!=initial
+            || String::from_utf16_lossy(&data.borrow().text)!=before {
+            return Err(fail(E_UNEXPECTED));
+        }
+        deny_lock.set(true);
+        let denied=down(0x41);
+        deny_lock.set(false);
+        if denied.is_ok() || state.borrow().snapshot()!=initial
+            || String::from_utf16_lossy(&data.borrow().text)!=before {
+            return Err(fail(E_UNEXPECTED));
+        }
+        for vk in [0x41,0x55,0xbf,8,0xbf] {
+            if !test(vk)?.as_bool() || !down(vk)?.as_bool() { return Err(fail(E_UNEXPECTED)); }
+        }
+        if String::from_utf16_lossy(&data.borrow().text)!=format!("{before}au/")
+            || !down(13)?.as_bool() || slot.borrow().is_some()
+            || !state.borrow().snapshot().raw.is_empty() {
+            return Err(fail(E_UNEXPECTED));
+        }
+        let expected=format!("{before}命");
+        if String::from_utf16_lossy(&data.borrow().text)!=expected { return Err(fail(E_UNEXPECTED)); }
+        for vk in [0x4d,0x49,27] {
+            if !down(vk)?.as_bool() { return Err(fail(E_UNEXPECTED)); }
+        }
+        if String::from_utf16_lossy(&data.borrow().text)!=expected || slot.borrow().is_some() {
+            return Err(fail(E_UNEXPECTED));
+        }
+        // Lose focus with a live composition: callback invalidates, owner cancels
+        // under a valid cookie, no stale key or selection can mutate the document.
+        if !down(0x41)?.as_bool() { return Err(fail(E_UNEXPECTED)); }
+        let stale=state.borrow().snapshot();
+        sink.OnSetFocus(false)?;
+        let pending_text=data.borrow().text.clone();
+        if test(13)?.as_bool() || down(13)?.as_bool() || down(0x55)?.as_bool()
+            || state.borrow_mut().select(stale.revision,0).is_some()
+            || data.borrow().text!=pending_text || sink.OnSetFocus(true).is_ok() {
+            return Err(fail(E_UNEXPECTED));
+        }
+        let saved=slot.clone();
+        edit(context,tid,move |cookie| {
+            let mut comp=saved.borrow_mut().take().ok_or_else(||fail(E_UNEXPECTED))?;
+            comp.cancel(cookie)
+        })?;
+        if String::from_utf16_lossy(&data.borrow().text)!=expected { return Err(fail(E_UNEXPECTED)); }
+        sink.OnSetFocus(true)?;
+        let cm:ITfCompartmentMgr=context.cast()?;
+        let disabled=cm.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)?;
+        disabled.SetValue(tid,&VARIANT::from(1i32))?;
+        let refused=down(0x41);
+        disabled.SetValue(tid,&VARIANT::from(0i32))?;
+        cm.ClearCompartment(tid,&GUID_COMPARTMENT_KEYBOARD_DISABLED)?;
+        if refused?.as_bool() || focus.get() || !state.borrow().snapshot().raw.is_empty()
+            || String::from_utf16_lossy(&data.borrow().text)!=expected {
+            return Err(fail(E_UNEXPECTED));
+        }
+        println!("Fixture COM key callbacks -> TSF preedit/commit/cancel; test-only purity, denied lock, focus loss and disabled context: PASS");
+        Ok(())
+    }
+
     pub fn run() -> Result<()> {
         struct Apartment;
         impl Drop for Apartment {
@@ -768,6 +967,7 @@ mod probe {
                 }
                 println!("Real TSF denied edit session leaves document untouched: PASS");
                 exercise_engine(&context, tid, &data, &deny_lock)?;
+                exercise_key_callbacks(&context, tid, &data, &deny_lock)?;
                 Ok(())
             })();
             let cleanup = doc.Pop(TF_POPF_ALL);
