@@ -298,8 +298,12 @@ unsafe extern "system" fn window_proc(
                     scale_dip(24, dpi).and_then(|header| {
                         hit_test_candidate(client, point, model.orientation, model.count, header)
                     })
-                } else { None }
-            } else { None };
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             CLICK_ARMED.with(|armed| armed.set(index));
             CLICKED_INDEX.with(|clicked| clicked.set(None));
             SELECTED_INDEX.with(|selected| selected.set(index));
@@ -327,8 +331,12 @@ unsafe extern "system" fn window_proc(
                     scale_dip(24, dpi).and_then(|header| {
                         hit_test_candidate(client, point, model.orientation, model.count, header)
                     })
-                } else { None }
-            } else { None };
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let index = (armed == released).then_some(released).flatten();
             CLICKED_INDEX.with(|clicked| clicked.set(index));
             SELECTED_INDEX.with(|selected| selected.set(index));
@@ -475,7 +483,9 @@ impl Popup {
         ACTIVE_MODEL.with(|active| *active.borrow_mut() = None);
         CLICKED_INDEX.with(|clicked| clicked.set(None));
         if CLICK_ARMED.with(Cell::take).is_some() {
-            unsafe { let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture(); }
+            unsafe {
+                let _ = windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture();
+            }
         }
         CLICK_ARMED.with(|armed| armed.set(None));
         SELECTED_INDEX.with(|selected| selected.set(None));
@@ -689,9 +699,16 @@ impl Popup {
 
     /// Post down/up messages to the HWND queue and dispatch them through the real WndProc.
     /// This fixture validates queue delivery, not physical mouse input.
-    pub fn fixture_post_click_points(&mut self, current: Stamp, down: POINT, up: POINT) -> Option<Intent> {
+    pub fn fixture_post_click_points(
+        &mut self,
+        current: Stamp,
+        down: POINT,
+        up: POINT,
+    ) -> Option<Intent> {
         let before = unsafe { GetForegroundWindow() };
-        if unsafe { SendMessageW(self.hwnd, WM_MOUSEACTIVATE, None, None).0 } != MA_NOACTIVATE as isize {
+        if unsafe { SendMessageW(self.hwnd, WM_MOUSEACTIVATE, None, None).0 }
+            != MA_NOACTIVATE as isize
+        {
             return None;
         }
         let pack = |point: POINT| {
@@ -714,31 +731,55 @@ impl Popup {
         self.fixture_post_click_points(current, point, point)
     }
 
-    pub fn fixture_post_click_candidate(&mut self, current: Stamp, local_index: u32) -> Option<Intent> {
+    pub fn fixture_post_click_candidate(
+        &mut self,
+        current: Stamp,
+        local_index: u32,
+    ) -> Option<Intent> {
         let model = self.model.as_ref()?;
         model.selection(current, local_index)?;
         let mut client = RECT::default();
-        unsafe { GetClientRect(self.hwnd, &mut client).ok()?; }
+        unsafe {
+            GetClientRect(self.hwnd, &mut client).ok()?;
+        }
         let header = scale_dip(24, unsafe { GetDpiForWindow(self.hwnd) })?;
         let cell = candidate_cell(client, model.orientation, model.count, header, local_index)?;
-        self.fixture_post_click_at(current, POINT {
-            x: cell.left + (cell.right-cell.left)/2,
-            y: cell.top + (cell.bottom-cell.top)/2,
-        })
+        self.fixture_post_click_at(
+            current,
+            POINT {
+                x: cell.left + (cell.right - cell.left) / 2,
+                y: cell.top + (cell.bottom - cell.top) / 2,
+            },
+        )
     }
 
-    pub fn fixture_post_drag_candidates(&mut self, current: Stamp, down_index: u32, up_index: u32) -> Option<Intent> {
+    pub fn fixture_post_drag_candidates(
+        &mut self,
+        current: Stamp,
+        down_index: u32,
+        up_index: u32,
+    ) -> Option<Intent> {
         let model = self.model.as_ref()?;
         model.selection(current, down_index)?;
         model.selection(current, up_index)?;
         let mut client = RECT::default();
-        unsafe { GetClientRect(self.hwnd, &mut client).ok()?; }
+        unsafe {
+            GetClientRect(self.hwnd, &mut client).ok()?;
+        }
         let header = scale_dip(24, unsafe { GetDpiForWindow(self.hwnd) })?;
         let down = candidate_cell(client, model.orientation, model.count, header, down_index)?;
         let up = candidate_cell(client, model.orientation, model.count, header, up_index)?;
-        self.fixture_post_click_points(current,
-            POINT { x: down.left+(down.right-down.left)/2, y: down.top+(down.bottom-down.top)/2 },
-            POINT { x: up.left+(up.right-up.left)/2, y: up.top+(up.bottom-up.top)/2 })
+        self.fixture_post_click_points(
+            current,
+            POINT {
+                x: down.left + (down.right - down.left) / 2,
+                y: down.top + (down.bottom - down.top) / 2,
+            },
+            POINT {
+                x: up.left + (up.right - up.left) / 2,
+                y: up.top + (up.bottom - up.top) / 2,
+            },
+        )
     }
 
     /// Fixture-only synchronous click. It exercises WM_MOUSEACTIVATE and the real
@@ -752,8 +793,18 @@ impl Popup {
         }
         let packed = (point.x as u16 as u32) | ((point.y as u16 as u32) << 16);
         unsafe {
-            SendMessageW(self.hwnd, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(LPARAM(packed as isize)));
-            SendMessageW(self.hwnd, WM_LBUTTONUP, Some(WPARAM(0)), Some(LPARAM(packed as isize)));
+            SendMessageW(
+                self.hwnd,
+                WM_LBUTTONDOWN,
+                Some(WPARAM(1)),
+                Some(LPARAM(packed as isize)),
+            );
+            SendMessageW(
+                self.hwnd,
+                WM_LBUTTONUP,
+                Some(WPARAM(0)),
+                Some(LPARAM(packed as isize)),
+            );
         }
         if unsafe { GetForegroundWindow() } != before {
             self.hide();
