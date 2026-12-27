@@ -11,6 +11,15 @@ name = "moxu-tsf"
 version = "0.1.0"
 dependencies = [
  "moxu-core",
+ "moxu-ui-spike",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
+name = "moxu-ui-spike"
+version = "0.1.0"
+dependencies = [
  "windows",
  "windows-core",
 ]
