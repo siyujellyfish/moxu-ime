@@ -11,7 +11,9 @@ $tree = Invoke-RestMethod "https://huggingface.co/api/models/$($item.repo)/tree/
 $files = @(
     @{ source='onnx/encoder_model_quantized.onnx'; target='encoder.onnx'; expected=$item.encoder_sha256; max=100MB },
     @{ source='onnx/decoder_model_quantized.onnx'; target='decoder.onnx'; expected=$item.decoder_sha256; max=250MB },
-    @{ source='tokenizer.json'; target='tokenizer.json'; expected=$null; max=16MB }
+    @{ source='source.spm'; target='source.spm'; expected=$null; max=4MB },
+    @{ source='target.spm'; target='target.spm'; expected=$null; max=4MB },
+    @{ source='vocab.json'; target='vocab.json'; expected=$null; max=8MB }
 )
 foreach ($f in $files) {
     $meta = @($tree | Where-Object path -eq $f.source)
@@ -21,7 +23,7 @@ foreach ($f in $files) {
     Invoke-WebRequest -Uri $url -OutFile $dest -TimeoutSec 180
     if ((Get-Item $dest).Length -ne $meta[0].size) { throw "size mismatch: $($f.source)" }
     $sha = (Get-FileHash $dest -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($f.source.EndsWith('.onnx')) {
+    if ($f.source.EndsWith('.onnx') -or $meta[0].lfs) {
         $lfsSha = $meta[0].lfs.oid
         if (!$lfsSha) { $lfsSha = $meta[0].lfs.sha256 }
         if (!$lfsSha -or $sha -ne $lfsSha) { throw "LFS hash mismatch: $($f.source)" }

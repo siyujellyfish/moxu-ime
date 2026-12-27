@@ -56,7 +56,9 @@ jobs:
         run: |
           $dll = Join-Path $env:RUNNER_TEMP 'ort/onnxruntime-win-x64-1.22.1/lib/onnxruntime.dll'
           $exe = (Resolve-Path spikes/marian/target/release/moxu-marian-spike.exe).Path
+          $failures = @()
           foreach ($direction in @('zh-en','en-zh')) {
+            try {
             $dir = Join-Path $env:RUNNER_TEMP "model-$direction"
             & spikes/marian/fetch-model.ps1 $direction $dir
             $stdout = Join-Path $env:RUNNER_TEMP "$direction.stdout"
@@ -80,5 +82,11 @@ jobs:
               Get-Content $stderr
               "SAMPLED_PEAK_PRIVATE_BYTES $direction $peak"
             }
-            Remove-Item -Recurse -Force $dir
+            } catch {
+              $failures += "$direction : $_"
+              Write-Warning "$direction : $_"
+            } finally {
+              if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+            }
           }
+          if ($failures.Count -gt 0) { throw ($failures -join '; ') }

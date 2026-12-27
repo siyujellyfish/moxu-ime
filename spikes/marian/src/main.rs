@@ -1,7 +1,8 @@
 //! Research-only local Marian greedy decode. No network clients or user input.
 use ort::{session::Session, value::Tensor};
 use std::{error::Error, path::{Path, PathBuf}, time::Instant};
-use tokenizers::Tokenizer;
+use sentencepiece_rs::SentencePieceProcessor;
+use std::collections::BTreeMap;
 
 type AnyResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 const EOS: i64 = 0;
@@ -10,7 +11,10 @@ const VOCAB: usize = 65001;
 const MAX_TOKENS: usize = 48;
 
 struct Marian {
-    tokenizer: Tokenizer,
+    source: SentencePieceProcessor,
+    target: SentencePieceProcessor,
+    vocab: BTreeMap<String, u32>,
+    pieces: Vec<String>,
     encoder: Session,
     decoder: Session,
     traditional_prefix: Option<u32>,
@@ -18,14 +22,22 @@ struct Marian {
 
 impl Marian {
     fn load(dir: &Path, traditional: bool) -> AnyResult<Self> {
-        let tokenizer = Tokenizer::from_file(dir.join("tokenizer.json"))?;
-        if tokenizer.token_to_id("</s>") != Some(EOS as u32)
-            || tokenizer.token_to_id("<pad>") != Some(PAD as u32)
+        let source = SentencePieceProcessor::open(dir.join("source.spm"))?;
+        let target = SentencePieceProcessor::open(dir.join("target.spm"))?;
+        let vocab: BTreeMap<String, u32> = serde_json::from_reader(std::fs::File::open(dir.join("vocab.json"))?)?;
+        if vocab.len() != VOCAB || vocab.get("</s>") != Some(&(EOS as u32))
+            || vocab.get("<pad>") != Some(&(PAD as u32)) || vocab.get("<unk>") != Some(&1)
         {
             return Err("incompatible tokenizer special IDs".into());
         }
+        let mut pieces = vec![String::new(); VOCAB];
+        for (piece, &id) in &vocab {
+            let slot = pieces.get_mut(id as usize).ok_or("invalid vocabulary ID")?;
+            if piece.is_empty() || !slot.is_empty() { return Err("duplicate or empty vocabulary piece".into()); }
+            *slot = piece.clone();
+        }
         let traditional_prefix = if traditional {
-            let id = tokenizer.token_to_id(">>cmn_Hant<<").ok_or("no traditional Chinese language token")?;
+            let id = *vocab.get(">>cmn_Hant<<").ok_or("no traditional Chinese language token")?;
             if id == 1 || id >= VOCAB as u32 {
                 return Err("invalid traditional Chinese language token".into());
             }
@@ -37,12 +49,12 @@ impl Marian {
             .commit_from_file(dir.join("encoder.onnx"))?;
         let decoder = Session::builder()?.with_intra_threads(2)?
             .commit_from_file(dir.join("decoder.onnx"))?;
-        Ok(Self { tokenizer, encoder, decoder, traditional_prefix })
+        Ok(Self { source, target, vocab, pieces, encoder, decoder, traditional_prefix })
     }
 
     fn translate(&mut self, text: &str) -> AnyResult<String> {
-        let encoding = self.tokenizer.encode(text, false)?;
-        let mut input: Vec<i64> = encoding.get_ids().iter().map(|&id| i64::from(id)).collect();
+        let encoding = self.source.encode(text)?;
+        let mut input: Vec<i64> = encoding.iter().map(|piece| i64::from(*self.vocab.get(piece).unwrap_or(&1))).collect();
         if let Some(prefix) = self.traditional_prefix {
             input.insert(0, i64::from(prefix));
         }
@@ -82,8 +94,8 @@ impl Marian {
                 .max_by(|a, b| a.1.total_cmp(b.1))
                 .ok_or("no finite token score")?;
             if next as i64 == EOS {
-                let ids: Vec<u32> = tokens[1..].iter().map(|&id| id as u32).collect();
-                let result = self.tokenizer.decode(&ids, true)?;
+                let pieces: Vec<&str> = tokens[1..].iter().map(|&id| self.pieces[id as usize].as_str()).collect();
+                let result = self.target.decode_pieces(&pieces)?;
                 if result.trim().is_empty() {
                     return Err("empty translation".into());
                 }
