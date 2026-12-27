@@ -10,7 +10,7 @@ mod transport {
         query::{accept, reply, Query},
         Frame,
     };
-    use moxu_ui_spike::{Model, Orientation, Popup, Stamp};
+    use moxu_ui_spike::{Backend, Model, Orientation, Popup, RenderPolicy, Stamp};
     use std::{
         fs::OpenOptions,
         io::{self, Read, Write},
@@ -316,8 +316,28 @@ mod transport {
                     } else {
                         Orientation::Horizontal
                     };
+                    match id {
+                        1 => popup.fixture_policy(RenderPolicy::Automatic),
+                        2 => popup.fixture_policy(RenderPolicy::RejectHardware),
+                        3 => popup.fixture_policy(RenderPolicy::RejectDirect2D),
+                        4 => popup.fixture_policy(RenderPolicy::Automatic),
+                        _ => {}
+                    }
                     popup.present(stamp, Model::new(stamp, page.total, &entries, orientation)?)?;
                     assert!(popup.visible());
+                    let backend = popup.backend().ok_or("no completed rendering backend")?;
+                    match id {
+                        1 | 4 => println!("Automatic rendering selected: {backend:?}"),
+                        2 => {
+                            assert_ne!(backend, Backend::Hardware);
+                            println!("Injected hardware failure -> {backend:?}: PASS");
+                        }
+                        3 => {
+                            assert_eq!(backend, Backend::Gdi);
+                            println!("Injected hardware/software failure -> actual GDI: PASS");
+                        }
+                        _ => {}
+                    }
                     if id == 1 {
                         assert!(popup
                             .select(
@@ -349,7 +369,7 @@ mod transport {
                 }
                 assert_eq!(all.len(), 804);
                 println!("804 distinct exact candidates across 51 pipe pages: PASS");
-                println!("51 native HWND candidate updates, GDI paint, no activation, stale selection and single-use final selection: PASS");
+                println!("51 native HWND candidate updates, completed backend paint, no activation, stale selection and single-use final selection: PASS");
             }
             "client-query" => {
                 let mut micros = Vec::new();
