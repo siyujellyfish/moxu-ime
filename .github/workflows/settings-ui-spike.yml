@@ -34,6 +34,15 @@ jobs:
           git fetch --no-tags origin "$EVENT_REF"
           git checkout --detach "$EXPECTED"
           test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - name: Normalize helper source for review
+        shell: bash
+        run: |
+          cargo fmt --manifest-path spikes/settings/Cargo.toml
+          git diff --check
+          printf 'FMT_FILE_BEGIN spikes/settings/examples/settings_helper.rs\n'
+          base64 -w0 spikes/settings/examples/settings_helper.rs
+          printf '\nFMT_FILE_END\n'
+      - run: cargo clippy --manifest-path spikes/settings/Cargo.toml --all-targets --locked -- -D warnings
       - name: Build locked settings helper and verify CLI contract
         run: |
           cargo build --manifest-path spikes/settings/Cargo.toml --example settings_helper --release --locked
@@ -77,9 +86,19 @@ jobs:
           New-Item -ItemType Directory $root | Out-Null
           & $helper $root save-page 9 9
           if ($LASTEXITCODE -ne 0) { throw 'seed settings' }
-          $process = Start-Process -FilePath $exe.Path -ArgumentList @(('"' + $helper + '"'), ('"' + $root + '"'), '--smoke') -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
+          $watchLog = Join-Path $env:RUNNER_TEMP 'moxu-settings-watch.stdout'
+          $watchErr = Join-Path $env:RUNNER_TEMP 'moxu-settings-watch.stderr'
+          $watch = Start-Process -FilePath $helper -ArgumentList @(('"' + $root + '"'), 'watch-page', '9', '7') -PassThru -RedirectStandardOutput $watchLog -RedirectStandardError $watchErr
+          $process = $null
           try {
-            $deadline = [DateTime]::UtcNow.AddSeconds(30)
+            $readyDeadline = [DateTime]::UtcNow.AddSeconds(5)
+            do {
+              Start-Sleep -Milliseconds 100
+              $ready = (Get-Content $watchLog -Raw -ErrorAction SilentlyContinue) -match 'watch ready'
+            } while (!$ready -and !$watch.HasExited -and [DateTime]::UtcNow -lt $readyDeadline)
+            if (!$ready) { throw 'settings reload watcher not ready' }
+            $process = Start-Process -FilePath $exe.Path -ArgumentList @(('"' + $helper + '"'), ('"' + $root + '"'), '--smoke') -PassThru -RedirectStandardOutput $log -RedirectStandardError $err
+            $deadline = [DateTime]::UtcNow.AddSeconds(15)
             do {
               Start-Sleep -Milliseconds 250
               $process.Refresh()
@@ -98,9 +117,14 @@ jobs:
             } while ([DateTime]::UtcNow -lt $deadline)
             if ($page -ne "7" -or !$ack) { throw "GPUI save not acknowledged" }
             if ((Get-Content (Join-Path $root "settings.previous.toml") -Raw) -notmatch "page_size = 9") { throw "previous settings missing" }
-            "GPUI handler -> helper -> TOML -> reload verification: PASS"
+            if (!$watch.WaitForExit(5000) -or $watch.ExitCode -ne 0) { throw "reload watcher failed" }
+            if ((Get-Content $watchLog -Raw) -notmatch "watch observed page_size=7") { throw "reload evidence missing" }
+            "GPUI handler -> helper -> TOML -> independent reload worker: PASS"
           } finally {
-            if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }
+            if ($process -and !$process.HasExited) { Stop-Process -Id $process.Id -Force }
+            if (!$watch.HasExited) { Stop-Process -Id $watch.Id -Force }
+            if (Test-Path $watchLog) { Get-Content $watchLog }
+            if (Test-Path $watchErr) { Get-Content $watchErr }
             if (Test-Path $log) { Get-Content $log }
             if (Test-Path $err) { Get-Content $err }
           }

@@ -4,7 +4,12 @@ use gpui::{
     WindowOptions, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
-use std::{path::PathBuf, process::Command};
+use std::{
+    io::Read, path::PathBuf, process::{Command, Stdio}, thread,
+    time::{Duration, Instant},
+};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 #[derive(Clone)]
 struct Backend {
@@ -14,12 +19,30 @@ struct Backend {
 
 impl Backend {
     fn call(&self, arguments: &[&str]) -> Result<u8, ()> {
-        let out = Command::new(&self.helper).arg(&self.root).args(arguments)
-            .output().map_err(|_| ())?;
-        if !out.status.success() || out.stdout.len() > 32 {
-            return Err(());
-        }
-        let page: u8 = std::str::from_utf8(&out.stdout).map_err(|_| ())?
+        let mut command = Command::new(&self.helper);
+        command.arg(&self.root).args(arguments)
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let mut child = command.spawn().map_err(|_| ())?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(());
+                }
+            }
+        };
+        if !status.success() { return Err(()); }
+        // Trusted helper emits a single bounded line, and spawns no descendants.
+        let mut output = Vec::new();
+        child.stdout.take().ok_or(())?.take(33).read_to_end(&mut output).map_err(|_| ())?;
+        if output.len() > 32 { return Err(()); }
+        let page: u8 = std::str::from_utf8(&output).map_err(|_| ())?
             .trim().parse().map_err(|_| ())?;
         if !(1..=16).contains(&page) { return Err(()); }
         Ok(page)
