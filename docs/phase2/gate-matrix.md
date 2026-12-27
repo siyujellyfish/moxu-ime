@@ -13,3 +13,16 @@ Grounded in V1.0 DOC-021 and V1.2 public workflow. Prototype evidence does not e
 | W07/W08/W10/W11/W12 | original WBS prerequisites | subsequent integration, correction/learning/symbols, settings, installer, complete K validation |
 
 No Phase 2 overall acceptance. CI Windows Server is not a substitute for Win11 interactive desktop or legally available AIM reference evidence. No third-party model or full corpus is distributed.
+
+## Updated evidence (2026-12-27)
+- W02: PR #19 reports merged; 52104203056 synchronized Windows TSF fixture callbacks and metadata. Passive installed sink remains; real Win11 host dispatch not verified.
+- W03/W10: PR #16 merged, 52094202020 GPUI HWND handler save, previous TOML, separate watcher reload. Full UI, DPI, accessibility and TSF service remain open.
+- W04/W06: PR #11 full 44,344 normalized readings / 88,688 rows; 52035002435. PR #12 exact paging. Four readings, word frequencies, licensed full resources remain open.
+- W05/W07: PR #10/#15 independent typed candidate/paging IPC, 804 distinct synthetic candidates / 51 pages; 52084019803. Production isolation/queues/host remain open.
+- W08: PR #14 and #18 SQLite aggregation and ranked snapshots; 52104186127. Actual host receipts, sensitive context, clock across restarts, quality remain open.
+- W09: PR #9 real short-sentence bidirectional inference; 52033599587, phased peak WS ~412 MB and combined compressed model proxy ~399 MB exceed K. No shipping model decision or rights clearance.
+- W11: PR #8 staged version installation fault injection 52033915773. No actual registered TSF upgrade, ACL, power-loss or signing acceptance.
+- W12: no overall acceptance, Windows 11 interactive standard-user testing and original K evidence outstanding.
+
+### Permanent regression coverage
+The main Integration workflow currently covers root workspace tests only. Add locked standalone settings/learning/IPC format, Clippy and tests, actual DLL load and synthetic TSF document, and bounded IPC child-process smoke on the same Windows x64 runner. No GPUI upstream fetch, model/corpus download, installer, registration or release on every main push. One-time work/windows-regression trigger validates migration; remove it before merge. Full desktop and expensive milestone evidence remains separate. This expands regression coverage, does not redefine acceptance.

@@ -1,7 +1,7 @@
 name: Integration
 on:
   push:
-    branches: [main]
+    branches: [main, work/windows-regression]
   workflow_dispatch:
 permissions:
   contents: read
@@ -49,3 +49,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --workspace --release --locked
+
+      - name: Windows local subsystem regression
+        shell: pwsh
+        run: ./tools/ci/windows-regression.ps1
