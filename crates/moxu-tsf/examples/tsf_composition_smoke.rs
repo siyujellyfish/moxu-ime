@@ -7,6 +7,7 @@ mod probe {
         lexicon::Lexicon,
     };
     use moxu_tsf::{
+        async_edit::{request_async_write, EditStatus, EditTicket},
         composition::{caret_range, Composition},
         layout::caret_screen_rect,
         privacy::{inspect, ScopeHint},
@@ -26,7 +27,10 @@ mod probe {
             CoCreateInstance, CoInitializeEx, CoUninitialize, IDataObject, CLSCTX_INPROC_SERVER,
             COINIT_APARTMENTTHREADED, FORMATETC,
         },
-        UI::TextServices::*,
+        UI::{
+            TextServices::*,
+            WindowsAndMessaging::{DispatchMessageW, TranslateMessage, MSG, PM_REMOVE, WM_QUIT},
+        },
     };
     use windows_core::{
         implement, Error, IUnknown, Interface, Ref, Result, BOOL, GUID, HRESULT, PCWSTR, PWSTR,
@@ -831,7 +835,37 @@ mod probe {
         })
     }
 
+    // Only this disposable fixture owns the entire thread message queue.
+    // Production TSF callbacks must return without a nested wait/pump.
+    unsafe fn await_fixture_edit(
+        manager: &ITfThreadMgr,
+        ticket: &EditTicket,
+    ) -> Result<EditStatus> {
+        let pump: ITfMessagePump = manager.cast()?;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !ticket.retired() && std::time::Instant::now() < deadline {
+            let mut msg = MSG::default();
+            let mut available = BOOL(0);
+            pump.PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE.0, &mut available)?;
+            if available.as_bool() {
+                if msg.message == WM_QUIT {
+                    return Err(fail(E_UNEXPECTED));
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        if !ticket.retired() {
+            ticket.cancel();
+            return Err(fail(E_UNEXPECTED));
+        }
+        Ok(ticket.status())
+    }
+
     unsafe fn exercise_key_callbacks(
+        manager: &ITfThreadMgr,
         context: &ITfContext,
         tid: u32,
         data: &Rc<RefCell<Data>>,
@@ -1056,6 +1090,12 @@ mod probe {
             edit_read(context, tid, move |cookie| {
                 anchor_out.set(unsafe { caret_screen_rect(&ctx, cookie)? });
                 Ok(())
+            })
+            .map_err(|error| {
+                Error::new(
+                    error.code(),
+                    format!("Popup {request_id} layout read: {error}"),
+                )
             })?;
             let model = Model::new(
                 stamp,
@@ -1082,52 +1122,64 @@ mod probe {
             popup_stamp.set(Some(stamp));
             Ok((stamp, index))
         };
-        // The trusted test adapter consumes a pending request exactly once,
-        // including denial. It never sends a selection's text from the UI.
-        let submit = |intent: Intent| -> Result<bool> {
+        // Both the original synchronous fixture and the queued path consume
+        // exactly one host-owned candidate intent; the action checks again under the cookie.
+        let prepare = |intent: Intent| -> Option<Box<dyn FnOnce(u32) -> Result<bool>>> {
             if popup_stamp.take() != Some(intent.stamp)
                 || !focus.get()
                 || intent.stamp.generation != 7
                 || intent.stamp.offset != 0
                 || intent.stamp.revision != state.borrow().snapshot().revision
             {
-                return Ok(false);
+                return None;
             }
             let ctx = context.clone();
             let slot = slot.clone();
             let state = state.clone();
             let focus = focus.clone();
-            let done = Rc::new(Cell::new(false));
-            let result = done.clone();
-            edit(context, tid, move |cookie| unsafe {
+            Some(Box::new(move |cookie| unsafe {
                 if !focus.get() || intent.stamp.revision != state.borrow().snapshot().revision {
-                    return Ok(());
+                    return Ok(false);
                 }
                 let at = caret_range(&ctx, cookie)?;
                 if inspect(&ctx, &at, cookie) == ScopeHint::Restricted {
-                    return Ok(());
+                    return Ok(false);
                 }
                 let mut owner = slot.borrow_mut();
                 let Some(comp) = owner.as_mut() else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 if !comp.caret_at_end(&at, cookie)? {
-                    return Ok(());
+                    return Ok(false);
                 }
                 let Some(surface) = state
                     .borrow_mut()
                     .select(intent.stamp.revision, intent.absolute_index as usize)
                 else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 comp.replace(cookie, &surface)?;
                 comp.place_caret_at_end(&ctx, cookie)?;
                 comp.commit(cookie)?;
                 *owner = None;
-                result.set(true);
+                Ok(true)
+            }))
+        };
+        let submit = |intent: Intent| -> Result<bool> {
+            let Some(action) = prepare(intent) else {
+                return Ok(false);
+            };
+            let done = Rc::new(Cell::new(false));
+            let result = done.clone();
+            edit(context, tid, move |cookie| {
+                result.set(action(cookie)?);
                 Ok(())
             })?;
             Ok(done.get())
+        };
+        let queue = |intent: Intent| -> Result<EditTicket> {
+            let action = prepare(intent).ok_or_else(|| fail(E_UNEXPECTED))?;
+            request_async_write(context, tid, action)
         };
         let (stamp, index) = show(&mut popup, 1)?;
         let stale = popup
@@ -1165,15 +1217,69 @@ mod probe {
         {
             return Err(fail(E_UNEXPECTED));
         }
+        println!("Async selection fixture: prior stale and denied checks passed");
         let (stamp, index) = show(&mut popup, 3)?;
+        println!("Async selection fixture: cancellation popup visible");
         let selected = popup
-            .select(stamp, index)
+            .fixture_post_click_candidate(stamp, index)
             .ok_or_else(|| fail(E_UNEXPECTED))?;
-        if popup.visible()
+        println!("Async selection fixture: queued mouse hit resolved");
+        let cancelled = queue(selected)?;
+        println!(
+            "Async cancellation initial status: {:?}",
+            cancelled.status()
+        );
+        if cancelled.status() != EditStatus::Pending
+            || !cancelled.cancel()
+            || data.borrow().text != text
+            || state.borrow().snapshot() != snapshot
+        {
+            return Err(fail(E_UNEXPECTED));
+        }
+
+        if await_fixture_edit(manager, &cancelled)? != EditStatus::Cancelled
+            || data.borrow().text != text
+            || state.borrow().snapshot() != snapshot
+        {
+            return Err(fail(E_UNEXPECTED));
+        }
+        println!("Async cancellation before grant and callback retirement: PASS");
+        let (stamp, index) = show(&mut popup, 4)?;
+        let selected = popup
+            .fixture_post_click_candidate(stamp, index)
+            .ok_or_else(|| fail(E_UNEXPECTED))?;
+        let stale_focus = queue(selected)?;
+        println!("Async focus initial status: {:?}", stale_focus.status());
+        if stale_focus.status() != EditStatus::Pending {
+            return Err(fail(E_UNEXPECTED));
+        }
+        focus.set(false);
+        let outcome = await_fixture_edit(manager, &stale_focus)?;
+        println!("Async stale-focus callback outcome: {outcome:?}");
+        focus.set(true);
+        if outcome != EditStatus::Skipped
+            || data.borrow().text != text
+            || state.borrow().snapshot() != snapshot
+        {
+            return Err(fail(E_UNEXPECTED));
+        }
+
+        println!("Async stale focus no mutation: PASS");
+        let (stamp, index) = show(&mut popup, 5)?;
+        let selected = popup
+            .fixture_post_click_candidate(stamp, index)
+            .ok_or_else(|| fail(E_UNEXPECTED))?;
+        let applied = queue(selected)?;
+        println!("Async selection initial status: {:?}", applied.status());
+        if applied.status() != EditStatus::Pending
+            || data.borrow().text != text
+            || state.borrow().snapshot() != snapshot
+            || popup.visible()
             || popup.select(stamp, index).is_some()
-            || !submit(selected)?
+            || await_fixture_edit(manager, &applied)? != EditStatus::Applied
             || slot.borrow().is_some()
             || !state.borrow().snapshot().raw.is_empty()
+            || cancelled.status() != EditStatus::Cancelled
         {
             return Err(fail(E_UNEXPECTED));
         }
@@ -1190,7 +1296,7 @@ mod probe {
         {
             return Err(fail(E_UNEXPECTED));
         }
-        println!("Native HWND selection of non-first candidate -> granted TSF edit -> 名; stale/denied/replayed intents: PASS");
+        println!("Native HWND queued mouse selection -> asynchronous TSF edit -> 名; cancellation, stale focus, denied/replayed intents: PASS");
 
         // The TSF manager asks the host text store for screen coordinates under
         // a read-only cookie. This fixture first has no layout, then supplies
@@ -1464,7 +1570,7 @@ mod probe {
                 }
                 println!("Real TSF denied edit session leaves document untouched: PASS");
                 exercise_engine(&context, tid, &data, &deny_lock)?;
-                exercise_key_callbacks(&context, tid, &data, &deny_lock)?;
+                exercise_key_callbacks(&manager, &context, tid, &data, &deny_lock)?;
                 Ok(())
             })();
             let cleanup = doc.Pop(TF_POPF_ALL);

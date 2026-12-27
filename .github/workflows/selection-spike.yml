@@ -1,7 +1,7 @@
-name: TSF popup anchor integration
+name: TSF asynchronous edit ticket
 on:
   push:
-    branches: [work/tsf-popup-anchor]
+    branches: [work/tsf-async-edit]
     paths:
       - 'crates/moxu-core/**'
       - 'crates/moxu-tsf/**'
@@ -13,7 +13,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: popup-anchor-spike-${{ github.ref }}
+  group: async-edit-spike-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   engine:
