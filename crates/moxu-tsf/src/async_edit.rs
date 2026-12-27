@@ -29,6 +29,7 @@ type Action = Box<dyn FnOnce(u32) -> Result<bool>>;
 
 struct Shared {
     status: Cell<EditStatus>,
+    retired: Cell<bool>,
     action: RefCell<Option<Action>>,
 }
 
@@ -41,6 +42,12 @@ pub struct EditTicket(Rc<Shared>);
 impl EditTicket {
     pub fn status(&self) -> EditStatus {
         self.0.status.get()
+    }
+
+    /// True once the scheduled COM callback returned or the session was discarded.
+    /// Cancellation prevents mutation immediately, but does not dequeue TSF work.
+    pub fn retired(&self) -> bool {
+        self.0.retired.get()
     }
 
     pub fn cancel(&self) -> bool {
@@ -68,6 +75,7 @@ struct Deferred {
 
 impl Drop for Deferred {
     fn drop(&mut self) {
+        self.shared.retired.set(true);
         if self.shared.status.get() == EditStatus::Pending {
             self.shared.status.set(EditStatus::Abandoned);
             let action = self.shared.action.borrow_mut().take();
@@ -79,7 +87,10 @@ impl Drop for Deferred {
 impl ITfEditSession_Impl for Deferred_Impl {
     fn DoEditSession(&self, cookie: u32) -> Result<()> {
         match self.shared.status.get() {
-            EditStatus::Cancelled => return Ok(()),
+            EditStatus::Cancelled => {
+                self.shared.retired.set(true);
+                return Ok(());
+            }
             EditStatus::Pending => {}
             _ => return Err(Error::from_hresult(E_UNEXPECTED)),
         }
@@ -94,6 +105,7 @@ impl ITfEditSession_Impl for Deferred_Impl {
             Ok(false) => self.shared.status.set(EditStatus::Skipped),
             Err(ref error) => self.shared.status.set(EditStatus::Failed(error.code())),
         }
+        self.shared.retired.set(true);
         result.map(|_| ())
     }
 }
@@ -101,6 +113,7 @@ impl ITfEditSession_Impl for Deferred_Impl {
 fn deferred(action: impl FnOnce(u32) -> Result<bool> + 'static) -> (ITfEditSession, EditTicket) {
     let shared = Rc::new(Shared {
         status: Cell::new(EditStatus::Pending),
+        retired: Cell::new(false),
         action: RefCell::new(Some(Box::new(action))),
     });
     let session: ITfEditSession = Deferred {
@@ -132,7 +145,10 @@ pub unsafe fn request_async_write(
     if hr != TF_S_ASYNC {
         return Err(Error::new(
             E_UNEXPECTED,
-            format!("Unexpected async scheduling result {hr:?}; status {:?}", ticket.status()),
+            format!(
+                "Unexpected async scheduling result {hr:?}; status {:?}",
+                ticket.status()
+            ),
         ));
     }
     Ok(ticket)
@@ -158,6 +174,7 @@ mod tests {
         }
         assert_eq!(seen.get(), 42);
         assert_eq!(ticket.status(), EditStatus::Applied);
+        assert!(ticket.retired());
         assert!(!ticket.cancel());
     }
 
@@ -172,9 +189,11 @@ mod tests {
         });
         assert_eq!(Rc::strong_count(&owned), 2);
         assert!(ticket.cancel());
+        assert!(!ticket.retired());
         assert_eq!(Rc::strong_count(&owned), 1);
         unsafe { session.DoEditSession(1).unwrap() };
         assert_eq!(ticket.status(), EditStatus::Cancelled);
+        assert!(ticket.retired());
     }
 
     #[test]
@@ -188,6 +207,7 @@ mod tests {
         });
         drop(session);
         assert_eq!(ticket.status(), EditStatus::Abandoned);
+        assert!(ticket.retired());
         assert_eq!(Rc::strong_count(&owned), 1);
 
         let captured = owned.clone();

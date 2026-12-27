@@ -843,7 +843,7 @@ mod probe {
     ) -> Result<EditStatus> {
         let pump: ITfMessagePump = manager.cast()?;
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while ticket.status() == EditStatus::Pending && std::time::Instant::now() < deadline {
+        while !ticket.retired() && std::time::Instant::now() < deadline {
             let mut msg = MSG::default();
             let mut available = BOOL(0);
             pump.PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE.0, &mut available)?;
@@ -857,7 +857,7 @@ mod probe {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
         }
-        if ticket.status() == EditStatus::Pending {
+        if !ticket.retired() {
             ticket.cancel();
             return Err(fail(E_UNEXPECTED));
         }
@@ -1090,7 +1090,8 @@ mod probe {
             edit_read(context, tid, move |cookie| {
                 anchor_out.set(unsafe { caret_screen_rect(&ctx, cookie)? });
                 Ok(())
-            })?;
+            })
+            .map_err(|error| Error::new(error.code(), format!("Popup {request_id} layout read: {error}")))?;
             let model = Model::new(
                 stamp,
                 surfaces.len() as u32,
@@ -1219,7 +1220,10 @@ mod probe {
             .ok_or_else(|| fail(E_UNEXPECTED))?;
         println!("Async selection fixture: queued mouse hit resolved");
         let cancelled = queue(selected)?;
-        println!("Async cancellation initial status: {:?}", cancelled.status());
+        println!(
+            "Async cancellation initial status: {:?}",
+            cancelled.status()
+        );
         if cancelled.status() != EditStatus::Pending
             || !cancelled.cancel()
             || data.borrow().text != text
@@ -1228,7 +1232,13 @@ mod probe {
             return Err(fail(E_UNEXPECTED));
         }
 
-        println!("Async cancellation before grant: PASS");
+        if await_fixture_edit(manager, &cancelled)? != EditStatus::Cancelled
+            || data.borrow().text != text
+            || state.borrow().snapshot() != snapshot
+        {
+            return Err(fail(E_UNEXPECTED));
+        }
+        println!("Async cancellation before grant and callback retirement: PASS");
         let (stamp, index) = show(&mut popup, 4)?;
         let selected = popup
             .fixture_post_click_candidate(stamp, index)
