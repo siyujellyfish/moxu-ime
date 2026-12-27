@@ -21,8 +21,8 @@ mod transport {
     use windows::Win32::{
         Foundation::{
             CloseHandle, LocalFree, ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING,
-            ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, HLOCAL, RECT,
-            WAIT_OBJECT_0, WAIT_TIMEOUT,
+            ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, HLOCAL, POINT,
+            RECT, WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
         Security::{
             Authorization::{
@@ -373,10 +373,19 @@ mod transport {
                         assert!(!popup.visible());
                     }
                     if id == 51 {
-                        let intent = popup.select(stamp, 3).ok_or("missing final selection")?;
+                        assert!(popup.fixture_click_candidate(stamp, 16).is_none());
+                        assert!(popup.visible());
+                        assert!(popup
+                            .fixture_click_at(stamp, POINT { x: -1, y: -1 })
+                            .is_none());
+                        assert!(popup.visible());
+                        let intent = popup
+                            .fixture_click_candidate(stamp, 3)
+                            .ok_or("missing mouse selection")?;
                         assert_eq!(intent.absolute_index, 803);
-                        assert!(popup.select(stamp, 3).is_none());
+                        assert!(popup.take_mouse_intent(stamp).is_none());
                         assert!(!popup.visible());
+                        println!("WM_MOUSEACTIVATE MA_NOACTIVATE + WM_LBUTTONUP hit-test: outside/invalid rejected, absolute index 803 single-use: PASS");
                     }
                     for item in page.entries {
                         assert!(all.insert(item.surface));
@@ -391,7 +400,7 @@ mod transport {
                 }
                 assert_eq!(all.len(), 804);
                 println!("804 distinct exact candidates across 51 pipe pages: PASS");
-                println!("51 native HWND candidate updates, completed backend paint, no activation, stale selection and single-use final selection: PASS");
+                println!("51 native HWND candidate updates, cell hit-testing, no activation, stale and single-use mouse selection: PASS");
             }
             "client-query" => {
                 let mut micros = Vec::new();

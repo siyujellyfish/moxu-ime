@@ -1,17 +1,28 @@
 //! Native candidate display feasibility, not a production renderer.
 #![cfg(windows)]
-use std::{cell::RefCell, marker::PhantomData, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    marker::PhantomData,
+    rc::Rc,
+};
 mod geometry;
 mod renderer;
-use geometry::{place, scale_dip};
+use geometry::{candidate_cell, hit_test_candidate, place, scale_dip};
 use renderer::Renderer;
-thread_local! { static RENDERER: RefCell<Renderer> = RefCell::new(Renderer::default()); }
+thread_local! {
+    static RENDERER: RefCell<Renderer> = RefCell::new(Renderer::default());
+    static ACTIVE_MODEL: RefCell<Option<Model>> = const { RefCell::new(None) };
+    static CLICKED_INDEX: Cell<Option<u32>> = const { Cell::new(None) };
+    static SELECTED_INDEX: Cell<Option<u32>> = const { Cell::new(None) };
+}
 use windows::Win32::{
-    Foundation::{E_FAIL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
+    Foundation::{COLORREF, E_FAIL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
     Graphics::Gdi::{
-        BeginPaint, DrawTextW, EndPaint, FillRect, GetMonitorInfoW, GetSysColorBrush,
-        InvalidateRect, MonitorFromRect, MonitorFromWindow, UpdateWindow, COLOR_WINDOW,
-        DT_NOPREFIX, DT_WORDBREAK, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT,
+        BeginPaint, DrawTextW, EndPaint, FillRect, GetMonitorInfoW, GetSysColor, GetSysColorBrush,
+        InvalidateRect, MonitorFromRect, MonitorFromWindow, RestoreDC, SaveDC, SetBkMode,
+        SetTextColor, UpdateWindow, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_WINDOW,
+        COLOR_WINDOWTEXT, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST, PAINTSTRUCT, TRANSPARENT,
     },
     System::LibraryLoader::GetModuleHandleW,
     UI::{
@@ -65,11 +76,14 @@ pub struct Intent {
     pub absolute_index: u32,
 }
 
+#[derive(Clone)]
 pub struct Model {
     stamp: Stamp,
     total: u32,
     count: u32,
     orientation: Orientation,
+    header: String,
+    items: Vec<String>,
     text: String,
 }
 fn fail() -> Error {
@@ -131,16 +145,24 @@ impl Model {
         {
             return Err(fail());
         }
-        let mut text = format!(
-            "{}–{} / {}\n",
+        for s in surfaces {
+            if s.is_empty() || s.len() > 256 || s.chars().any(char::is_control) {
+                return Err(fail());
+            }
+        }
+        let header = format!(
+            "{}–{} / {}",
             stamp.offset + 1,
             stamp.offset + surfaces.len() as u32,
             total
         );
-        for (i, s) in surfaces.iter().enumerate() {
-            if s.is_empty() || s.len() > 256 || s.chars().any(char::is_control) {
-                return Err(fail());
-            }
+        let items = surfaces
+            .iter()
+            .enumerate()
+            .map(|(i, s)| format!("{} {}", i + 1, s))
+            .collect::<Vec<_>>();
+        let mut text = format!("{header}\n");
+        for (i, item) in items.iter().enumerate() {
             if i > 0 {
                 text.push_str(if orientation == Orientation::Vertical {
                     "\n"
@@ -148,7 +170,7 @@ impl Model {
                     "    "
                 });
             }
-            text.push_str(&format!("{} {}", i + 1, s));
+            text.push_str(item);
         }
         if text.encode_utf16().count() >= MAX_TEXT {
             return Err(fail());
@@ -158,6 +180,8 @@ impl Model {
             total,
             count: surfaces.len() as u32,
             orientation,
+            header,
+            items,
             text,
         })
     }
@@ -174,6 +198,82 @@ impl Model {
     }
 }
 
+unsafe fn draw_gdi(
+    dc: windows::Win32::Graphics::Gdi::HDC,
+    client: RECT,
+    model: &Model,
+    selected: Option<u32>,
+    dpi: u32,
+) -> bool {
+    if FillRect(dc, &client, GetSysColorBrush(COLOR_WINDOW)) == 0 || dpi == 0 {
+        return false;
+    }
+    let Some(header_height) = scale_dip(24, dpi) else {
+        return false;
+    };
+    let saved = SaveDC(dc);
+    let _ = SetBkMode(dc, TRANSPARENT);
+    let header: Vec<u16> = model.header.encode_utf16().collect();
+    let mut header_rect = RECT {
+        left: client.left + 8,
+        top: client.top + 4,
+        right: client.right - 8,
+        bottom: client.top + header_height,
+    };
+    let mut header_text = header.clone();
+    let header_ok = DrawTextW(
+        dc,
+        &mut header_text,
+        &mut header_rect,
+        DT_NOPREFIX | DT_SINGLELINE,
+    ) > 0;
+    let mut ok = header_ok;
+    for (index, item) in model.items.iter().enumerate() {
+        let Some(cell) = candidate_cell(
+            client,
+            model.orientation,
+            model.count,
+            header_height,
+            index as u32,
+        ) else {
+            ok = false;
+            break;
+        };
+        if selected == Some(index as u32) {
+            let _ = FillRect(dc, &cell, GetSysColorBrush(COLOR_HIGHLIGHT));
+        }
+        let _ = SetTextColor(
+            dc,
+            COLORREF(GetSysColor(if selected == Some(index as u32) {
+                COLOR_HIGHLIGHTTEXT
+            } else {
+                COLOR_WINDOWTEXT
+            })),
+        );
+        let mut item_rect = RECT {
+            left: cell.left + 4,
+            top: cell.top + 2,
+            right: cell.right - 4,
+            bottom: cell.bottom - 2,
+        };
+        let mut text: Vec<u16> = item.encode_utf16().collect();
+        if DrawTextW(
+            dc,
+            &mut text,
+            &mut item_rect,
+            DT_NOPREFIX | DT_SINGLELINE | DT_CENTER | DT_VCENTER,
+        ) <= 0
+        {
+            ok = false;
+            break;
+        }
+    }
+    if saved != 0 {
+        let _ = RestoreDC(dc, saved);
+    }
+    ok
+}
+
 unsafe extern "system" fn window_proc(
     hwnd: HWND,
     msg: u32,
@@ -181,8 +281,33 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        // Mouse selection is not wired in this fixture. Eat the activation click.
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATEANDEAT as isize),
+        // Do not activate the popup, but allow its mouse messages to be delivered.
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_LBUTTONUP => {
+            let packed = lparam.0 as u32;
+            let point = POINT {
+                x: (packed as u16 as i16) as i32,
+                y: ((packed >> 16) as u16 as i16) as i32,
+            };
+            let model = ACTIVE_MODEL.with(|active| active.borrow().clone());
+            let mut client = RECT::default();
+            let index = if let Some(model) = model {
+                if GetClientRect(hwnd, &mut client).is_ok() {
+                    let dpi = GetDpiForWindow(hwnd);
+                    scale_dip(24, dpi).and_then(|header| {
+                        hit_test_candidate(client, point, model.orientation, model.count, header)
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            CLICKED_INDEX.with(|clicked| clicked.set(index));
+            SELECTED_INDEX.with(|selected| selected.set(index));
+            let _ = InvalidateRect(Some(hwnd), None, false);
+            LRESULT(0)
+        }
         WM_DPICHANGED => {
             if IsWindowVisible(hwnd).as_bool() && lparam.0 != 0 {
                 let suggested = *(lparam.0 as *const RECT);
@@ -212,32 +337,26 @@ unsafe extern "system" fn window_proc(
             let mut backend = None;
             if !dc.is_invalid() {
                 let mut rect = RECT::default();
-                let mut text = [0u16; MAX_TEXT];
-                let n = GetWindowTextW(hwnd, &mut text);
-                if n > 0 && GetClientRect(hwnd, &mut rect).is_ok() {
-                    backend = RENDERER
-                        .try_with(|r| {
-                            r.try_borrow_mut()
-                                .ok()
-                                .and_then(|mut r| r.paint(hwnd, rect, &text[..n as usize]))
-                        })
-                        .ok()
-                        .flatten();
-                    if backend.is_none() {
-                        let filled = FillRect(dc, &rect, GetSysColorBrush(COLOR_WINDOW)) != 0;
-                        rect.left += 8;
-                        rect.top += 6;
-                        rect.right -= 8;
-                        rect.bottom -= 6;
-                        let drawn = DrawTextW(
-                            dc,
-                            &mut text[..n as usize],
-                            &mut rect,
-                            DT_NOPREFIX | DT_WORDBREAK,
-                        );
-                        if filled && drawn > 0 {
-                            backend = Some(Backend::Gdi);
+                if GetClientRect(hwnd, &mut rect).is_ok() {
+                    let model = ACTIVE_MODEL.with(|active| active.borrow().clone());
+                    if let Some(model) = model {
+                        let selected = SELECTED_INDEX.with(Cell::get);
+                        backend = RENDERER
+                            .try_with(|r| {
+                                r.try_borrow_mut().ok().and_then(|mut renderer| {
+                                    renderer.paint(hwnd, rect, &model, selected)
+                                })
+                            })
+                            .ok()
+                            .flatten();
+                        if backend.is_none() {
+                            let dpi = GetDpiForWindow(hwnd);
+                            if draw_gdi(dc, rect, &model, selected, dpi) {
+                                backend = Some(Backend::Gdi);
+                            }
                         }
+                    } else if FillRect(dc, &rect, GetSysColorBrush(COLOR_WINDOW)) != 0 {
+                        backend = Some(Backend::Gdi);
                     }
                 }
             }
@@ -314,6 +433,9 @@ impl Popup {
 
     pub fn hide(&mut self) {
         self.model = None;
+        ACTIVE_MODEL.with(|active| *active.borrow_mut() = None);
+        CLICKED_INDEX.with(|clicked| clicked.set(None));
+        SELECTED_INDEX.with(|selected| selected.set(None));
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
             let _ = SetWindowTextW(self.hwnd, w!(""));
@@ -393,6 +515,9 @@ impl Popup {
         let gap = scale_dip(8, dpi).ok_or_else(fail)?;
         let placement = place(anchor, work, width, height, gap).ok_or_else(fail)?;
         let text: Vec<u16> = model.text.encode_utf16().chain(Some(0)).collect();
+        ACTIVE_MODEL.with(|active| *active.borrow_mut() = Some(model.clone()));
+        CLICKED_INDEX.with(|clicked| clicked.set(None));
+        SELECTED_INDEX.with(|selected| selected.set(None));
         unsafe {
             if SetWindowTextW(self.hwnd, PCWSTR(text.as_ptr())).is_err() {
                 self.hide();
@@ -449,9 +574,7 @@ impl Popup {
                 self.hide();
                 return Err(fail());
             }
-            if SendMessageW(self.hwnd, WM_MOUSEACTIVATE, None, None).0
-                != MA_NOACTIVATEANDEAT as isize
-            {
+            if SendMessageW(self.hwnd, WM_MOUSEACTIVATE, None, None).0 != MA_NOACTIVATE as isize {
                 self.hide();
                 return Err(fail());
             }
@@ -498,6 +621,57 @@ impl Popup {
         }
     }
 
+    /// Consume the single mouse selection produced by WM_LBUTTONUP.
+    /// The caller must pump the owning thread's Windows message queue.
+    pub fn take_mouse_intent(&mut self, current: Stamp) -> Option<Intent> {
+        let index = CLICKED_INDEX.with(Cell::take)?;
+        self.select(current, index)
+    }
+
+    /// Fixture-only synchronous click. It exercises WM_MOUSEACTIVATE and the real
+    /// WndProc hit-test without pretending to validate an external app's message pump.
+    pub fn fixture_click_at(&mut self, current: Stamp, point: POINT) -> Option<Intent> {
+        let before = unsafe { GetForegroundWindow() };
+        if unsafe { SendMessageW(self.hwnd, WM_MOUSEACTIVATE, None, None).0 }
+            != MA_NOACTIVATE as isize
+        {
+            return None;
+        }
+        let packed = (point.x as u16 as u32) | ((point.y as u16 as u32) << 16);
+        unsafe {
+            SendMessageW(
+                self.hwnd,
+                WM_LBUTTONUP,
+                Some(WPARAM(0)),
+                Some(LPARAM(packed as isize)),
+            );
+        }
+        if unsafe { GetForegroundWindow() } != before {
+            self.hide();
+            return None;
+        }
+        self.take_mouse_intent(current)
+    }
+
+    pub fn fixture_click_candidate(&mut self, current: Stamp, local_index: u32) -> Option<Intent> {
+        let model = self.model.as_ref()?;
+        model.selection(current, local_index)?;
+        let mut client = RECT::default();
+        unsafe {
+            GetClientRect(self.hwnd, &mut client).ok()?;
+        }
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) };
+        let header = scale_dip(24, dpi)?;
+        let cell = candidate_cell(client, model.orientation, model.count, header, local_index)?;
+        self.fixture_click_at(
+            current,
+            POINT {
+                x: cell.left + (cell.right - cell.left) / 2,
+                y: cell.top + (cell.bottom - cell.top) / 2,
+            },
+        )
+    }
+
     pub fn select(&mut self, current: Stamp, local_index: u32) -> Option<Intent> {
         let intent = self
             .model
@@ -514,6 +688,7 @@ impl Popup {
 }
 impl Drop for Popup {
     fn drop(&mut self) {
+        self.hide();
         RENDERER.with(|r| r.borrow_mut().reset(RenderPolicy::Automatic));
         unsafe {
             let _ = DestroyWindow(self.hwnd);
