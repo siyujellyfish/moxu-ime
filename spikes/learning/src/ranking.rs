@@ -129,8 +129,10 @@ impl RankedSet {
     pub fn total(&self) -> usize { self.items.len() }
 
     /// Only the current revision and resource can use a page.
-    pub fn page(&self, generation:u32, revision:u64, offset:usize, limit:usize) -> Result<&[RankedItem]> {
-        if generation!=self.generation || revision!=self.revision || offset>self.items.len() {
+    pub fn page(&self, scope: Scope, offset:usize, limit:usize) -> Result<&[RankedItem]> {
+        if scope.context!=Context::Allowed || scope.enabled!=self.learning_enabled
+            || scope.generation!=self.generation || scope.revision!=self.revision
+            || scope.day!=self.day || offset>self.items.len() {
             return Err(Error::Invalid);
         }
         let end=offset.saturating_add(limit.min(MAX_PAGE)).min(self.items.len());
@@ -179,18 +181,47 @@ mod tests {
         for revision in 1..=12 {
             let scores=learning.scores(true,Context::Allowed,7,100,&mut clock).unwrap();
             let set=RankedSet::build(&lex,Mode::Pinyin,"ming",scope(7,revision,true,Context::Allowed,100),scores.as_ref()).unwrap();
-            let index=set.page(7,revision,0,16).unwrap().iter().position(|e|e.surface=="名").unwrap();
+            let index=set.page(scope(7,revision,true,Context::Allowed,100),0,16).unwrap().iter().position(|e|e.surface=="名").unwrap();
             assert!(set.confirm(&mut learning,scope(7,revision,true,Context::Allowed,100),index,true).unwrap());
         }
         let scores=learning.scores(true,Context::Allowed,7,100,&mut clock).unwrap();
         let set=RankedSet::build(&lex,Mode::Pinyin,"ming",scope(7,20,true,Context::Allowed,100),scores.as_ref()).unwrap();
-        assert_eq!(set.page(7,20,0,16).unwrap()[0].surface,"名");
+        assert_eq!(set.page(scope(7,20,true,Context::Allowed,100),0,16).unwrap()[0].surface,"名");
         let scores=learning.scores(true,Context::Allowed,7,107,&mut clock).unwrap();
         let set=RankedSet::build(&lex,Mode::Pinyin,"ming",scope(7,21,true,Context::Allowed,107),scores.as_ref()).unwrap();
-        assert_eq!(set.page(7,21,0,16).unwrap()[0].surface,"命");
+        assert_eq!(set.page(scope(7,21,true,Context::Allowed,107),0,16).unwrap()[0].surface,"命");
         let rollback=learning.scores(true,Context::Allowed,7,90,&mut clock).unwrap().unwrap();
         assert_eq!(rollback.day,107);
         assert_eq!(clock,107);
+    }
+
+    #[test]
+    fn deep_candidate_can_be_promoted_without_losing_pages() {
+        let mut tsv=String::new();
+        for i in 0..804u32 {
+            tsv.push_str(&format!("pinyin\tming\t{}\t100\n",char::from_u32(0x4e00+i).unwrap()));
+        }
+        let lex=Lexicon::from_tsv(&tsv).unwrap();
+        let deep=lex.lookup_page(Mode::Pinyin,"ming",800,4).entries[3];
+        let id=CandidateId { generation:7,id:lex.entry_id(deep).unwrap() };
+        let mut learning=Learning::init(Connection::open_in_memory().unwrap()).unwrap();
+        learning.record(true,Context::Allowed,id,100).unwrap();
+        let mut clock=0;
+        let scores=learning.scores(true,Context::Allowed,7,100,&mut clock).unwrap();
+        let scope=scope(7,1,true,Context::Allowed,100);
+        let set=RankedSet::build(&lex,Mode::Pinyin,"ming",scope,scores.as_ref()).unwrap();
+        assert_eq!(set.page(scope,0,16).unwrap()[0].id,id);
+        assert_eq!(set.total(),804);
+        let mut ids=std::collections::BTreeSet::new();
+        for offset in (0..804).step_by(16) {
+            for item in set.page(scope,offset,16).unwrap() {
+                assert!(ids.insert(item.id.id));
+            }
+        }
+        assert_eq!(ids.len(),804);
+        assert!(set.page(Scope { context:Context::Sensitive,..scope },0,16).is_err());
+        assert!(set.page(Scope { enabled:false,..scope },0,16).is_err());
+        assert!(set.page(Scope { day:101,..scope },0,16).is_err());
     }
 
     #[test]
@@ -205,12 +236,12 @@ mod tests {
         assert!(RankedSet::build(&lex,Mode::Pinyin,"ming",scope(7,1,true,Context::Unknown,100),scores.as_ref()).is_err());
         let set=RankedSet::build(&lex,Mode::Pinyin,"ming",scope(7,1,false,Context::Allowed,100),scores.as_ref()).unwrap();
         assert_eq!(set.total(),3);
-        assert_eq!(set.page(7,1,0,1).unwrap()[0].boost,0);
-        assert!(set.page(8,1,0,1).is_err());
-        assert!(set.page(7,2,0,1).is_err());
+        assert_eq!(set.page(scope(7,1,false,Context::Allowed,100),0,1).unwrap()[0].boost,0);
+        assert!(set.page(scope(8,1,false,Context::Allowed,100),0,1).is_err());
+        assert!(set.page(scope(7,2,false,Context::Allowed,100),0,1).is_err());
         assert!(!set.confirm(&mut learning,scope(7,1,true,Context::Allowed,100),0,true).unwrap());
         let set=RankedSet::build(&lex,Mode::Pinyin,"ming",scope(7,2,true,Context::Allowed,100),scores.as_ref()).unwrap();
-        let id=set.page(7,2,0,1).unwrap()[0].id;
+        let id=set.page(scope(7,2,true,Context::Allowed,100),0,1).unwrap()[0].id;
         assert!(!set.confirm(&mut learning,scope(7,2,true,Context::Allowed,100),0,false).unwrap());
         assert_eq!(learning.score(true,Context::Allowed,id,100).unwrap(),0);
         let rebuilt=Lexicon::from_binary(&lex.to_binary()).unwrap();
