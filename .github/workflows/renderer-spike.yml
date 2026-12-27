@@ -1,7 +1,7 @@
-name: Native candidate message pump
+name: Native candidate queue safety
 on:
   push:
-    branches: [work/ui-message-pump]
+    branches: [work/ui-queue-safety]
     paths:
       - 'spikes/ipc/**'
       - 'spikes/native-ui/**'
