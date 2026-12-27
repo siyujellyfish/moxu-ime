@@ -1,0 +1,12 @@
+[package]
+name = "moxu-marian-spike"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["load-dynamic", "std"] }
+tokenizers = { version = "=0.21.4", default-features = false, features = ["fancy-regex"] }

@@ -1,0 +1,15 @@
+[
+  {
+    "direction": "zh-en",
+    "repo": "onnx-community/opus-mt-zh-en",
+    "revision": "8e3032ebeebbacda779fe95efa64c03b962f83f3",
+    "encoder_sha256": "86b0dc5a1d5d8062583800654864aae1311fce2172bba80910d02020d3693577",
+    "decoder_sha256": "6ec4ee5c028efb856e933d5d0732bac28f0914b34e652978fb201864931c49a6"
+  },
+  {
+    "direction": "en-zh",
+    "repo": "onnx-community/opus-mt-en-zh",
+    "revision": "4dc37afc6deb160f4c9048260d48019ee497658e",
+    "decoder_sha256": "ddb2e3913bbdb0622545ad589cba0f05d8621cbc14096d13c6dc6cd17d61c13a"
+  }
+]

@@ -1,0 +1,84 @@
+name: Marian translation feasibility
+on:
+  push:
+    branches: [work/translation-feasibility]
+    paths:
+      - 'spikes/marian/**'
+      - '.github/workflows/marian-spike.yml'
+permissions:
+  contents: read
+concurrency:
+  group: marian-spike-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  translation:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      OMP_NUM_THREADS: '2'
+      TOKENIZERS_PARALLELISM: 'false'
+      CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+    steps:
+      - name: Fetch exact commit
+        shell: bash
+        env:
+          EXPECTED: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          EVENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "${#EXPECTED}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "https://github.com/$REPO.git"
+          git fetch --no-tags origin "$EVENT_REF"
+          git checkout --detach "$EXPECTED"
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - name: Fetch verified CPU runtime
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'ort.zip'
+          Invoke-WebRequest 'https://github.com/microsoft/onnxruntime/releases/download/v1.22.1/onnxruntime-win-x64-1.22.1.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant() -ne '855276cd4be3cda14fe636c69eb038d75bf5bcd552bda1193a5d79c51f436dfe') { throw 'runtime hash mismatch' }
+          Expand-Archive $zip (Join-Path $env:RUNNER_TEMP 'ort')
+      - name: Resolve and build Rust translator
+        run: |
+          if (!(Test-Path spikes/marian/Cargo.lock)) {
+            cargo generate-lockfile --manifest-path spikes/marian/Cargo.toml
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Get-Content spikes/marian/Cargo.lock
+          cargo build --manifest-path spikes/marian/Cargo.toml --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Measure real local models separately
+        run: |
+          $dll = Join-Path $env:RUNNER_TEMP 'ort/onnxruntime-win-x64-1.22.1/lib/onnxruntime.dll'
+          $exe = (Resolve-Path spikes/marian/target/release/moxu-marian-spike.exe).Path
+          foreach ($direction in @('zh-en','en-zh')) {
+            $dir = Join-Path $env:RUNNER_TEMP "model-$direction"
+            & spikes/marian/fetch-model.ps1 $direction $dir
+            $stdout = Join-Path $env:RUNNER_TEMP "$direction.stdout"
+            $stderr = Join-Path $env:RUNNER_TEMP "$direction.stderr"
+            $proc = Start-Process -FilePath $exe -ArgumentList @('"' + $dll + '"', '"' + $dir + '"', $direction) -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            $peak = 0L
+            $deadline = [DateTime]::UtcNow.AddMinutes(3)
+            try {
+              while (!$proc.HasExited) {
+                $proc.Refresh()
+                if (!$proc.HasExited) {
+                  $peak = [Math]::Max($peak, $proc.PrivateMemorySize64)
+                }
+                if ([DateTime]::UtcNow -gt $deadline) { throw "$direction inference timeout" }
+                Start-Sleep -Milliseconds 50
+              }
+              if ($proc.ExitCode -ne 0) { throw "$direction failed: $($proc.ExitCode)" }
+            } finally {
+              if (!$proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+              Get-Content $stdout
+              Get-Content $stderr
+              "SAMPLED_PEAK_PRIVATE_BYTES $direction $peak"
+            }
+            Remove-Item -Recurse -Force $dir
+          }
