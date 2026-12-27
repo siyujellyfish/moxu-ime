@@ -4,6 +4,7 @@ on:
     branches: [work/input-feasibility]
     paths:
       - 'crates/moxu-core/**'
+      - 'crates/moxu-tsf/**'
       - '.github/workflows/input-spike.yml'
 permissions:
   contents: read
@@ -51,3 +52,6 @@ jobs:
       - run: cargo test --workspace --locked
       - name: Compile original fixture
         run: cargo run -p moxu-core --example compile_lexicon --locked -- resources/fixtures/lexicon.tsv "${{ runner.temp }}/moxu-fixture.mxd"
+      - name: Real TSF document with core selection
+        if: runner.os == 'Windows'
+        run: cargo run -p moxu-tsf --example tsf_composition_smoke --locked
