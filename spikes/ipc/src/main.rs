@@ -385,6 +385,7 @@ mod transport {
                         assert_eq!(intent.absolute_index, 803);
                         assert!(popup.take_mouse_intent(stamp).is_none());
                         assert!(!popup.visible());
+                        println!("WM_MOUSEACTIVATE MA_NOACTIVATE + WM_LBUTTONUP hit-test: outside/invalid rejected, absolute index 803 single-use: PASS");
                     }
                     for item in page.entries {
                         assert!(all.insert(item.surface));
@@ -399,7 +400,7 @@ mod transport {
                 }
                 assert_eq!(all.len(), 804);
                 println!("804 distinct exact candidates across 51 pipe pages: PASS");
-                println!("51 native HWND candidate updates, completed backend paint, no activation, stale selection and single-use final selection: PASS");
+                println!("51 native HWND candidate updates, cell hit-testing, no activation, stale and single-use mouse selection: PASS");
             }
             "client-query" => {
                 let mut micros = Vec::new();
