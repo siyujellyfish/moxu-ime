@@ -6,7 +6,9 @@ on:
       - 'spikes/ipc/**'
       - 'spikes/native-ui/**'
       - '.github/workflows/ci.yml'
-      - '.github/workflows/candidate-geometry.yml'
+      - '.github/workflows/renderer-spike.yml'
+      - 'spikes/native-ui/Cargo.toml'
+      - 'spikes/ipc/Cargo.toml'
       - 'crates/moxu-core/**'
 permissions:
   contents: read
