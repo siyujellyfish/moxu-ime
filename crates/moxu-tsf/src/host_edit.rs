@@ -73,7 +73,12 @@ impl HostEdit {
                 action(cookie)
             })?
         };
-        Ok(Self { selection_id, deadline, ticket, reported: false })
+        Ok(Self {
+            selection_id,
+            deadline,
+            ticket,
+            reported: false,
+        })
     }
 
     pub fn ticket(&self) -> &EditTicket {
@@ -95,7 +100,10 @@ impl HostEdit {
         }
         let outcome = outcome(self.ticket.status(), self.ticket.retired())?;
         self.reported = true;
-        Some(HostReceipt { selection_id: self.selection_id, outcome })
+        Some(HostReceipt {
+            selection_id: self.selection_id,
+            outcome,
+        })
     }
 }
 
@@ -106,16 +114,31 @@ mod tests {
 
     #[test]
     fn only_retired_terminal_states_can_report() {
-        for status in [EditStatus::Applied, EditStatus::Skipped, EditStatus::Cancelled,
-            EditStatus::Abandoned, EditStatus::Failed(E_UNEXPECTED)] {
+        for status in [
+            EditStatus::Applied,
+            EditStatus::Skipped,
+            EditStatus::Cancelled,
+            EditStatus::Abandoned,
+            EditStatus::Failed(E_UNEXPECTED),
+        ] {
             assert_eq!(outcome(status, false), None);
         }
         assert_eq!(outcome(EditStatus::Pending, true), None);
         assert_eq!(outcome(EditStatus::Running, true), None);
-        assert_eq!(outcome(EditStatus::Applied, true), Some(HostOutcome::Applied));
-        for status in [EditStatus::Skipped, EditStatus::Cancelled, EditStatus::Abandoned] {
+        assert_eq!(
+            outcome(EditStatus::Applied, true),
+            Some(HostOutcome::Applied)
+        );
+        for status in [
+            EditStatus::Skipped,
+            EditStatus::Cancelled,
+            EditStatus::Abandoned,
+        ] {
             assert_eq!(outcome(status, true), Some(HostOutcome::NotApplied));
         }
-        assert_eq!(outcome(EditStatus::Failed(E_UNEXPECTED), true), Some(HostOutcome::Indeterminate));
+        assert_eq!(
+            outcome(EditStatus::Failed(E_UNEXPECTED), true),
+            Some(HostOutcome::Indeterminate)
+        );
     }
 }

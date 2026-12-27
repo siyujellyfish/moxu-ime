@@ -8,8 +8,8 @@ mod probe {
     };
     use moxu_tsf::{
         async_edit::{EditStatus, EditTicket},
-        host_edit::{HostEdit, HostOutcome, HostReceipt},
         composition::{caret_range, Composition},
+        host_edit::{HostEdit, HostOutcome, HostReceipt},
         layout::caret_screen_rect,
         privacy::{inspect, ScopeHint},
     };
@@ -1182,7 +1182,9 @@ mod probe {
             let selection_id = intent.stamp.request_id;
             let action = prepare(intent).ok_or_else(|| fail(E_UNEXPECTED))?;
             HostEdit::request(
-                context, tid, selection_id,
+                context,
+                tid,
+                selection_id,
                 std::time::Instant::now() + std::time::Duration::from_secs(3),
                 action,
             )
@@ -1250,9 +1252,13 @@ mod probe {
         {
             return Err(fail(E_UNEXPECTED));
         }
-        assert_eq!(cancelled.take_receipt(), Some(HostReceipt {
-            selection_id: 3, outcome: HostOutcome::NotApplied,
-        }));
+        assert_eq!(
+            cancelled.take_receipt(),
+            Some(HostReceipt {
+                selection_id: 3,
+                outcome: HostOutcome::NotApplied,
+            })
+        );
         assert!(cancelled.take_receipt().is_none());
         println!("Async cancellation before grant and callback retirement: PASS");
         let (stamp, index) = show(&mut popup, 4)?;
@@ -1261,7 +1267,10 @@ mod probe {
             .ok_or_else(|| fail(E_UNEXPECTED))?;
         let mut stale_focus = queue(selected)?;
         assert!(stale_focus.take_receipt().is_none());
-        println!("Async focus initial status: {:?}", stale_focus.ticket().status());
+        println!(
+            "Async focus initial status: {:?}",
+            stale_focus.ticket().status()
+        );
         if stale_focus.ticket().status() != EditStatus::Pending {
             return Err(fail(E_UNEXPECTED));
         }
@@ -1276,9 +1285,13 @@ mod probe {
             return Err(fail(E_UNEXPECTED));
         }
 
-        assert_eq!(stale_focus.take_receipt(), Some(HostReceipt {
-            selection_id: 4, outcome: HostOutcome::NotApplied,
-        }));
+        assert_eq!(
+            stale_focus.take_receipt(),
+            Some(HostReceipt {
+                selection_id: 4,
+                outcome: HostOutcome::NotApplied,
+            })
+        );
         assert!(stale_focus.take_receipt().is_none());
         println!("Async stale focus no mutation: PASS");
         let (stamp, index) = show(&mut popup, 5)?;
@@ -1287,7 +1300,10 @@ mod probe {
             .ok_or_else(|| fail(E_UNEXPECTED))?;
         let mut applied = queue(selected)?;
         assert!(applied.take_receipt().is_none());
-        println!("Async selection initial status: {:?}", applied.ticket().status());
+        println!(
+            "Async selection initial status: {:?}",
+            applied.ticket().status()
+        );
         if applied.ticket().status() != EditStatus::Pending
             || data.borrow().text != text
             || state.borrow().snapshot() != snapshot
@@ -1313,36 +1329,58 @@ mod probe {
         {
             return Err(fail(E_UNEXPECTED));
         }
-        assert_eq!(applied.take_receipt(), Some(HostReceipt {
-            selection_id: 5, outcome: HostOutcome::Applied,
-        }));
+        assert_eq!(
+            applied.take_receipt(),
+            Some(HostReceipt {
+                selection_id: 5,
+                outcome: HostOutcome::Applied,
+            })
+        );
         assert!(applied.take_receipt().is_none());
         println!("Native HWND queued mouse selection -> asynchronous TSF edit -> 名; cancellation, stale focus, denied/replayed intents: PASS");
 
         // No write is attempted by these standalone deadline/error probes.
         // The sleep is confined to this disposable fixture, never the DLL.
         let mut expired = HostEdit::request(
-            context, tid, 6,
+            context,
+            tid,
+            6,
             std::time::Instant::now() + std::time::Duration::from_millis(100),
             |_| panic!("expired callback must not execute"),
         )?;
         std::thread::sleep(std::time::Duration::from_millis(150));
-        assert_eq!(await_fixture_edit(manager, expired.ticket())?, EditStatus::Skipped);
-        assert_eq!(expired.take_receipt(), Some(HostReceipt {
-            selection_id: 6, outcome: HostOutcome::NotApplied,
-        }));
+        assert_eq!(
+            await_fixture_edit(manager, expired.ticket())?,
+            EditStatus::Skipped
+        );
+        assert_eq!(
+            expired.take_receipt(),
+            Some(HostReceipt {
+                selection_id: 6,
+                outcome: HostOutcome::NotApplied,
+            })
+        );
         assert!(expired.take_receipt().is_none());
         assert_eq!(data.borrow().text, wanted);
 
         let mut failed = HostEdit::request(
-            context, tid, 7,
+            context,
+            tid,
+            7,
             std::time::Instant::now() + std::time::Duration::from_secs(3),
             |_| Err(fail(E_UNEXPECTED)),
         )?;
-        assert_eq!(await_fixture_edit(manager, failed.ticket())?, EditStatus::Failed(E_UNEXPECTED));
-        assert_eq!(failed.take_receipt(), Some(HostReceipt {
-            selection_id: 7, outcome: HostOutcome::Indeterminate,
-        }));
+        assert_eq!(
+            await_fixture_edit(manager, failed.ticket())?,
+            EditStatus::Failed(E_UNEXPECTED)
+        );
+        assert_eq!(
+            failed.take_receipt(),
+            Some(HostReceipt {
+                selection_id: 7,
+                outcome: HostOutcome::Indeterminate,
+            })
+        );
         assert!(failed.take_receipt().is_none());
         assert_eq!(data.borrow().text, wanted);
         println!("Host outcome one-shot receipt: cancellation, stale focus, actual commit, expired grant, uncertain failure: PASS");
