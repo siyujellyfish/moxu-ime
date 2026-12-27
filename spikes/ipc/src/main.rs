@@ -10,6 +10,7 @@ mod transport {
         query::{accept, reply, Query},
         Frame,
     };
+    use moxu_ui_spike::{Model, Orientation, Popup, Stamp};
     use std::{
         fs::OpenOptions,
         io::{self, Read, Write},
@@ -291,6 +292,7 @@ mod transport {
                     limit: 16,
                 };
                 let mut all = std::collections::BTreeSet::new();
+                let mut popup = Popup::new()?;
                 for id in 1..=51 {
                     q.encode(id)?.write_to(&mut file)?;
                     let response = Frame::read_from(&mut file)?;
@@ -298,6 +300,21 @@ mod transport {
                     assert!(paging::accept(&response, id, &q, 2, 8).is_err());
                     let page = paging::accept(&response, id, &q, 2, 7)?;
                     assert_eq!(page.total, 804);
+                    let stamp = Stamp { revision:q.revision,generation:q.generation,request_id:id,offset:q.offset };
+                    let entries=page.entries.iter().map(|i|i.surface.clone()).collect::<Vec<_>>();
+                    let orientation=if id%2==0 { Orientation::Vertical } else { Orientation::Horizontal };
+                    popup.present(stamp,Model::new(stamp,page.total,&entries,orientation)?)?;
+                    assert!(popup.visible());
+                    if id==1 {
+                        assert!(popup.select(Stamp { revision:stamp.revision+1,..stamp },0).is_none());
+                        assert!(!popup.visible());
+                    }
+                    if id==51 {
+                        let intent=popup.select(stamp,3).ok_or("missing final selection")?;
+                        assert_eq!(intent.absolute_index,803);
+                        assert!(popup.select(stamp,3).is_none());
+                        assert!(!popup.visible());
+                    }
                     for item in page.entries {
                         assert!(all.insert(item.surface));
                     }
@@ -311,6 +328,7 @@ mod transport {
                 }
                 assert_eq!(all.len(), 804);
                 println!("804 distinct exact candidates across 51 pipe pages: PASS");
+                println!("51 native HWND candidate updates, GDI paint, no activation, stale selection and single-use final selection: PASS");
             }
             "client-query" => {
                 let mut micros = Vec::new();
