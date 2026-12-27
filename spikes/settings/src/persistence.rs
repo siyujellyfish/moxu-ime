@@ -142,7 +142,10 @@ mod tests {
     fn saves_and_keeps_previous_valid_version() {
         let root = Root::new();
         let old = Settings::default();
-        let next = Settings { page_size: 6, ..old.clone() };
+        let next = Settings {
+            page_size: 6,
+            ..old.clone()
+        };
         save(&root.0, None, &old).unwrap();
         save(&root.0, Some(&old), &next).unwrap();
         assert_eq!(load(&root.0).unwrap(), Some(next.clone()));
@@ -156,7 +159,10 @@ mod tests {
     fn failed_replace_preserves_original_and_cleans_staging() {
         let root = Root::new();
         let old = Settings::default();
-        let next = Settings { page_size: 7, ..old.clone() };
+        let next = Settings {
+            page_size: 7,
+            ..old.clone()
+        };
         save(&root.0, None, &old).unwrap();
         let result = save_with(&root.0, Some(&old), &next, |from, to| {
             if to.ends_with("settings.toml") {
@@ -175,11 +181,20 @@ mod tests {
     fn invalid_input_and_corrupt_current_are_not_overwritten() {
         let root = Root::new();
         let old = Settings::default();
-        let invalid = Settings { page_size: 0, ..old.clone() };
-        assert_eq!(save(&root.0, None, &invalid), Err(SaveError::Invalid(LoadError::Range)));
+        let invalid = Settings {
+            page_size: 0,
+            ..old.clone()
+        };
+        assert_eq!(
+            save(&root.0, None, &invalid),
+            Err(SaveError::Invalid(LoadError::Range))
+        );
         assert_eq!(load(&root.0).unwrap(), None);
         fs::write(root.0.join("settings.toml"), b"broken =").unwrap();
-        assert!(matches!(save(&root.0, None, &old), Err(SaveError::Invalid(_))));
+        assert!(matches!(
+            save(&root.0, None, &old),
+            Err(SaveError::Invalid(_))
+        ));
         assert_eq!(fs::read(root.0.join("settings.toml")).unwrap(), b"broken =");
     }
 }
