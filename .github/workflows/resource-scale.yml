@@ -1,0 +1,72 @@
+name: Unihan scale spike
+on:
+  push:
+    branches: [work/resource-scale]
+    paths:
+      - 'crates/moxu-core/**'
+      - '.github/workflows/resource-scale.yml'
+permissions:
+  contents: read
+concurrency:
+  group: resource-scale-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  scale:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fetch exact event commits (SHA-256 aware)
+        shell: bash
+        env:
+          EXPECTED: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          EVENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "${#EXPECTED}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "https://github.com/$REPO.git"
+          git fetch --no-tags origin "$EVENT_REF"
+          git checkout --detach "$EXPECTED"
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build -p moxu-core --example unihan_scale --release --locked
+      - name: Fetch pinned research-only data
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP 'moxu-scale'
+          New-Item -ItemType Directory -Force $tmp | Out-Null
+          $zip = Join-Path $tmp 'Unihan.zip'
+          Invoke-WebRequest https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip -OutFile $zip -TimeoutSec 120
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'f7a48b2b545acfaa77b2d607ae28747404ce02baefee16396c5d2d7a8ef34b5e') { throw 'archive hash mismatch' }
+          Expand-Archive -LiteralPath $zip -DestinationPath $tmp
+          if ((Get-FileHash (Join-Path $tmp 'Unihan_Readings.txt') -Algorithm SHA256).Hash -ne '575e69c9ad85a4737a889a4f94cbd987042a90a1a6cc16dd3f4ed995c715b17c') { throw 'data hash mismatch' }
+      - name: Compile and measure separate fresh lookup process
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP 'moxu-scale'
+          $exe = Resolve-Path target/release/examples/unihan_scale.exe
+          $data = Join-Path $tmp 'Unihan_Readings.txt'
+          $binary = Join-Path $tmp 'unihan.mxd'
+          & $exe compile $data $binary
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $p = Start-Process -FilePath $exe -ArgumentList @('benchmark', ('"' + $binary + '"')) -NoNewWindow -PassThru
+          $peakWS = 0L
+          $peakPrivate = 0L
+          $clock = [Diagnostics.Stopwatch]::StartNew()
+          while (!$p.HasExited) {
+            $p.Refresh()
+            $peakWS = [Math]::Max($peakWS, $p.PeakWorkingSet64)
+            $peakPrivate = [Math]::Max($peakPrivate, $p.PrivateMemorySize64)
+            if ($clock.Elapsed.TotalSeconds -gt 120) { $p.Kill(); throw 'benchmark timeout' }
+            Start-Sleep -Milliseconds 20
+          }
+          Write-Output "benchmark_peak_ws_bytes=$peakWS sampled_peak_private_bytes=$peakPrivate"
+          if ($p.ExitCode -ne 0) { exit $p.ExitCode }
+          Remove-Item -Recurse -Force $tmp
