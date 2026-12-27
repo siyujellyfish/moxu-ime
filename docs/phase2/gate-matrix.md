@@ -26,3 +26,5 @@ No Phase 2 overall acceptance. CI Windows Server is not a substitute for Win11 i
 
 ### Permanent regression coverage
 The main Integration workflow currently covers root workspace tests only. Add locked standalone settings/learning/IPC format, Clippy and tests, actual DLL load and synthetic TSF document, and bounded IPC child-process smoke on the same Windows x64 runner. No GPUI upstream fetch, model/corpus download, installer, registration or release on every main push. One-time work/windows-regression trigger validates migration; remove it before merge. Full desktop and expensive milestone evidence remains separate. This expands regression coverage, does not redefine acceptance.
+
+Windows Integration run 52107211667 on 4b94941 passed root and standalone regression, actual release DLL load, synthetic TSF composition/callbacks, settings, learning and IPC. Removed the one-time branch trigger; final PR gate still required. Pinned cache action emitted Node runtime deprecation warning; no failure. Do not change action pin or allowlist without review.

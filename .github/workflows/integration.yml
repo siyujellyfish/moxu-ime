@@ -1,7 +1,7 @@
 name: Integration
 on:
   push:
-    branches: [main, work/windows-regression]
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
