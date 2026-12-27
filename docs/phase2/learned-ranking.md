@@ -6,3 +6,5 @@ Initial run 52093794667 passed workspace compilation/tests but strict standalone
 Run 52093977888 passed Windows and Linux workspace and seven standalone tests with strict Clippy after formatting. Follow-up requires matching full Scope on every page access (including learning setting, context and day) and tests promoting candidate #804 without any missing or duplicate IDs. Actual new test pending.
 
 Run 52094329522 (0d6104d) passed both platforms, workspace and eight standalone learning tests, strict Clippy after normalization. 804 synthetic entries remain accessible while the final entry is promoted to top, scope changes reject stale access. Committed normalized source, restored strict format checks. Final committed-source retest pending.
+
+Windows-only branch retest 52102693374 passed. Synced main after approved Windows-only PR #17; include central CI workflow in path filter so CI policy changes also trigger this independent validation. Final synchronized run pending.

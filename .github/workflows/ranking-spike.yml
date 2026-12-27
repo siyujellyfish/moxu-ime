@@ -6,6 +6,7 @@ on:
       - 'spikes/learning/**'
       - 'crates/moxu-core/**'
       - '.github/workflows/ranking-spike.yml'
+      - '.github/workflows/ci.yml'
 permissions:
   contents: read
 concurrency:
