@@ -6,7 +6,7 @@ mod transport {
         lexicon::{Lexicon, Mode},
     };
     use moxu_ipc_spike::{
-        paging,
+        paging, selection,
         query::{accept, reply, Query},
         Frame,
     };
@@ -404,6 +404,40 @@ mod transport {
                 println!("804 distinct exact candidates across 51 pipe pages: PASS");
                 println!("51 native HWND candidate updates, cell hit-testing, no activation, stale and single-use mouse selection: PASS");
             }
+            "client-select" => {
+                let mut q = paging::Request {
+                    revision: 2, generation: 7, mode: Mode::Pinyin,
+                    key: "ming".into(), offset: 0, limit: 16,
+                };
+                q.encode(1)?.write_to(&mut file)?;
+                let _first = paging::accept(&Frame::read_from(&mut file)?, 1, &q, 2, 7)?;
+                q.offset = 800;
+                q.encode(2)?.write_to(&mut file)?;
+                let page = paging::accept(&Frame::read_from(&mut file)?, 2, &q, 2, 7)?;
+                let mut popup = Popup::new()?;
+                let stamp = Stamp { revision: 2, generation: 7, request_id: 2, offset: 800 };
+                let surfaces = page.entries.iter().map(|i| i.surface.clone()).collect::<Vec<_>>();
+                popup.present(stamp, Model::new(stamp, page.total, &surfaces, Orientation::Horizontal)?)?;
+                let intent = popup.fixture_post_click_candidate(stamp, 3).ok_or("missing selection")?;
+                let choice = selection::Choice { revision: intent.stamp.revision, generation: intent.stamp.generation,
+                    page_id: intent.stamp.request_id, offset: intent.stamp.offset, index: intent.absolute_index };
+                assert_eq!(choice.index, 803);
+                let mut exchange = |request: Frame, selection_id: u64| -> AnyResult<selection::Receipt> {
+                    let id = request.request_id;
+                    request.write_to(&mut file)?;
+                    Ok(selection::Receipt::accept(&Frame::read_from(&mut file)?, id, selection_id)?)
+                };
+                let old = selection::Choice { page_id: 1, offset: 0, index: 3, ..choice };
+                assert_eq!(exchange(old.encode(3)?, 3)?, selection::Receipt::Rejected);
+                assert_eq!(exchange(choice.encode(4)?, 4)?, selection::Receipt::Reserved);
+                assert_eq!(exchange(choice.encode(5)?, 5)?, selection::Receipt::Rejected);
+                // The IPC fixture does not own a TSF document. Report NotApplied,
+                // never pretend that reserving a candidate writes the document.
+                let ack = selection::Ack { selection_id: 4, outcome: selection::Outcome::NotApplied };
+                assert_eq!(exchange(ack.encode(6)?, 4)?, selection::Receipt::Recorded);
+                assert_eq!(exchange(ack.encode(7)?, 4)?, selection::Receipt::Rejected);
+                println!("Cross-process HWND intent: old-page rejection, one reservation, NotApplied acknowledgement, replay rejected: PASS");
+            }
             "client-query" => {
                 let mut micros = Vec::new();
                 let cases = [
@@ -480,6 +514,7 @@ mod transport {
             "client",
             "client-query",
             "client-page",
+            "client-select",
         ] {
             let mut pipe = Pipe::create(&name, &sid)?;
             let mut child = ChildGuard(
@@ -507,6 +542,21 @@ mod transport {
                     paging::reply(&request, &lex, 7)?.write_to(&mut pipe)?;
                 }
                 assert!(child.0.wait()?.success());
+                continue;
+            }
+            if mode == "client-select" {
+                let lex = paging::fixture()?;
+                let mut session = selection::Session::new(7)?;
+                for id in 1..=7 {
+                    pipe.reset_deadline(NORMAL);
+                    let request = Frame::read_from(&mut pipe)?;
+                    if request.request_id != id { return Err("unexpected selection protocol ID".into()); }
+                    let response = if id <= 2 { session.page(&request, &lex)? }
+                        else { session.control(&request)? };
+                    response.write_to(&mut pipe)?;
+                }
+                assert!(child.0.wait()?.success());
+                println!("Connection-local selection reservation and host outcome receipt: PASS");
                 continue;
             }
             if mode == "client-query" {
