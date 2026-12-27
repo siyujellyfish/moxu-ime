@@ -1,0 +1,46 @@
+name: IPC spike
+on:
+  push:
+    branches: [work/ipc-feasibility]
+    paths:
+      - 'spikes/ipc/**'
+      - '.github/workflows/ipc-spike.yml'
+permissions:
+  contents: read
+concurrency:
+  group: ipc-spike-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  ipc:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fetch exact commit
+        shell: bash
+        env:
+          EXPECTED: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          EVENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "${#EXPECTED}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "https://github.com/$REPO.git"
+          git fetch --no-tags origin "$EVENT_REF"
+          git checkout --detach "$EXPECTED"
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - run: cargo test --manifest-path spikes/ipc/Cargo.toml --locked
+      - run: cargo build --manifest-path spikes/ipc/Cargo.toml --locked
+      - name: Bounded synthetic cross-process smoke
+        run: |
+          $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $process = Start-Process -FilePath spikes/ipc/target/debug/moxu-ipc-spike.exe -ArgumentList @('server', $sid) -NoNewWindow -PassThru
+          if (!$process.WaitForExit(15000)) {
+            taskkill /PID $process.Id /T /F
+            throw 'IPC smoke exceeded 15 seconds'
+          }
+          if ($process.ExitCode -ne 0) { exit $process.ExitCode }
