@@ -21,7 +21,7 @@ mod transport {
     use windows::Win32::{
         Foundation::{
             CloseHandle, LocalFree, ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING,
-            ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, HLOCAL,
+            ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, HLOCAL, RECT,
             WAIT_OBJECT_0, WAIT_TIMEOUT,
         },
         Security::{
