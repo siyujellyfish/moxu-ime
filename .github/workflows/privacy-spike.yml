@@ -38,16 +38,7 @@ jobs:
           git fetch --no-tags origin "$EVENT_REF"
           git checkout --detach "$EXPECTED"
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-      - name: Normalize privacy source for review
-        shell: bash
-        run: |
-          cargo fmt --all
-          git diff --check
-          for f in crates/moxu-tsf/src/privacy.rs crates/moxu-tsf/examples/tsf_composition_smoke.rs; do
-            printf 'FMT_FILE_BEGIN %s\n' "$f"
-            base64 -w0 "$f"
-            printf '\nFMT_FILE_END\n'
-          done
+      - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - name: Compile original fixture
