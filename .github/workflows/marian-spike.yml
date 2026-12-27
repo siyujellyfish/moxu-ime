@@ -58,13 +58,21 @@ jobs:
             try {
             $dir = Join-Path $env:RUNNER_TEMP "model-$direction"
             & spikes/marian/fetch-model.ps1 $direction $dir
-            foreach ($profile in @('baseline','lean')) {
+            $seven = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+            if (Test-Path $seven) {
+              $archive = Join-Path $env:RUNNER_TEMP "$direction-model.7z"
+              & $seven a -t7z -m0=lzma2 -mx=5 -mmt=2 -md=32m $archive "$dir/*"
+              if ($LASTEXITCODE -ne 0) { throw 'compression failed' }
+              "MODEL_ARCHIVE_BYTES $direction $((Get-Item $archive).Length)"
+              Remove-Item -LiteralPath $archive
+            } else { Write-Warning '7-Zip unavailable; compression proxy unmeasured' }
+            foreach ($profile in @('unoptimized','phased')) {
             $stdout = Join-Path $env:RUNNER_TEMP "$direction-$profile.stdout"
             $stderr = Join-Path $env:RUNNER_TEMP "$direction-$profile.stderr"
             $proc = Start-Process -FilePath $exe -ArgumentList @('"' + $dll + '"', '"' + $dir + '"', $direction, $profile) -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
             $peak = 0L
             $working = 0L
-            $deadline = [DateTime]::UtcNow.AddMinutes(3)
+            $deadline = [DateTime]::UtcNow.AddMinutes(5)
             try {
               while (!$proc.HasExited) {
                 $proc.Refresh()

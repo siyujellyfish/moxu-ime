@@ -1,5 +1,5 @@
 //! Research-only local Marian greedy decode. No network clients or user input.
-use ort::{session::Session, value::Tensor};
+use ort::{session::{Session, builder::GraphOptimizationLevel}, value::Tensor};
 use std::{error::Error, path::{Path, PathBuf}, time::Instant};
 use sentencepiece_rs::SentencePieceProcessor;
 use std::collections::BTreeMap;
@@ -15,13 +15,15 @@ struct Marian {
     target: SentencePieceProcessor,
     vocab: BTreeMap<String, u32>,
     pieces: Vec<String>,
-    encoder: Session,
-    decoder: Session,
+    encoder: Option<Session>,
+    decoder: Option<Session>,
+    dir: PathBuf,
+    profile: String,
     traditional_prefix: Option<u32>,
 }
 
 impl Marian {
-    fn load(dir: &Path, traditional: bool, lean: bool) -> AnyResult<Self> {
+    fn load(dir: &Path, traditional: bool, profile: &str) -> AnyResult<Self> {
         let source = SentencePieceProcessor::open(dir.join("source.spm"))?;
         let target = SentencePieceProcessor::open(dir.join("target.spm"))?;
         let vocab: BTreeMap<String, u32> = serde_json::from_reader(std::fs::File::open(dir.join("vocab.json"))?)?;
@@ -45,18 +47,27 @@ impl Marian {
         } else {
             None
         };
-        let session = |file: &str| -> AnyResult<Session> {
-            let builder = Session::builder()?.with_intra_threads(2)?;
-            let builder = if lean {
-                builder.with_prepacking(false)?.with_memory_pattern(false)?
-                    .with_config_entry("session.enable_cpu_mem_arena", "0")?
-                    .with_intra_op_spinning(false)?
-            } else { builder };
-            Ok(builder.commit_from_file(dir.join(file))?)
+        let (encoder, decoder) = if profile == "phased" {
+            (None, None)
+        } else {
+            (Some(Self::open(dir, "encoder.onnx", profile)?),
+             Some(Self::open(dir, "decoder.onnx", profile)?))
         };
-        let encoder = session("encoder.onnx")?;
-        let decoder = session("decoder.onnx")?;
-        Ok(Self { source, target, vocab, pieces, encoder, decoder, traditional_prefix })
+        Ok(Self { source, target, vocab, pieces, encoder, decoder,
+            dir: dir.to_owned(), profile: profile.to_owned(), traditional_prefix })
+    }
+
+    fn open(dir: &Path, file: &str, profile: &str) -> AnyResult<Session> {
+        let builder = Session::builder()?.with_intra_threads(2)?;
+        let builder = if matches!(profile, "lean" | "unoptimized" | "phased") {
+            builder.with_prepacking(false)?.with_memory_pattern(false)?
+                .with_config_entry("session.enable_cpu_mem_arena", "0")?
+                .with_intra_op_spinning(false)?
+        } else { builder };
+        let builder = if matches!(profile, "unoptimized" | "phased") {
+            builder.with_optimization_level(GraphOptimizationLevel::Disable)?
+        } else { builder };
+        Ok(builder.commit_from_file(dir.join(file))?)
     }
 
     fn translate(&mut self, text: &str) -> AnyResult<String> {
@@ -74,7 +85,15 @@ impl Marian {
         let n = input.len();
         let mask = vec![1i64; n];
         let hidden = {
-            let out = self.encoder.run(ort::inputs![
+            let mut temporary;
+            let encoder = match self.encoder.as_mut() {
+                Some(s) => s,
+                None => {
+                    temporary = Self::open(&self.dir, "encoder.onnx", &self.profile)?;
+                    &mut temporary
+                }
+            };
+            let out = encoder.run(ort::inputs![
                 "input_ids" => Tensor::from_array(([1usize, n], input))?,
                 "attention_mask" => Tensor::from_array(([1usize, n], mask.clone()))?
             ])?;
@@ -84,9 +103,18 @@ impl Marian {
             }
             values.to_vec()
         };
+        // In phased mode the encoder has been dropped before creating the decoder.
+        let mut temporary;
+        let decoder = match self.decoder.as_mut() {
+            Some(s) => s,
+            None => {
+                temporary = Self::open(&self.dir, "decoder.onnx", &self.profile)?;
+                &mut temporary
+            }
+        };
         let mut tokens = vec![PAD];
         for _ in 0..MAX_TOKENS {
-            let out = self.decoder.run(ort::inputs![
+            let out = decoder.run(ort::inputs![
                 "input_ids" => Tensor::from_array(([1usize, tokens.len()], tokens.clone()))?,
                 "encoder_attention_mask" => Tensor::from_array(([1usize, n], mask.clone()))?,
                 "encoder_hidden_states" => Tensor::from_array(([1usize, n, 512], hidden.clone()))?
@@ -119,9 +147,9 @@ fn main() -> AnyResult<()> {
     let dll = PathBuf::from(args.next().ok_or("runtime DLL required")?).canonicalize()?;
     let model = PathBuf::from(args.next().ok_or("model directory required")?).canonicalize()?;
     let direction = args.next().ok_or("direction required")?;
-    let profile = args.next().ok_or("baseline or lean profile required")?;
-    let lean = profile == "lean";
-    if !lean && profile != "baseline" { return Err("unknown profile".into()); }
+    let profile = args.next().ok_or("profile required")?;
+    if !matches!(profile.to_str(), Some("baseline" | "lean" | "unoptimized" | "phased")) { return Err("unknown profile".into()); }
+    let profile = profile.to_str().ok_or("invalid profile")?;
     let traditional = direction == "en-zh";
     if !traditional && direction != "zh-en" {
         return Err("invalid direction".into());
@@ -134,7 +162,7 @@ fn main() -> AnyResult<()> {
     let start = Instant::now();
     ort::init_from(dll.to_str().ok_or("non-Unicode DLL path")?)
         .with_telemetry(false).commit()?;
-    let mut translator = Marian::load(&model, traditional, lean)?;
+    let mut translator = Marian::load(&model, traditional, profile)?;
     println!("profile={profile:?} setup_ms={}", start.elapsed().as_millis());
     let mut times = Vec::new();
     for iteration in 0..3 {
