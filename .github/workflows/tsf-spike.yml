@@ -1,0 +1,72 @@
+name: TSF spike
+on:
+  push:
+    branches: [work/tsf-prototype]
+    paths:
+      - 'crates/moxu-tsf/**'
+      - '.github/workflows/tsf-spike.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tsf-spike-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compile:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Fetch exact commit
+        shell: bash
+        env:
+          EXPECTED: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          EVENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "${#EXPECTED}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "https://github.com/$REPO.git"
+          git fetch --no-tags origin "$EVENT_REF"
+          git checkout --detach "$EXPECTED"
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - name: Verify committed formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy review
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Record resolved dependencies
+        run: Get-Content Cargo.lock
+      - name: Compile and test
+        run: |
+          cargo test --workspace --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo build --workspace --all-targets --locked --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Read-only TSF system probe
+        run: cargo run -p moxu-tsf --example tsf_probe --locked
+      - name: Read-only profile status
+        run: cargo run -p moxu-tsf --example tsf_profile --locked -- status
+      - name: Check DLL exports
+        shell: pwsh
+        run: |
+          $dll = Resolve-Path target/x86_64-pc-windows-msvc/debug/moxu_tsf.dll
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -Last 1
+          if (!$dumpbin) { throw "dumpbin unavailable" }
+          $exports = & $dumpbin.FullName /exports $dll.Path
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exports
+          foreach ($name in @("DllGetClassObject", "DllCanUnloadNow")) {
+            if (!($exports -match "\b$name\b")) { throw "Missing export $name" }
+          }
+      - name: Load actual DLL in separate process
+        run: cargo run -p moxu-tsf --example tsf_dll_smoke --locked -- target/x86_64-pc-windows-msvc/debug/moxu_tsf.dll
+      - name: Real TSF synthetic document composition
+        run: cargo run -p moxu-tsf --example tsf_composition_smoke --locked
