@@ -38,17 +38,8 @@ jobs:
           git fetch --no-tags origin "$EVENT_REF"
           git checkout --detach "$EXPECTED"
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-      - name: Normalize ranking source for review
-        shell: bash
-        run: |
-          cargo fmt --all
-          cargo fmt --manifest-path spikes/learning/Cargo.toml
-          git diff --check
-          for f in crates/moxu-core/src/lexicon.rs spikes/learning/src/ranking.rs; do
-            printf 'FMT_FILE_BEGIN %s\n' "$f"
-            base64 -w0 "$f"
-            printf '\nFMT_FILE_END\n'
-          done
+      - run: cargo fmt --all -- --check
+      - run: cargo fmt --manifest-path spikes/learning/Cargo.toml -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo clippy --manifest-path spikes/learning/Cargo.toml --all-targets --locked -- -D warnings
