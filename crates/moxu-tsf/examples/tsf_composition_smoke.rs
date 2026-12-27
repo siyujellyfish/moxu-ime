@@ -505,18 +505,26 @@ mod probe {
                 return Err(fail(E_UNEXPECTED));
             }
             let chosen = state.borrow().snapshot();
-            let index = chosen.candidates.iter().position(|c| c.surface == wanted)
+            let index = chosen
+                .candidates
+                .iter()
+                .position(|c| c.surface == wanted)
                 .ok_or_else(|| fail(E_UNEXPECTED))?;
             let rev = chosen.revision;
             let saved = slot.clone();
             let session = state.clone();
             edit(context, tid, move |cookie| {
-                let mut comp = saved.borrow_mut().take().ok_or_else(|| fail(E_UNEXPECTED))?;
+                let mut comp = saved
+                    .borrow_mut()
+                    .take()
+                    .ok_or_else(|| fail(E_UNEXPECTED))?;
                 if !comp.is_active() {
                     session.borrow_mut().reset(Eligibility::Unknown, mode);
                     return Err(fail(E_UNEXPECTED));
                 }
-                let selected = session.borrow_mut().select(rev, index)
+                let selected = session
+                    .borrow_mut()
+                    .select(rev, index)
                     .ok_or_else(|| fail(E_UNEXPECTED))?;
                 comp.replace(cookie, &selected)?;
                 comp.commit(cookie)?;
@@ -532,26 +540,36 @@ mod probe {
         }
 
         // No candidate is consumed or applied on denial of the host's edit lock.
-        state.borrow_mut().reset(Eligibility::Allowed, InputMode::Auto);
-        for key in "au/".chars() { state.borrow_mut().key(Key::Character(key), &engine); }
+        state
+            .borrow_mut()
+            .reset(Eligibility::Allowed, InputMode::Auto);
+        for key in "au/".chars() {
+            state.borrow_mut().key(Key::Character(key), &engine);
+        }
         let ready = state.borrow().snapshot();
         let rev = ready.revision;
         let session = state.clone();
         let ctx = context.clone();
         deny_lock.set(true);
         let denied = edit(context, tid, move |cookie| {
-            let selected = session.borrow_mut().select(rev, 0).ok_or_else(|| fail(E_UNEXPECTED))?;
+            let selected = session
+                .borrow_mut()
+                .select(rev, 0)
+                .ok_or_else(|| fail(E_UNEXPECTED))?;
             let mut comp = Composition::start(&ctx, &ctx.GetEnd(cookie)?, cookie)?;
             comp.replace(cookie, &selected)?;
             comp.commit(cookie)
         });
         deny_lock.set(false);
-        if denied.is_ok() || state.borrow().snapshot() != ready
+        if denied.is_ok()
+            || state.borrow().snapshot() != ready
             || String::from_utf16_lossy(&data.borrow().text) != expected
         {
             return Err(fail(E_UNEXPECTED));
         }
-        state.borrow_mut().reset(Eligibility::Sensitive, InputMode::Auto);
+        state
+            .borrow_mut()
+            .reset(Eligibility::Sensitive, InputMode::Auto);
         if state.borrow_mut().key(Key::Character('p'), &engine) != KeyResult::Pass
             || state.borrow_mut().select(rev, 0).is_some()
             || !state.borrow().snapshot().raw.is_empty()

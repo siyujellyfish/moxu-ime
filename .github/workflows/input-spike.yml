@@ -38,16 +38,7 @@ jobs:
           git fetch --no-tags origin "$EVENT_REF"
           git checkout --detach "$EXPECTED"
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-      - name: Normalize for review
-        shell: bash
-        run: |
-          cargo fmt --all
-          git diff --check
-          git diff --name-only -z -- '*.rs' | while IFS= read -r -d '' path; do
-            printf 'FMT_FILE_BEGIN %s\n' "$path"
-            base64 -w 0 "$path"
-            printf '\nFMT_FILE_END\n'
-          done
+      - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - name: Compile original fixture
