@@ -7,7 +7,8 @@ mod probe {
         lexicon::Lexicon,
     };
     use moxu_ipc_spike::{
-        client::Client, paging, selection,
+        client::Client,
+        paging, selection,
         worker::{Stamp as WorkerStamp, Worker},
         Frame,
     };
@@ -70,9 +71,10 @@ mod probe {
         }
         // Open during fixture setup, never from a TSF key/edit callback.
         let mut client = wire(Client::open(&endpoint, pid))?;
-        let worker = wire(Worker::spawn_cancellable(1, move |request, deadline, cancel| {
-            client.exchange(request, deadline, cancel)
-        }))?;
+        let worker = wire(Worker::spawn_cancellable(
+            1,
+            move |request, deadline, cancel| client.exchange(request, deadline, cancel),
+        ))?;
         Ok(Some(worker))
     }
 
@@ -1132,7 +1134,11 @@ mod probe {
         }
         let popup_stamp = Cell::new(None::<Stamp>);
         let gate = SessionGate::default();
-        let _events = if bridge.is_some() { Some(gate.subscribe(manager)?) } else { None };
+        let _events = if bridge.is_some() {
+            Some(gate.subscribe(manager)?)
+        } else {
+            None
+        };
         let bridge_lease = RefCell::new(None::<Lease>);
         let mut popup = Popup::new()?;
         // The synthetic host supplies a screen-coordinate caret rectangle near
@@ -1149,106 +1155,122 @@ mod probe {
             host.layout_rect = Some(layout_anchor);
             host.layout_clipped = false;
         }
-        let show =
-            |popup: &mut Popup, request_id: u64, pipe: Option<&mut Worker>| -> Result<(Stamp, u32)> {
-                let snap = state.borrow().snapshot();
-                let mut surfaces = snap
-                    .candidates
-                    .iter()
-                    .map(|c| c.surface.clone())
-                    .collect::<Vec<_>>();
-                if let Some(pipe) = pipe {
-                    // The exact-key service offers a subset of the local Auto candidates.
-                    // Verify the complete expected exact page and its index mapping;
-                    // never use remote text as the document write source.
-                    let q = paging::Request {
-                        revision: snap.revision,
-                        generation: 7,
-                        mode: moxu_core::lexicon::Mode::Pinyin,
-                        key: snap.raw.clone(),
-                        offset: 0,
-                        limit: 16,
-                    };
-                    let lease = bridge_lease.borrow().clone().ok_or_else(|| fail(E_UNEXPECTED))?;
-                    let worker_stamp = WorkerStamp { connection: 1, revision: snap.revision, generation: 7 };
-                    let response = exchange_fixture(manager, pipe, worker_stamp, wire(q.encode(request_id))?, || {
-                        Ok(state.borrow().snapshot().revision == snap.revision && lease.focused(manager, context)?)
-                    })?;
-                    let page = wire(paging::accept(&response, request_id, &q, snap.revision, 7))?;
-                    let lex =
-                        Lexicon::from_tsv(include_str!("../../../resources/fixtures/lexicon.tsv"))
-                            .map_err(|_| fail(E_UNEXPECTED))?;
-                    let expected = lex.lookup_page(q.mode, &q.key, 0, 16);
-                    if page.next_offset.is_some()
-                        || page.total as usize != expected.total
-                        || page.entries.len() != expected.entries.len()
-                        || page
-                            .entries
-                            .iter()
-                            .zip(&expected.entries)
-                            .any(|(a, b)| a.surface != b.surface || a.score != b.score)
-                        || page
-                            .entries
-                            .iter()
-                            .enumerate()
-                            .any(|(i, a)| surfaces.get(i) != Some(&a.surface))
-                    {
-                        return Err(fail(E_UNEXPECTED));
-                    }
-                    surfaces.truncate(page.entries.len());
-                }
-                let index = surfaces
-                    .iter()
-                    .position(|s| s == "名")
-                    .ok_or_else(|| fail(E_UNEXPECTED))? as u32;
-                if index == 0 {
-                    return Err(fail(E_UNEXPECTED));
-                }
-                let stamp = Stamp {
+        let show = |popup: &mut Popup,
+                    request_id: u64,
+                    pipe: Option<&mut Worker>|
+         -> Result<(Stamp, u32)> {
+            let snap = state.borrow().snapshot();
+            let mut surfaces = snap
+                .candidates
+                .iter()
+                .map(|c| c.surface.clone())
+                .collect::<Vec<_>>();
+            if let Some(pipe) = pipe {
+                // The exact-key service offers a subset of the local Auto candidates.
+                // Verify the complete expected exact page and its index mapping;
+                // never use remote text as the document write source.
+                let q = paging::Request {
                     revision: snap.revision,
                     generation: 7,
-                    request_id,
+                    mode: moxu_core::lexicon::Mode::Pinyin,
+                    key: snap.raw.clone(),
                     offset: 0,
+                    limit: 16,
                 };
-                popup_stamp.set(None);
-                let anchor = Rc::new(Cell::new(None::<RECT>));
-                let anchor_out = anchor.clone();
-                let ctx = context.clone();
-                edit_read(context, tid, move |cookie| {
-                    anchor_out.set(unsafe { caret_screen_rect(&ctx, cookie)? });
-                    Ok(())
-                })
-                .map_err(|error| {
-                    Error::new(
-                        error.code(),
-                        format!("Popup {request_id} layout read: {error}"),
-                    )
-                })?;
-                let model = Model::new(
-                    stamp,
-                    surfaces.len() as u32,
-                    &surfaces,
-                    Orientation::Horizontal,
+                let lease = bridge_lease
+                    .borrow()
+                    .clone()
+                    .ok_or_else(|| fail(E_UNEXPECTED))?;
+                let worker_stamp = WorkerStamp {
+                    connection: 1,
+                    revision: snap.revision,
+                    generation: 7,
+                };
+                let response = exchange_fixture(
+                    manager,
+                    pipe,
+                    worker_stamp,
+                    wire(q.encode(request_id))?,
+                    || {
+                        Ok(state.borrow().snapshot().revision == snap.revision
+                            && lease.focused(manager, context)?)
+                    },
                 )?;
-                if let Some(anchor) = anchor.get() {
-                    popup.present_at(stamp, model, anchor)?;
-                    let actual = popup.window_rect()?;
-                    let work = popup.work_area()?;
-                    if actual.left < work.left
-                        || actual.top < work.top
-                        || actual.right > work.right
-                        || actual.bottom > work.bottom
-                        || !popup.per_monitor_v2()
-                        || popup.dpi() == 0
-                    {
-                        return Err(fail(E_UNEXPECTED));
-                    }
-                } else {
-                    popup.present(stamp, model)?;
+                let page = wire(paging::accept(&response, request_id, &q, snap.revision, 7))?;
+                let lex =
+                    Lexicon::from_tsv(include_str!("../../../resources/fixtures/lexicon.tsv"))
+                        .map_err(|_| fail(E_UNEXPECTED))?;
+                let expected = lex.lookup_page(q.mode, &q.key, 0, 16);
+                if page.next_offset.is_some()
+                    || page.total as usize != expected.total
+                    || page.entries.len() != expected.entries.len()
+                    || page
+                        .entries
+                        .iter()
+                        .zip(&expected.entries)
+                        .any(|(a, b)| a.surface != b.surface || a.score != b.score)
+                    || page
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .any(|(i, a)| surfaces.get(i) != Some(&a.surface))
+                {
+                    return Err(fail(E_UNEXPECTED));
                 }
-                popup_stamp.set(Some(stamp));
-                Ok((stamp, index))
+                surfaces.truncate(page.entries.len());
+            }
+            let index = surfaces
+                .iter()
+                .position(|s| s == "名")
+                .ok_or_else(|| fail(E_UNEXPECTED))? as u32;
+            if index == 0 {
+                return Err(fail(E_UNEXPECTED));
+            }
+            let stamp = Stamp {
+                revision: snap.revision,
+                generation: 7,
+                request_id,
+                offset: 0,
             };
+            popup_stamp.set(None);
+            let anchor = Rc::new(Cell::new(None::<RECT>));
+            let anchor_out = anchor.clone();
+            let ctx = context.clone();
+            edit_read(context, tid, move |cookie| {
+                anchor_out.set(unsafe { caret_screen_rect(&ctx, cookie)? });
+                Ok(())
+            })
+            .map_err(|error| {
+                Error::new(
+                    error.code(),
+                    format!("Popup {request_id} layout read: {error}"),
+                )
+            })?;
+            let model = Model::new(
+                stamp,
+                surfaces.len() as u32,
+                &surfaces,
+                Orientation::Horizontal,
+            )?;
+            if let Some(anchor) = anchor.get() {
+                popup.present_at(stamp, model, anchor)?;
+                let actual = popup.window_rect()?;
+                let work = popup.work_area()?;
+                if actual.left < work.left
+                    || actual.top < work.top
+                    || actual.right > work.right
+                    || actual.bottom > work.bottom
+                    || !popup.per_monitor_v2()
+                    || popup.dpi() == 0
+                {
+                    return Err(fail(E_UNEXPECTED));
+                }
+            } else {
+                popup.present(stamp, model)?;
+            }
+            popup_stamp.set(Some(stamp));
+            Ok((stamp, index))
+        };
         // Both the original synchronous fixture and the queued path consume
         // exactly one host-owned candidate intent; the action checks again under the cookie.
         let prepare = |intent: Intent| -> Option<Box<dyn FnOnce(u32) -> Result<bool>>> {
@@ -1264,7 +1286,11 @@ mod probe {
             let slot = slot.clone();
             let state = state.clone();
             let focus = focus.clone();
-            let lease = if intent.stamp.request_id == 5 { bridge_lease.borrow().clone() } else { None };
+            let lease = if intent.stamp.request_id == 5 {
+                bridge_lease.borrow().clone()
+            } else {
+                None
+            };
             let manager = manager.clone();
             Some(Box::new(move |cookie| unsafe {
                 if let Some(lease) = lease {
@@ -1427,7 +1453,11 @@ mod probe {
         assert!(stale_focus.take_receipt().is_none());
         println!("Async stale focus no mutation: PASS");
         if bridge.is_some() {
-            let stamp = SessionStamp { connection: 1, revision: state.borrow().snapshot().revision, generation: 7 };
+            let stamp = SessionStamp {
+                connection: 1,
+                revision: state.borrow().snapshot().revision,
+                generation: 7,
+            };
             let lease = gate.publish(stamp).ok_or_else(|| fail(E_UNEXPECTED))?;
             if !lease.focused(manager, context)? {
                 return Err(fail(E_UNEXPECTED));
@@ -1446,11 +1476,20 @@ mod probe {
                 offset: stamp.offset,
                 index: selected.absolute_index,
             };
-            let lease = bridge_lease.borrow().clone().ok_or_else(|| fail(E_UNEXPECTED))?;
-            let worker_stamp = WorkerStamp { connection: 1, revision: stamp.revision, generation: stamp.generation };
-            let receipt = exchange_fixture(manager, pipe, worker_stamp, wire(choice.encode(6))?, || {
-                Ok(state.borrow().snapshot().revision == stamp.revision && lease.focused(manager, context)?)
-            })?;
+            let lease = bridge_lease
+                .borrow()
+                .clone()
+                .ok_or_else(|| fail(E_UNEXPECTED))?;
+            let worker_stamp = WorkerStamp {
+                connection: 1,
+                revision: stamp.revision,
+                generation: stamp.generation,
+            };
+            let receipt =
+                exchange_fixture(manager, pipe, worker_stamp, wire(choice.encode(6))?, || {
+                    Ok(state.borrow().snapshot().revision == stamp.revision
+                        && lease.focused(manager, context)?)
+                })?;
             if wire(selection::Receipt::accept(&receipt, 6, 6))? != selection::Receipt::Reserved {
                 return Err(fail(E_UNEXPECTED));
             }
@@ -1505,8 +1544,15 @@ mod probe {
             // A commit advances/clears the input revision. The receipt reports
             // the old transaction, not a new authorization to edit.
             gate.invalidate();
-            let worker_stamp = WorkerStamp { connection: 1, revision: stamp.revision, generation: stamp.generation };
-            let recorded = exchange_fixture(manager, pipe, worker_stamp, wire(ack.encode(7))?, || Ok(true))?;
+            let worker_stamp = WorkerStamp {
+                connection: 1,
+                revision: stamp.revision,
+                generation: stamp.generation,
+            };
+            let recorded =
+                exchange_fixture(manager, pipe, worker_stamp, wire(ack.encode(7))?, || {
+                    Ok(true)
+                })?;
             if wire(selection::Receipt::accept(&recorded, 7, selection_id))?
                 != selection::Receipt::Recorded
             {

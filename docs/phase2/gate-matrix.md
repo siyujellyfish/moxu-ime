@@ -40,3 +40,8 @@ Windows Integration run 52107211667 on 4b94941 passed root and standalone regres
 - PR #33 merged, 52174520422 and 52174976973 passed host receipt and expired grant guard.
 - PR #34 merged, 52174719726 and 52228553492 passed absolute service deadline and reconnect.
 - Branch work/ipc-tsf-bridge, 52229019605 passed actual cross-process exact candidate page, HWND selection, reservation, non-first candidate 名 written via real TSF manager in synthetic document, Applied/Recorded exchange. No installed TIP or production host identity/scheduler/learning acceptance. Keep passive sink and unresolved phase gates.
+
+## Worker bridge evidence (2026-12-28)
+- PR #37 merged: 52242245796 bounded IPC worker; PR #38 merged: 52248732082 observed focus mismatch revocation, automatic notification remains unverified.
+- PR #39 merged: 52248469227 and 52266333024 real pending overlapped client read cancellation/deadline and reaping.
+- Branch work/worker-tsf-bridge: 52266675122 verified the nonblocking worker and session-checked actual TSF commit in the synthetic application. No production scheduler, automatic focus event, learning or desktop acceptance.

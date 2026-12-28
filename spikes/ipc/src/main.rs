@@ -318,7 +318,8 @@ mod transport {
                 let signal = pending.clone();
                 let (done, result) = mpsc::sync_channel(1);
                 let mut worker = Worker::spawn_cancellable(1, move |request, deadline, cancel| {
-                    let outcome = client.exchange_observed(request, deadline, cancel, Some(&signal));
+                    let outcome =
+                        client.exchange_observed(request, deadline, cancel, Some(&signal));
                     let _ = done.try_send(outcome.as_ref().err().map(io::Error::kind));
                     outcome
                 })?;

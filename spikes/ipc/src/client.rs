@@ -9,13 +9,15 @@ use std::{
     time::Instant,
 };
 use windows::Win32::{
-    Foundation::{CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA,
-        ERROR_PIPE_NOT_CONNECTED, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Foundation::{
+        CloseHandle, ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_NOT_CONNECTED,
+        HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    },
     Storage::FileSystem::{ReadFile, WriteFile, FILE_FLAG_OVERLAPPED},
     System::{
-        IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
         Pipes::GetNamedPipeServerProcessId,
         Threading::{CreateEventW, WaitForSingleObject},
+        IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
     },
 };
 use windows_core::{Error, HRESULT, PCWSTR};
@@ -50,7 +52,6 @@ fn wait_ms(deadline: Instant) -> io::Result<u32> {
         .ok_or_else(timeout)?;
     Ok(remaining.as_millis().max(1).min(u32::MAX as u128 - 1) as u32)
 }
-
 
 // Own no raw handle: the worker retains the File throughout every operation.
 // Only this worker thread touches the handle. Each operation owns its event
@@ -149,7 +150,6 @@ impl Write for ClientIo<'_> {
     }
 }
 
-
 /// Own one connection; call exchange only from the dedicated worker.
 pub struct Client {
     file: Option<File>,
@@ -160,35 +160,60 @@ impl Client {
     /// This is not a production authentication or service discovery handshake.
     pub fn open(endpoint: &str, expected_pid: u32) -> io::Result<Self> {
         if expected_pid == 0 || !endpoint.starts_with(r"\\.\pipe\MoXu-spike-") {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid local endpoint"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid local endpoint",
+            ));
         }
-        let file = OpenOptions::new().read(true).write(true)
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
             .security_qos_flags(0x0011_0000)
             .custom_flags(FILE_FLAG_OVERLAPPED.0)
             .open(endpoint)?;
         let mut actual = 0;
-        unsafe {
-            GetNamedPipeServerProcessId(HANDLE(file.as_raw_handle()), &mut actual)
-        }.map_err(win_io)?;
+        unsafe { GetNamedPipeServerProcessId(HANDLE(file.as_raw_handle()), &mut actual) }
+            .map_err(win_io)?;
         if actual != expected_pid {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied, "unexpected server PID"));
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "unexpected server PID",
+            ));
         }
         Ok(Self { file: Some(file) })
     }
 
-    pub fn exchange(&mut self, request: Frame, deadline: Instant, cancel: &Cancellation) -> io::Result<Frame> {
+    pub fn exchange(
+        &mut self,
+        request: Frame,
+        deadline: Instant,
+        cancel: &Cancellation,
+    ) -> io::Result<Frame> {
         self.exchange_observed(request, deadline, cancel, None)
     }
 
     /// Fixture-only observation of a real pending read, not an I/O callback.
     #[doc(hidden)]
     pub fn exchange_observed(
-        &mut self, request: Frame, deadline: Instant, cancel: &Cancellation,
+        &mut self,
+        request: Frame,
+        deadline: Instant,
+        cancel: &Cancellation,
         pending_read: Option<&AtomicBool>,
     ) -> io::Result<Frame> {
-        let file = self.file.as_ref().ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "client closed"))?;
-        let mut io = ClientIo { file, deadline, cancel, pending_read };
-        let result = request.write_to(&mut io).and_then(|_| Frame::read_from(&mut io));
+        let file = self
+            .file
+            .as_ref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "client closed"))?;
+        let mut io = ClientIo {
+            file,
+            deadline,
+            cancel,
+            pending_read,
+        };
+        let result = request
+            .write_to(&mut io)
+            .and_then(|_| Frame::read_from(&mut io));
         if result.is_err() {
             // A partial frame or failed operation poisons the byte stream.
             // ClientIo drains pending kernel work before returning.
