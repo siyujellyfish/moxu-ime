@@ -6,17 +6,23 @@ mod probe {
         input::{Eligibility, Engine, InputMode, InputSession, Key, KeyResult},
         lexicon::Lexicon,
     };
+    use moxu_ipc_spike::{paging, selection, Frame};
     use moxu_tsf::{
         async_edit::{EditStatus, EditTicket},
         composition::{caret_range, Composition},
         host_edit::{HostEdit, HostOutcome, HostReceipt},
         layout::caret_screen_rect,
         privacy::{inspect, ScopeHint},
+        session_gate::{SessionGate, SessionStamp},
     };
     use moxu_ui_spike::{Intent, Model, Orientation, Popup, Stamp};
     use std::{
         cell::{Cell, RefCell},
         rc::Rc,
+    };
+    use std::{
+        fs::{File, OpenOptions},
+        os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     };
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::{
@@ -40,6 +46,47 @@ mod probe {
     fn fail(code: HRESULT) -> Error {
         Error::from_hresult(code)
     }
+    fn wire<T>(result: std::io::Result<T>) -> Result<T> {
+        result.map_err(|_| Error::new(E_UNEXPECTED, "fixture pipe exchange failed"))
+    }
+
+    fn open_bridge() -> Result<Option<File>> {
+        let mut args = std::env::args().skip(1);
+        let Some(mode) = args.next() else {
+            return Ok(None);
+        };
+        let endpoint = args.next().ok_or_else(|| fail(E_INVALIDARG))?;
+        let pid = args
+            .next()
+            .and_then(|s| s.parse::<u32>().ok())
+            .ok_or_else(|| fail(E_INVALIDARG))?;
+        if mode != "bridge"
+            || !endpoint.starts_with(r"\\.\pipe\MoXu-spike-")
+            || pid == 0
+            || args.next().is_some()
+        {
+            return Err(fail(E_INVALIDARG));
+        }
+        let file = wire(
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .security_qos_flags(0x0011_0000)
+                .open(endpoint),
+        )?;
+        let mut actual = 0;
+        unsafe {
+            windows::Win32::System::Pipes::GetNamedPipeServerProcessId(
+                windows::Win32::Foundation::HANDLE(file.as_raw_handle()),
+                &mut actual,
+            )?;
+        }
+        if actual != pid {
+            return Err(fail(E_UNEXPECTED));
+        }
+        Ok(Some(file))
+    }
+
     fn unsupported<T>() -> Result<T> {
         Err(fail(E_NOTIMPL))
     }
@@ -871,6 +918,7 @@ mod probe {
         tid: u32,
         data: &Rc<RefCell<Data>>,
         deny_lock: &Rc<Cell<bool>>,
+        mut bridge: Option<&mut File>,
     ) -> Result<()> {
         let engine = Rc::new(Engine::new(
             Lexicon::from_tsv(include_str!("../../../resources/fixtures/lexicon.tsv"))
@@ -1064,65 +1112,103 @@ mod probe {
             host.layout_rect = Some(layout_anchor);
             host.layout_clipped = false;
         }
-        let show = |popup: &mut Popup, request_id: u64| -> Result<(Stamp, u32)> {
-            let snap = state.borrow().snapshot();
-            let surfaces = snap
-                .candidates
-                .iter()
-                .map(|c| c.surface.clone())
-                .collect::<Vec<_>>();
-            let index = surfaces
-                .iter()
-                .position(|s| s == "名")
-                .ok_or_else(|| fail(E_UNEXPECTED))? as u32;
-            if index == 0 {
-                return Err(fail(E_UNEXPECTED));
-            }
-            let stamp = Stamp {
-                revision: snap.revision,
-                generation: 7,
-                request_id,
-                offset: 0,
-            };
-            popup_stamp.set(None);
-            let anchor = Rc::new(Cell::new(None::<RECT>));
-            let anchor_out = anchor.clone();
-            let ctx = context.clone();
-            edit_read(context, tid, move |cookie| {
-                anchor_out.set(unsafe { caret_screen_rect(&ctx, cookie)? });
-                Ok(())
-            })
-            .map_err(|error| {
-                Error::new(
-                    error.code(),
-                    format!("Popup {request_id} layout read: {error}"),
-                )
-            })?;
-            let model = Model::new(
-                stamp,
-                surfaces.len() as u32,
-                &surfaces,
-                Orientation::Horizontal,
-            )?;
-            if let Some(anchor) = anchor.get() {
-                popup.present_at(stamp, model, anchor)?;
-                let actual = popup.window_rect()?;
-                let work = popup.work_area()?;
-                if actual.left < work.left
-                    || actual.top < work.top
-                    || actual.right > work.right
-                    || actual.bottom > work.bottom
-                    || !popup.per_monitor_v2()
-                    || popup.dpi() == 0
-                {
+        let show =
+            |popup: &mut Popup, request_id: u64, pipe: Option<&mut File>| -> Result<(Stamp, u32)> {
+                let snap = state.borrow().snapshot();
+                let mut surfaces = snap
+                    .candidates
+                    .iter()
+                    .map(|c| c.surface.clone())
+                    .collect::<Vec<_>>();
+                if let Some(pipe) = pipe {
+                    // The exact-key service offers a subset of the local Auto candidates.
+                    // Verify the complete expected exact page and its index mapping;
+                    // never use remote text as the document write source.
+                    let q = paging::Request {
+                        revision: snap.revision,
+                        generation: 7,
+                        mode: moxu_core::lexicon::Mode::Pinyin,
+                        key: snap.raw.clone(),
+                        offset: 0,
+                        limit: 16,
+                    };
+                    wire(wire(q.encode(request_id))?.write_to(&mut *pipe))?;
+                    let response = wire(Frame::read_from(&mut *pipe))?;
+                    let page = wire(paging::accept(&response, request_id, &q, snap.revision, 7))?;
+                    let lex =
+                        Lexicon::from_tsv(include_str!("../../../resources/fixtures/lexicon.tsv"))
+                            .map_err(|_| fail(E_UNEXPECTED))?;
+                    let expected = lex.lookup_page(q.mode, &q.key, 0, 16);
+                    if page.next_offset.is_some()
+                        || page.total as usize != expected.total
+                        || page.entries.len() != expected.entries.len()
+                        || page
+                            .entries
+                            .iter()
+                            .zip(&expected.entries)
+                            .any(|(a, b)| a.surface != b.surface || a.score != b.score)
+                        || page
+                            .entries
+                            .iter()
+                            .enumerate()
+                            .any(|(i, a)| surfaces.get(i) != Some(&a.surface))
+                    {
+                        return Err(fail(E_UNEXPECTED));
+                    }
+                    surfaces.truncate(page.entries.len());
+                }
+                let index = surfaces
+                    .iter()
+                    .position(|s| s == "名")
+                    .ok_or_else(|| fail(E_UNEXPECTED))? as u32;
+                if index == 0 {
                     return Err(fail(E_UNEXPECTED));
                 }
-            } else {
-                popup.present(stamp, model)?;
-            }
-            popup_stamp.set(Some(stamp));
-            Ok((stamp, index))
-        };
+                let stamp = Stamp {
+                    revision: snap.revision,
+                    generation: 7,
+                    request_id,
+                    offset: 0,
+                };
+                popup_stamp.set(None);
+                let anchor = Rc::new(Cell::new(None::<RECT>));
+                let anchor_out = anchor.clone();
+                let ctx = context.clone();
+                edit_read(context, tid, move |cookie| {
+                    anchor_out.set(unsafe { caret_screen_rect(&ctx, cookie)? });
+                    Ok(())
+                })
+                .map_err(|error| {
+                    Error::new(
+                        error.code(),
+                        format!("Popup {request_id} layout read: {error}"),
+                    )
+                })?;
+                let model = Model::new(
+                    stamp,
+                    surfaces.len() as u32,
+                    &surfaces,
+                    Orientation::Horizontal,
+                )?;
+                if let Some(anchor) = anchor.get() {
+                    popup.present_at(stamp, model, anchor)?;
+                    let actual = popup.window_rect()?;
+                    let work = popup.work_area()?;
+                    if actual.left < work.left
+                        || actual.top < work.top
+                        || actual.right > work.right
+                        || actual.bottom > work.bottom
+                        || !popup.per_monitor_v2()
+                        || popup.dpi() == 0
+                    {
+                        return Err(fail(E_UNEXPECTED));
+                    }
+                } else {
+                    popup.present(stamp, model)?;
+                }
+                popup_stamp.set(Some(stamp));
+                Ok((stamp, index))
+            };
         // Both the original synchronous fixture and the queued path consume
         // exactly one host-owned candidate intent; the action checks again under the cookie.
         let prepare = |intent: Intent| -> Option<Box<dyn FnOnce(u32) -> Result<bool>>> {
@@ -1178,8 +1264,7 @@ mod probe {
             })?;
             Ok(done.get())
         };
-        let queue = |intent: Intent| -> Result<HostEdit> {
-            let selection_id = intent.stamp.request_id;
+        let queue = |intent: Intent, selection_id: u64| -> Result<HostEdit> {
             let action = prepare(intent).ok_or_else(|| fail(E_UNEXPECTED))?;
             HostEdit::request(
                 context,
@@ -1189,7 +1274,7 @@ mod probe {
                 action,
             )
         };
-        let (stamp, index) = show(&mut popup, 1)?;
+        let (stamp, index) = show(&mut popup, 1, None)?;
         let stale = popup
             .select(stamp, index)
             .ok_or_else(|| fail(E_UNEXPECTED))?;
@@ -1208,7 +1293,7 @@ mod probe {
             return Err(fail(E_UNEXPECTED));
         }
         data.borrow_mut().layout_clipped = true;
-        let (stamp, index) = show(&mut popup, 2)?;
+        let (stamp, index) = show(&mut popup, 2, None)?;
         data.borrow_mut().layout_clipped = false;
         let denied_intent = popup
             .select(stamp, index)
@@ -1226,13 +1311,13 @@ mod probe {
             return Err(fail(E_UNEXPECTED));
         }
         println!("Async selection fixture: prior stale and denied checks passed");
-        let (stamp, index) = show(&mut popup, 3)?;
+        let (stamp, index) = show(&mut popup, 3, None)?;
         println!("Async selection fixture: cancellation popup visible");
         let selected = popup
             .fixture_post_click_candidate(stamp, index)
             .ok_or_else(|| fail(E_UNEXPECTED))?;
         println!("Async selection fixture: queued mouse hit resolved");
-        let mut cancelled = queue(selected)?;
+        let mut cancelled = queue(selected, 3)?;
         assert!(cancelled.take_receipt().is_none());
         println!(
             "Async cancellation initial status: {:?}",
@@ -1261,11 +1346,11 @@ mod probe {
         );
         assert!(cancelled.take_receipt().is_none());
         println!("Async cancellation before grant and callback retirement: PASS");
-        let (stamp, index) = show(&mut popup, 4)?;
+        let (stamp, index) = show(&mut popup, 4, None)?;
         let selected = popup
             .fixture_post_click_candidate(stamp, index)
             .ok_or_else(|| fail(E_UNEXPECTED))?;
-        let mut stale_focus = queue(selected)?;
+        let mut stale_focus = queue(selected, 4)?;
         assert!(stale_focus.take_receipt().is_none());
         println!(
             "Async focus initial status: {:?}",
@@ -1294,11 +1379,28 @@ mod probe {
         );
         assert!(stale_focus.take_receipt().is_none());
         println!("Async stale focus no mutation: PASS");
-        let (stamp, index) = show(&mut popup, 5)?;
+        let (stamp, index) = show(&mut popup, 5, bridge.as_deref_mut())?;
         let selected = popup
             .fixture_post_click_candidate(stamp, index)
             .ok_or_else(|| fail(E_UNEXPECTED))?;
-        let mut applied = queue(selected)?;
+        let selection_id = if let Some(pipe) = bridge.as_deref_mut() {
+            let choice = selection::Choice {
+                revision: stamp.revision,
+                generation: stamp.generation,
+                page_id: stamp.request_id,
+                offset: stamp.offset,
+                index: selected.absolute_index,
+            };
+            wire(wire(choice.encode(6))?.write_to(&mut *pipe))?;
+            let receipt = wire(Frame::read_from(&mut *pipe))?;
+            if wire(selection::Receipt::accept(&receipt, 6, 6))? != selection::Receipt::Reserved {
+                return Err(fail(E_UNEXPECTED));
+            }
+            6
+        } else {
+            5
+        };
+        let mut applied = queue(selected, selection_id)?;
         assert!(applied.take_receipt().is_none());
         println!(
             "Async selection initial status: {:?}",
@@ -1329,13 +1431,28 @@ mod probe {
         {
             return Err(fail(E_UNEXPECTED));
         }
+        let receipt = applied.take_receipt().ok_or_else(|| fail(E_UNEXPECTED))?;
         assert_eq!(
-            applied.take_receipt(),
-            Some(HostReceipt {
-                selection_id: 5,
-                outcome: HostOutcome::Applied,
-            })
+            receipt,
+            HostReceipt {
+                selection_id,
+                outcome: HostOutcome::Applied
+            }
         );
+        if let Some(pipe) = bridge {
+            let ack = selection::Ack {
+                selection_id: receipt.selection_id,
+                outcome: selection::Outcome::Applied,
+            };
+            wire(wire(ack.encode(7))?.write_to(&mut *pipe))?;
+            let recorded = wire(Frame::read_from(&mut *pipe))?;
+            if wire(selection::Receipt::accept(&recorded, 7, selection_id))?
+                != selection::Receipt::Recorded
+            {
+                return Err(fail(E_UNEXPECTED));
+            }
+            println!("Actual Named Pipe page -> HWND click -> reservation -> TSF document commit -> Applied acknowledgement: PASS");
+        }
         assert!(applied.take_receipt().is_none());
         println!("Native HWND queued mouse selection -> asynchronous TSF edit -> 名; cancellation, stale focus, denied/replayed intents: PASS");
 
@@ -1472,7 +1589,73 @@ mod probe {
         Ok(())
     }
 
+    unsafe fn exercise_focus_gate(
+        manager: &ITfThreadMgr,
+        doc: &ITfDocumentMgr,
+        context: &ITfContext,
+        tid: u32,
+        data: &Rc<RefCell<Data>>,
+    ) -> Result<()> {
+        // This fixture acts as the application, not the text service.
+        let other_doc = manager.CreateDocumentMgr()?;
+        let store: ITextStoreACP = MemoryStore {
+            data: Rc::new(RefCell::new(Data::default())),
+            sink: RefCell::new(None),
+            locked: Cell::new(0),
+            deny_lock: Rc::new(Cell::new(false)),
+        }.into();
+        let mut other = None;
+        let mut owner_cookie = 0;
+        other_doc.CreateContext(tid, 0, &store, &mut other, &mut owner_cookie)?;
+        let other = other.ok_or_else(|| fail(E_UNEXPECTED))?;
+        other_doc.Push(&other)?;
+        let result = (|| -> Result<()> {
+            manager.SetFocus(doc)?;
+            let gate = SessionGate::default();
+            let stamp = SessionStamp { connection: 1, revision: 2, generation: 7 };
+            let first = gate.publish(stamp).ok_or_else(|| fail(E_UNEXPECTED))?;
+            assert!(first.focused(manager, context)?);
+            assert!(!first.focused(manager, &other)?);
+            manager.SetFocus(&other_doc)?;
+            assert!(!first.focused(manager, context)?);
+            gate.invalidate();
+            manager.SetFocus(doc)?;
+            assert!(!first.focused(manager, context)?);
+
+            let lease = gate.publish(stamp).ok_or_else(|| fail(E_UNEXPECTED))?;
+            let check = lease.clone();
+            let mgr = manager.clone();
+            let ctx = context.clone();
+            let before = data.borrow().text.clone();
+            let mut ticket = HostEdit::request(context, tid, 100,
+                std::time::Instant::now() + std::time::Duration::from_secs(3),
+                move |_| {
+                    if !check.focused(&mgr, &ctx)? { return Ok(false); }
+                    Err(fail(E_UNEXPECTED))
+                })?;
+            assert_eq!(ticket.ticket().status(), EditStatus::Pending);
+            manager.SetFocus(&other_doc)?;
+            gate.invalidate();
+            manager.SetFocus(doc)?;
+            let fresh = gate.publish(stamp).ok_or_else(|| fail(E_UNEXPECTED))?;
+            assert!(fresh.focused(manager, context)?);
+            assert!(!lease.current());
+            assert_eq!(await_fixture_edit(manager, ticket.ticket())?, EditStatus::Skipped);
+            assert_eq!(ticket.take_receipt(), Some(HostReceipt { selection_id: 100, outcome: HostOutcome::NotApplied }));
+            assert_eq!(data.borrow().text, before);
+            println!("Real TSF document focus identity and stale epoch after focus regain: PASS");
+            Ok(())
+        })();
+        let restore = manager.SetFocus(doc);
+        let cleanup = other_doc.Pop(TF_POPF_ALL);
+        result?;
+        restore?;
+        cleanup?;
+        Ok(())
+    }
+
     pub fn run() -> Result<()> {
+        let mut bridge = open_bridge()?;
         struct Apartment;
         impl Drop for Apartment {
             fn drop(&mut self) {
@@ -1657,7 +1840,15 @@ mod probe {
                 }
                 println!("Real TSF denied edit session leaves document untouched: PASS");
                 exercise_engine(&context, tid, &data, &deny_lock)?;
-                exercise_key_callbacks(&manager, &context, tid, &data, &deny_lock)?;
+                exercise_key_callbacks(
+                    &manager,
+                    &context,
+                    tid,
+                    &data,
+                    &deny_lock,
+                    bridge.as_mut(),
+                )?;
+                exercise_focus_gate(&manager, &doc, &context, tid, &data)?;
                 Ok(())
             })();
             let cleanup = doc.Pop(TF_POPF_ALL);

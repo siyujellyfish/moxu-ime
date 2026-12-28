@@ -15,6 +15,6 @@ pub mod preedit;
 #[cfg(windows)]
 pub mod privacy;
 #[cfg(windows)]
-pub mod session_gate;
-#[cfg(windows)]
 mod server;
+#[cfg(windows)]
+pub mod session_gate;

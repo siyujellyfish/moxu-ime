@@ -7,10 +7,21 @@ name = "moxu-core"
 version = "0.1.0"
 
 [[package]]
+name = "moxu-ipc-spike"
+version = "0.1.0"
+dependencies = [
+ "moxu-core",
+ "moxu-ui-spike",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "moxu-tsf"
 version = "0.1.0"
 dependencies = [
  "moxu-core",
+ "moxu-ipc-spike",
  "moxu-ui-spike",
  "windows",
  "windows-core",

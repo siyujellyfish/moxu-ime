@@ -1,6 +1,9 @@
 //! Apartment-local invalidation gate. Does not authorize input or own a document.
 //! All transition sources must invalidate before publishing a new selection.
-use std::{cell::Cell, rc::{Rc, Weak}};
+use std::{
+    cell::Cell,
+    rc::{Rc, Weak},
+};
 use windows::Win32::UI::TextServices::{ITfContext, ITfThreadMgr};
 use windows_core::{IUnknown, Interface, Result};
 
@@ -48,7 +51,11 @@ impl SessionGate {
         }
         self.0.serial.set(serial);
         self.0.active.set(Some(stamp));
-        Some(Lease { epoch: Rc::downgrade(&self.0), serial, stamp })
+        Some(Lease {
+            epoch: Rc::downgrade(&self.0),
+            serial,
+            stamp,
+        })
     }
 
     /// Called on focus loss, context change, deactivation, composition end,
@@ -91,7 +98,11 @@ mod tests {
     use super::*;
 
     fn stamp() -> SessionStamp {
-        SessionStamp { connection: 1, revision: 2, generation: 3 }
+        SessionStamp {
+            connection: 1,
+            revision: 2,
+            generation: 3,
+        }
     }
 
     #[test]
@@ -113,9 +124,18 @@ mod tests {
         let gate = SessionGate::default();
         let a = gate.publish(stamp()).unwrap();
         for next in [
-            SessionStamp { connection: 2, ..stamp() },
-            SessionStamp { revision: 3, ..stamp() },
-            SessionStamp { generation: 4, ..stamp() },
+            SessionStamp {
+                connection: 2,
+                ..stamp()
+            },
+            SessionStamp {
+                revision: 3,
+                ..stamp()
+            },
+            SessionStamp {
+                generation: 4,
+                ..stamp()
+            },
         ] {
             let previous = gate.publish(stamp()).unwrap();
             let fresh = gate.publish(next).unwrap();
@@ -125,7 +145,12 @@ mod tests {
         }
         assert!(!a.current());
         let b = gate.publish(stamp()).unwrap();
-        assert!(gate.publish(SessionStamp { connection: 0, ..stamp() }).is_none());
+        assert!(gate
+            .publish(SessionStamp {
+                connection: 0,
+                ..stamp()
+            })
+            .is_none());
         assert!(!b.current());
     }
 
