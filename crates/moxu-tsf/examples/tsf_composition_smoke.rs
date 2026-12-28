@@ -13,6 +13,7 @@ mod probe {
         host_edit::{HostEdit, HostOutcome, HostReceipt},
         layout::caret_screen_rect,
         privacy::{inspect, ScopeHint},
+        session_gate::{SessionGate, SessionStamp},
     };
     use moxu_ui_spike::{Intent, Model, Orientation, Popup, Stamp};
     use std::{
@@ -1588,6 +1589,101 @@ mod probe {
         Ok(())
     }
 
+    unsafe fn exercise_focus_gate(
+        manager: &ITfThreadMgr,
+        doc: &ITfDocumentMgr,
+        context: &ITfContext,
+        tid: u32,
+        data: &Rc<RefCell<Data>>,
+    ) -> Result<()> {
+        // This fixture acts as the application, not the text service.
+        let other_doc = manager.CreateDocumentMgr()?;
+        let store: ITextStoreACP = MemoryStore {
+            data: Rc::new(RefCell::new(Data::default())),
+            sink: RefCell::new(None),
+            locked: Cell::new(0),
+            deny_lock: Rc::new(Cell::new(false)),
+        }
+        .into();
+        let mut other = None;
+        let mut owner_cookie = 0;
+        other_doc.CreateContext(tid, 0, &store, &mut other, &mut owner_cookie)?;
+        let other = other.ok_or_else(|| fail(E_UNEXPECTED))?;
+        other_doc.Push(&other)?;
+        let result = (|| -> Result<()> {
+            manager.SetFocus(doc)?;
+            let gate = SessionGate::default();
+            let mut events = gate.subscribe(manager)?;
+            let stamp = SessionStamp {
+                connection: 1,
+                revision: 2,
+                generation: 7,
+            };
+            let first = gate.publish(stamp).ok_or_else(|| fail(E_UNEXPECTED))?;
+            assert!(first.focused(manager, context)?);
+            assert!(!first.focused(manager, &other)?);
+            assert!(!first.current());
+            let first = gate.publish(stamp).ok_or_else(|| fail(E_UNEXPECTED))?;
+            manager.SetFocus(&other_doc)?;
+            println!(
+                "Synthetic focus event observed before explicit check: {}",
+                !first.current()
+            );
+            assert!(!first.focused(manager, context)?);
+            assert!(!first.current());
+            manager.SetFocus(doc)?;
+            assert!(!first.focused(manager, context)?);
+
+            let lease = gate.publish(stamp).ok_or_else(|| fail(E_UNEXPECTED))?;
+            let check = lease.clone();
+            let mgr = manager.clone();
+            let ctx = context.clone();
+            let before = data.borrow().text.clone();
+            let mut ticket = HostEdit::request(
+                context,
+                tid,
+                100,
+                std::time::Instant::now() + std::time::Duration::from_secs(3),
+                move |_| {
+                    if !check.focused(&mgr, &ctx)? {
+                        return Ok(false);
+                    }
+                    Err(fail(E_UNEXPECTED))
+                },
+            )?;
+            assert_eq!(ticket.ticket().status(), EditStatus::Pending);
+            manager.SetFocus(&other_doc)?;
+            assert!(!lease.focused(manager, context)?);
+            assert!(!lease.current());
+            manager.SetFocus(doc)?;
+            let fresh = gate.publish(stamp).ok_or_else(|| fail(E_UNEXPECTED))?;
+            assert!(fresh.focused(manager, context)?);
+            assert!(!lease.current());
+            assert_eq!(
+                await_fixture_edit(manager, ticket.ticket())?,
+                EditStatus::Skipped
+            );
+            assert_eq!(
+                ticket.take_receipt(),
+                Some(HostReceipt {
+                    selection_id: 100,
+                    outcome: HostOutcome::NotApplied
+                })
+            );
+            assert_eq!(data.borrow().text, before);
+            events.detach()?;
+            assert!(!fresh.current());
+            println!("Real TSF observed focus mismatch revokes stale epoch after regain; subscription attach/detach: PASS");
+            Ok(())
+        })();
+        let restore = manager.SetFocus(doc);
+        let cleanup = other_doc.Pop(TF_POPF_ALL);
+        result?;
+        restore?;
+        cleanup?;
+        Ok(())
+    }
+
     pub fn run() -> Result<()> {
         let mut bridge = open_bridge()?;
         struct Apartment;
@@ -1782,6 +1878,7 @@ mod probe {
                     &deny_lock,
                     bridge.as_mut(),
                 )?;
+                exercise_focus_gate(&manager, &doc, &context, tid, &data)?;
                 Ok(())
             })();
             let cleanup = doc.Pop(TF_POPF_ALL);

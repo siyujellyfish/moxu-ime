@@ -1,0 +1,327 @@
+//! Apartment-local invalidation gate. Does not authorize input or own a document.
+//! All transition sources must invalidate before publishing a new selection.
+use std::{
+    cell::Cell,
+    rc::{Rc, Weak},
+};
+use windows::Win32::UI::TextServices::{
+    ITfContext, ITfDocumentMgr, ITfSource, ITfThreadMgr, ITfThreadMgrEventSink,
+    ITfThreadMgrEventSink_Impl,
+};
+use windows_core::{implement, IUnknown, Interface, Ref, Result};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionStamp {
+    pub connection: u64,
+    pub revision: u64,
+    pub generation: u64,
+}
+
+struct Epoch {
+    serial: Cell<u64>,
+    active: Cell<Option<SessionStamp>>,
+}
+
+/// Own on one TSF apartment. Dropping the owner invalidates every lease.
+/// No input text, cookie, or COM pointer is retained by this gate.
+pub struct SessionGate(Rc<Epoch>);
+
+#[derive(Clone)]
+pub struct Lease {
+    epoch: Weak<Epoch>,
+    serial: u64,
+    stamp: SessionStamp,
+}
+
+impl Default for SessionGate {
+    fn default() -> Self {
+        Self(Rc::new(Epoch {
+            serial: Cell::new(0),
+            active: Cell::new(None),
+        }))
+    }
+}
+
+impl SessionGate {
+    /// Every publish, including the same stamp after focus regain, creates a
+    /// new epoch. Overflow fails permanently closed rather than wrapping.
+    /// Call only after independent privacy and host eligibility checks.
+    pub fn publish(&self, stamp: SessionStamp) -> Option<Lease> {
+        self.invalidate();
+        let serial = self.0.serial.get().checked_add(1)?;
+        if stamp.connection == 0 || stamp.revision == 0 || stamp.generation == 0 {
+            return None;
+        }
+        self.0.serial.set(serial);
+        self.0.active.set(Some(stamp));
+        Some(Lease {
+            epoch: Rc::downgrade(&self.0),
+            serial,
+            stamp,
+        })
+    }
+
+    /// Called on focus loss, context change, deactivation, composition end,
+    /// resource reload, disconnect, or new input. Does not undo a running edit.
+    pub fn invalidate(&self) {
+        self.0.active.set(None);
+    }
+}
+
+struct Listener {
+    epoch: Weak<Epoch>,
+    enabled: Cell<bool>,
+}
+
+impl Listener {
+    fn invalidate(&self) {
+        if self.enabled.get() {
+            self.revoke();
+        }
+    }
+
+    fn revoke(&self) {
+        if let Some(epoch) = self.epoch.upgrade() {
+            epoch.active.set(None);
+        }
+    }
+}
+
+#[implement(ITfThreadMgrEventSink)]
+struct FocusEvents {
+    _life: crate::server::Lifetime,
+    listener: Rc<Listener>,
+}
+
+// Conservatively invalidate on every document/context transition, even
+// unrelated pushes. Callbacks do not perform COM queries, writes or IPC.
+impl ITfThreadMgrEventSink_Impl for FocusEvents_Impl {
+    fn OnInitDocumentMgr(&self, _: Ref<'_, ITfDocumentMgr>) -> Result<()> {
+        self.listener.invalidate();
+        Ok(())
+    }
+    fn OnUninitDocumentMgr(&self, _: Ref<'_, ITfDocumentMgr>) -> Result<()> {
+        self.listener.invalidate();
+        Ok(())
+    }
+    fn OnSetFocus(&self, _: Ref<'_, ITfDocumentMgr>, _: Ref<'_, ITfDocumentMgr>) -> Result<()> {
+        self.listener.invalidate();
+        Ok(())
+    }
+    fn OnPushContext(&self, _: Ref<'_, ITfContext>) -> Result<()> {
+        self.listener.invalidate();
+        Ok(())
+    }
+    fn OnPopContext(&self, _: Ref<'_, ITfContext>) -> Result<()> {
+        self.listener.invalidate();
+        Ok(())
+    }
+}
+
+/// Own on the TSF apartment. Explicitly detach before deactivation.
+/// Failure to unadvise is reported; the retained callback is disabled.
+#[must_use]
+pub struct FocusSubscription {
+    source: ITfSource,
+    cookie: Option<u32>,
+    listener: Rc<Listener>,
+}
+
+impl SessionGate {
+    /// Attach before publishing any lease. Does not authorize input.
+    /// # Safety
+    /// The manager must be activated on the owning TSF apartment.
+    pub unsafe fn subscribe(&self, manager: &ITfThreadMgr) -> Result<FocusSubscription> {
+        self.invalidate();
+        let source: ITfSource = manager.cast()?;
+        let listener = Rc::new(Listener {
+            epoch: Rc::downgrade(&self.0),
+            enabled: Cell::new(true),
+        });
+        let sink: ITfThreadMgrEventSink = FocusEvents {
+            _life: crate::server::Lifetime::new(),
+            listener: listener.clone(),
+        }
+        .into();
+        let unknown: IUnknown = sink.cast()?;
+        let cookie = unsafe { source.AdviseSink(&ITfThreadMgrEventSink::IID, &unknown)? };
+        Ok(FocusSubscription {
+            source,
+            cookie: Some(cookie),
+            listener,
+        })
+    }
+}
+
+impl FocusSubscription {
+    pub fn detach(&mut self) -> Result<()> {
+        if let Some(cookie) = self.cookie {
+            self.listener.enabled.set(false);
+            self.listener.revoke();
+            unsafe {
+                self.source.UnadviseSink(cookie)?;
+            }
+            self.cookie = None;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for FocusSubscription {
+    fn drop(&mut self) {
+        let _ = self.detach();
+    }
+}
+
+impl Lease {
+    pub fn stamp(&self) -> SessionStamp {
+        self.stamp
+    }
+
+    pub fn current(&self) -> bool {
+        self.epoch.upgrade().is_some_and(|epoch| {
+            epoch.serial.get() == self.serial && epoch.active.get() == Some(self.stamp)
+        })
+    }
+
+    fn revoke(&self) {
+        if let Some(epoch) = self.epoch.upgrade() {
+            if epoch.serial.get() == self.serial {
+                epoch.active.set(None);
+            }
+        }
+    }
+
+    /// Revalidate actual focused top-context COM identity, not a cached BOOL.
+    /// A mismatch or query failure revokes this epoch. This does not detect
+    /// an unobserved switch away and back; caller must track all transitions.
+    /// The second epoch check covers reentrant COM calls during the focus query.
+    ///
+    /// # Safety
+    /// Caller is on the owning activated TSF apartment. Focus is not proof of
+    /// privacy eligibility, secure desktop status, or composition ownership.
+    pub unsafe fn focused(&self, manager: &ITfThreadMgr, context: &ITfContext) -> Result<bool> {
+        if !self.current() {
+            return Ok(false);
+        }
+        let matches = (|| -> Result<bool> {
+            let top = unsafe { manager.GetFocus()?.GetTop()? };
+            let actual: IUnknown = top.cast()?;
+            let expected: IUnknown = context.cast()?;
+            Ok(actual == expected)
+        })();
+        // An observed mismatch or query failure permanently revokes this lease,
+        // without revoking a replacement published during a reentrant COM call.
+        if !matches.as_ref().is_ok_and(|matched| *matched) {
+            self.revoke();
+        }
+        matches.map(|matched| matched && self.current())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stamp() -> SessionStamp {
+        SessionStamp {
+            connection: 1,
+            revision: 2,
+            generation: 3,
+        }
+    }
+
+    #[test]
+    fn invalidation_and_same_stamp_republish_never_revive_old_leases() {
+        let gate = SessionGate::default();
+        let a = gate.publish(stamp()).unwrap();
+        assert!(a.current());
+        gate.invalidate();
+        assert!(!a.current());
+        let b = gate.publish(stamp()).unwrap();
+        assert!(b.current());
+        assert!(!a.current());
+        drop(gate);
+        assert!(!b.current());
+    }
+
+    #[test]
+    fn replacement_and_invalid_stamp_fail_closed() {
+        let gate = SessionGate::default();
+        let a = gate.publish(stamp()).unwrap();
+        for next in [
+            SessionStamp {
+                connection: 2,
+                ..stamp()
+            },
+            SessionStamp {
+                revision: 3,
+                ..stamp()
+            },
+            SessionStamp {
+                generation: 4,
+                ..stamp()
+            },
+        ] {
+            let previous = gate.publish(stamp()).unwrap();
+            let fresh = gate.publish(next).unwrap();
+            assert!(!previous.current());
+            assert!(fresh.current());
+            assert_eq!(fresh.stamp(), next);
+        }
+        assert!(!a.current());
+        let b = gate.publish(stamp()).unwrap();
+        assert!(gate
+            .publish(SessionStamp {
+                connection: 0,
+                ..stamp()
+            })
+            .is_none());
+        assert!(!b.current());
+    }
+
+    #[test]
+    fn direct_com_events_revoke_and_disabled_listener_cannot_revoke() {
+        let _serial = crate::server::COM_TEST_LOCK.lock().unwrap();
+        let gate = SessionGate::default();
+        let listener = Rc::new(Listener {
+            epoch: Rc::downgrade(&gate.0),
+            enabled: Cell::new(true),
+        });
+        let sink: ITfThreadMgrEventSink = FocusEvents {
+            _life: crate::server::Lifetime::new(),
+            listener: listener.clone(),
+        }
+        .into();
+        let lease = gate.publish(stamp()).unwrap();
+        unsafe {
+            sink.OnSetFocus(None::<&ITfDocumentMgr>, None::<&ITfDocumentMgr>)
+                .unwrap();
+        }
+        assert!(!lease.current());
+        let lease = gate.publish(stamp()).unwrap();
+        unsafe {
+            sink.OnPushContext(None::<&ITfContext>).unwrap();
+        }
+        assert!(!lease.current());
+        let fresh = gate.publish(stamp()).unwrap();
+        lease.revoke();
+        assert!(fresh.current());
+        listener.enabled.set(false);
+        unsafe {
+            sink.OnPopContext(None::<&ITfContext>).unwrap();
+        }
+        assert!(fresh.current());
+    }
+
+    #[test]
+    fn serial_exhaustion_never_wraps() {
+        let gate = SessionGate::default();
+        gate.0.serial.set(u64::MAX - 1);
+        let a = gate.publish(stamp()).unwrap();
+        assert!(a.current());
+        assert!(gate.publish(stamp()).is_none());
+        assert!(!a.current());
+        assert!(gate.publish(stamp()).is_none());
+    }
+}
