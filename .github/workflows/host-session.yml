@@ -1,0 +1,56 @@
+name: TSF host session gate
+on:
+  push:
+    branches: [work/host-session]
+    paths:
+      - 'crates/moxu-core/**'
+      - 'crates/moxu-tsf/**'
+      - 'spikes/native-ui/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/host-session.yml'
+      - '.github/workflows/ci.yml'
+permissions:
+  contents: read
+concurrency:
+  group: host-session-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  engine:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch exact event commits (SHA-256 aware)
+        shell: bash
+        env:
+          EXPECTED: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          EVENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "${#EXPECTED}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "https://github.com/$REPO.git"
+          git fetch --no-tags origin "$EVENT_REF"
+          git checkout --detach "$EXPECTED"
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - name: Normalize session gate for review
+        shell: bash
+        run: |
+          cargo fmt --all
+          git diff --check
+          git diff --name-only -z -- '*.rs' | while IFS= read -r -d '' f; do
+            printf 'FMT_FILE_BEGIN %s\n' "$f"
+            base64 -w0 "$f"
+            printf '\nFMT_FILE_END\n'
+          done
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - name: Compile original fixture
+        run: cargo run -p moxu-core --example compile_lexicon --locked -- resources/fixtures/lexicon.tsv "${{ runner.temp }}/moxu-fixture.mxd"
+      - name: Real TSF document with core selection
+        run: cargo run -p moxu-tsf --example tsf_composition_smoke --locked
