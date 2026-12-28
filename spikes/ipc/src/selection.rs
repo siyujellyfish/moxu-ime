@@ -1,7 +1,7 @@
 //! Connection-local selection reservation and host acknowledgement.
 //! No TSF document mutation or learning is performed by this protocol.
 use crate::{paging, Frame};
-use moxu_core::lexicon::Lexicon;
+use moxu_core::lexicon::{Lexicon, Mode};
 use std::{
     io,
     time::{Duration, Instant},
@@ -170,6 +170,7 @@ pub struct Session {
     last_id: u64,
     revision: u64,
     closed_revision: u64,
+    query_identity: Option<(Mode, String)>,
     offered: Option<Offer>,
     pending: Option<(u64, Instant)>,
     timeout: Duration,
@@ -189,6 +190,7 @@ impl Session {
             last_id: 0,
             revision: 0,
             closed_revision: 0,
+            query_identity: None,
             offered: None,
             pending: None,
             timeout,
@@ -208,6 +210,7 @@ impl Session {
         {
             self.pending = None;
             self.offered = None;
+            self.query_identity = None;
             self.expired = true;
         }
         if self.expired {
@@ -237,6 +240,10 @@ impl Session {
             || q.generation != self.generation
             || q.revision < self.revision
             || q.revision <= self.closed_revision
+            || (q.revision == self.revision
+                && self.query_identity.as_ref().is_none_or(|(mode, key)| {
+                    *mode != q.mode || *key != q.key
+                }))
         {
             return Err(invalid());
         }
@@ -250,6 +257,7 @@ impl Session {
             self.generation,
         )?;
         self.revision = q.revision;
+        self.query_identity = Some((q.mode, q.key));
         self.offered = Some(Offer {
             revision: q.revision,
             page_id: request.request_id,
@@ -283,6 +291,7 @@ impl Session {
                 });
             let receipt = if allowed {
                 self.offered = None;
+                self.query_identity = None;
                 self.closed_revision = choice.revision;
                 self.pending = Some((
                     request.request_id,
@@ -312,7 +321,6 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use moxu_core::lexicon::Mode;
 
     fn query(revision: u64, offset: u32) -> paging::Request {
         paging::Request {
@@ -344,6 +352,26 @@ mod tests {
         .encode(id)
         .unwrap();
         Receipt::accept(&session.control(&msg).unwrap(), id, selection_id).unwrap()
+    }
+
+    #[test]
+    fn same_revision_requires_same_query_identity() {
+        let lex = paging::fixture().unwrap();
+        let mut s = Session::new(7).unwrap();
+        s.page(&query(2, 0).encode(1).unwrap(), &lex).unwrap();
+        let mut changed = query(2, 0);
+        changed.key = "other".into();
+        assert!(s.page(&changed.encode(2).unwrap(), &lex).is_err());
+        changed.key = "ming".into();
+        changed.mode = Mode::Zhuyin;
+        assert!(s.page(&changed.encode(3).unwrap(), &lex).is_err());
+        s.page(&query(2, 800).encode(4).unwrap(), &lex).unwrap();
+        changed.revision = 3;
+        s.page(&changed.encode(5).unwrap(), &lex).unwrap();
+        assert_eq!(
+            choose(&mut s, Choice { page_id: 4, offset: 800, index: 803, ..choice() }, 6),
+            Receipt::Rejected
+        );
     }
 
     #[test]
