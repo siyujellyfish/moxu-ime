@@ -38,6 +38,8 @@ try {
     }
     Invoke-Cargo @('build','--manifest-path','spikes/ipc/Cargo.toml','--release','--locked')
     Invoke-Fixture 'spikes/ipc/target/release/moxu-ipc-spike.exe' @('server') 60000
+    $hostFixture = (Resolve-Path -LiteralPath 'target/release/examples/tsf_composition_smoke.exe').Path
+    Invoke-Fixture 'spikes/ipc/target/release/moxu-ipc-spike.exe' @('server-bridge', ('"' + $hostFixture + '"')) 60000
     Write-Output 'Windows local subsystem regression: PASS'
 } finally {
     Pop-Location

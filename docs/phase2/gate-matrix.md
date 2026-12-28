@@ -34,3 +34,9 @@ Windows Integration run 52107211667 on 4b94941 passed root and standalone regres
 - W03: PR #31 merged; 52169829495 and main integration 52172389538 passed bounded UI message pump, stale queued click rejection, WM_QUIT preservation, hardware/software/GDI fixture paths and no activation. Physical mouse and mixed-DPI monitors remain unverified.
 - W05/W07: branch work/ipc-selection, synchronized run 52172668080 passed 11 tests and real pipe reservation/outcome roundtrip. NotApplied fixture only. No end-to-end TSF write bridge, production reconnect identity, or learning acknowledgement.
 - Permanent Windows regression is now merged and running on main (52172389538); the earlier paragraph describes historical migration, not an outstanding migration task. No Linux runner, model/corpus downloads or registration on every main push.
+
+## IPC to TSF evidence (2026-12-28)
+- PR #32 merged, 52173051412 and 52174051452 passed connection-local reservation and reported outcome.
+- PR #33 merged, 52174520422 and 52174976973 passed host receipt and expired grant guard.
+- PR #34 merged, 52174719726 and 52228553492 passed absolute service deadline and reconnect.
+- Branch work/ipc-tsf-bridge, 52229019605 passed actual cross-process exact candidate page, HWND selection, reservation, non-first candidate 名 written via real TSF manager in synthetic document, Applied/Recorded exchange. No installed TIP or production host identity/scheduler/learning acceptance. Keep passive sink and unresolved phase gates.

@@ -573,6 +573,71 @@ mod transport {
     pub fn run() -> AnyResult<()> {
         let mut args = std::env::args().skip(1);
         let mode = args.next().ok_or("expected server or client")?;
+        if mode == "server-bridge" {
+            let executable = args.next().ok_or("expected TSF fixture path")?;
+            if args.next().is_some() {
+                return Err("unexpected argument".into());
+            }
+            let sid = current_sid()?;
+            let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+            let name = format!(r"\\.\pipe\MoXu-spike-{}-{stamp}", std::process::id());
+            let mut pipe = Pipe::create(&name, &sid)?;
+            let mut child = ChildGuard(
+                Command::new(executable)
+                    .arg("bridge")
+                    .arg(&name)
+                    .arg(std::process::id().to_string())
+                    .spawn()?,
+            );
+            pipe.connect()?;
+            pipe.verify_client(child.0.id())?;
+            // Both sides use the same original fixture; not the large paging corpus.
+            let lex = Lexicon::from_tsv(include_str!("../../../resources/fixtures/lexicon.tsv"))?;
+            let mut session = selection::Session::new(7)?;
+            pipe.reset_deadline(NORMAL);
+            let page = Frame::read_from(&mut pipe)?;
+            let q = paging::Request::decode(&page)?;
+            assert_eq!(page.request_id, 5);
+            assert_eq!(q.key, "ming");
+            session.page(&page, &lex)?.write_to(&mut pipe)?;
+            pipe.reset_deadline(NORMAL);
+            let request = Frame::read_from(&mut pipe)?;
+            let choice = selection::Choice::decode(&request)?;
+            assert_eq!(request.request_id, 6);
+            assert_eq!(choice.page_id, 5);
+            assert_eq!(choice.index, 1);
+            let reservation = session.control(&request)?;
+            assert_eq!(
+                selection::Receipt::accept(&reservation, 6, 6)?,
+                selection::Receipt::Reserved
+            );
+            pipe.deadline = pipe.deadline.min(
+                session
+                    .pending_deadline()
+                    .ok_or("missing reservation deadline")?,
+            );
+            reservation.write_to(&mut pipe)?;
+            pipe.reset_deadline(NORMAL);
+            pipe.deadline = pipe.deadline.min(
+                session
+                    .pending_deadline()
+                    .ok_or("missing reservation deadline")?,
+            );
+            let request = Frame::read_from(&mut pipe)?;
+            assert_eq!(request.request_id, 7);
+            let ack = selection::Ack::decode(&request)?;
+            assert_eq!(ack.selection_id, 6);
+            assert_eq!(ack.outcome, selection::Outcome::Applied);
+            let recorded = session.control(&request)?;
+            assert_eq!(
+                selection::Receipt::accept(&recorded, 7, 6)?,
+                selection::Receipt::Recorded
+            );
+            recorded.write_to(&mut pipe)?;
+            assert!(child.0.wait()?.success());
+            println!("Verified child TSF fixture completed actual document commit and Applied wire receipt: PASS");
+            return Ok(());
+        }
         if mode != "server" {
             return client(
                 &mode,

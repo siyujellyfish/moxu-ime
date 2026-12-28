@@ -17,3 +17,5 @@ moxu-core = { path = "../moxu-core" }
 
 [target.'cfg(windows)'.dev-dependencies]
 moxu-ui-spike = { path = "../../spikes/native-ui" }
+moxu-ipc-spike = { path = "../../spikes/ipc" }
+windows = { version = "=0.62.2", features = ["Win32_System_Pipes"] }
