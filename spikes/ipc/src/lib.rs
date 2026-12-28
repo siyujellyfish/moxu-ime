@@ -1,5 +1,9 @@
 //! Bounded wire-format spike. No input content logging.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+// The sole audited Win32 boundary; wire and worker modules still deny unsafe.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub mod client;
 use std::io::{self, Read, Write};
 
 pub mod paging;
