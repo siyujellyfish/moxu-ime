@@ -1622,7 +1622,10 @@ mod probe {
             let first = gate.publish(stamp).ok_or_else(|| fail(E_UNEXPECTED))?;
             assert!(first.focused(manager, context)?);
             assert!(!first.focused(manager, &other)?);
+            assert!(!first.current());
+            let first = gate.publish(stamp).ok_or_else(|| fail(E_UNEXPECTED))?;
             manager.SetFocus(&other_doc)?;
+            println!("Synthetic focus event observed before explicit check: {}", !first.current());
             assert!(!first.focused(manager, context)?);
             assert!(!first.current());
             manager.SetFocus(doc)?;
@@ -1647,6 +1650,7 @@ mod probe {
             )?;
             assert_eq!(ticket.ticket().status(), EditStatus::Pending);
             manager.SetFocus(&other_doc)?;
+            assert!(!lease.focused(manager, context)?);
             assert!(!lease.current());
             manager.SetFocus(doc)?;
             let fresh = gate.publish(stamp).ok_or_else(|| fail(E_UNEXPECTED))?;
@@ -1666,7 +1670,7 @@ mod probe {
             assert_eq!(data.borrow().text, before);
             events.detach()?;
             assert!(!fresh.current());
-            println!("Real TSF document focus events invalidate stale epoch after focus regain; explicit detach: PASS");
+            println!("Real TSF observed focus mismatch revokes stale epoch after regain; subscription attach/detach: PASS");
             Ok(())
         })();
         let restore = manager.SetFocus(doc);

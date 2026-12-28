@@ -76,9 +76,13 @@ struct Listener {
 impl Listener {
     fn invalidate(&self) {
         if self.enabled.get() {
-            if let Some(epoch) = self.epoch.upgrade() {
-                epoch.active.set(None);
-            }
+            self.revoke();
+        }
+    }
+
+    fn revoke(&self) {
+        if let Some(epoch) = self.epoch.upgrade() {
+            epoch.active.set(None);
         }
     }
 }
@@ -137,19 +141,26 @@ impl SessionGate {
         let sink: ITfThreadMgrEventSink = FocusEvents {
             _life: crate::server::Lifetime::new(),
             listener: listener.clone(),
-        }.into();
+        }
+        .into();
         let unknown: IUnknown = sink.cast()?;
         let cookie = unsafe { source.AdviseSink(&ITfThreadMgrEventSink::IID, &unknown)? };
-        Ok(FocusSubscription { source, cookie: Some(cookie), listener })
+        Ok(FocusSubscription {
+            source,
+            cookie: Some(cookie),
+            listener,
+        })
     }
 }
 
 impl FocusSubscription {
     pub fn detach(&mut self) -> Result<()> {
         if let Some(cookie) = self.cookie {
-            self.listener.invalidate();
             self.listener.enabled.set(false);
-            unsafe { self.source.UnadviseSink(cookie)?; }
+            self.listener.revoke();
+            unsafe {
+                self.source.UnadviseSink(cookie)?;
+            }
             self.cookie = None;
         }
         Ok(())
@@ -173,7 +184,17 @@ impl Lease {
         })
     }
 
+    fn revoke(&self) {
+        if let Some(epoch) = self.epoch.upgrade() {
+            if epoch.serial.get() == self.serial {
+                epoch.active.set(None);
+            }
+        }
+    }
+
     /// Revalidate actual focused top-context COM identity, not a cached BOOL.
+    /// A mismatch or query failure revokes this epoch. This does not detect
+    /// an unobserved switch away and back; caller must track all transitions.
     /// The second epoch check covers reentrant COM calls during the focus query.
     ///
     /// # Safety
@@ -183,10 +204,18 @@ impl Lease {
         if !self.current() {
             return Ok(false);
         }
-        let top = unsafe { manager.GetFocus()?.GetTop()? };
-        let actual: IUnknown = top.cast()?;
-        let expected: IUnknown = context.cast()?;
-        Ok(actual == expected && self.current())
+        let matches = (|| -> Result<bool> {
+            let top = unsafe { manager.GetFocus()?.GetTop()? };
+            let actual: IUnknown = top.cast()?;
+            let expected: IUnknown = context.cast()?;
+            Ok(actual == expected)
+        })();
+        // An observed mismatch or query failure permanently revokes this lease,
+        // without revoking a replacement published during a reentrant COM call.
+        if !matches.as_ref().is_ok_and(|matched| *matched) {
+            self.revoke();
+        }
+        matches.map(|matched| matched && self.current())
     }
 }
 
@@ -249,6 +278,32 @@ mod tests {
             })
             .is_none());
         assert!(!b.current());
+    }
+
+    #[test]
+    fn direct_com_events_revoke_and_disabled_listener_cannot_revoke() {
+        let _serial = crate::server::COM_TEST_LOCK.lock().unwrap();
+        let gate = SessionGate::default();
+        let listener = Rc::new(Listener {
+            epoch: Rc::downgrade(&gate.0),
+            enabled: Cell::new(true),
+        });
+        let sink: ITfThreadMgrEventSink = FocusEvents {
+            _life: crate::server::Lifetime::new(),
+            listener: listener.clone(),
+        }.into();
+        let lease = gate.publish(stamp()).unwrap();
+        unsafe { sink.OnSetFocus(None::<&ITfDocumentMgr>, None::<&ITfDocumentMgr>).unwrap(); }
+        assert!(!lease.current());
+        let lease = gate.publish(stamp()).unwrap();
+        unsafe { sink.OnPushContext(None::<&ITfContext>).unwrap(); }
+        assert!(!lease.current());
+        let fresh = gate.publish(stamp()).unwrap();
+        lease.revoke();
+        assert!(fresh.current());
+        listener.enabled.set(false);
+        unsafe { sink.OnPopContext(None::<&ITfContext>).unwrap(); }
+        assert!(fresh.current());
     }
 
     #[test]
