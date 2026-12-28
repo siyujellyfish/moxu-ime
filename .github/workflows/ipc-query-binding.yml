@@ -42,16 +42,7 @@ jobs:
         run: cargo fmt --manifest-path spikes/native-ui/Cargo.toml -- --check
       - run: cargo clippy --manifest-path spikes/native-ui/Cargo.toml --lib --locked -- -D warnings
       - run: cargo test --manifest-path spikes/native-ui/Cargo.toml --lib --locked
-      - name: Normalize query binding sources for review
-        shell: bash
-        run: |
-          cargo fmt --manifest-path spikes/ipc/Cargo.toml
-          git diff --check
-          git diff --name-only -z -- '*.rs' | while IFS= read -r -d '' f; do
-            printf 'FMT_FILE_BEGIN %s\n' "$f"
-            base64 -w0 "$f"
-            printf '\nFMT_FILE_END\n'
-          done
+      - run: cargo fmt --manifest-path spikes/ipc/Cargo.toml -- --check
       - run: cargo clippy --manifest-path spikes/ipc/Cargo.toml --all-targets --locked -- -D warnings
       - run: cargo test --manifest-path spikes/ipc/Cargo.toml --locked
       - run: cargo build --manifest-path spikes/ipc/Cargo.toml --release --locked

@@ -241,9 +241,10 @@ impl Session {
             || q.revision < self.revision
             || q.revision <= self.closed_revision
             || (q.revision == self.revision
-                && self.query_identity.as_ref().is_none_or(|(mode, key)| {
-                    *mode != q.mode || *key != q.key
-                }))
+                && self
+                    .query_identity
+                    .as_ref()
+                    .is_none_or(|(mode, key)| *mode != q.mode || *key != q.key))
         {
             return Err(invalid());
         }
@@ -369,7 +370,16 @@ mod tests {
         changed.revision = 3;
         s.page(&changed.encode(5).unwrap(), &lex).unwrap();
         assert_eq!(
-            choose(&mut s, Choice { page_id: 4, offset: 800, index: 803, ..choice() }, 6),
+            choose(
+                &mut s,
+                Choice {
+                    page_id: 4,
+                    offset: 800,
+                    index: 803,
+                    ..choice()
+                },
+                6
+            ),
             Receipt::Rejected
         );
     }
