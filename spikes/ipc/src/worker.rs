@@ -65,7 +65,9 @@ impl Worker {
         connection: u64,
         mut exchange: impl FnMut(Frame, Instant) -> io::Result<Frame> + Send + 'static,
     ) -> io::Result<Self> {
-        Self::spawn_cancellable(connection, move |frame, deadline, _| exchange(frame, deadline))
+        Self::spawn_cancellable(connection, move |frame, deadline, _| {
+            exchange(frame, deadline)
+        })
     }
 
     /// The transport must cancel and drain any pending kernel I/O when the

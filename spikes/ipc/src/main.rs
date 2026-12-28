@@ -18,7 +18,10 @@ mod transport {
         io::{self, Read, Write},
         os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
         process::{Child, Command},
-        sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc},
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc, Arc,
+        },
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
     use windows::Win32::{
@@ -274,16 +277,27 @@ mod transport {
     impl ClientIo<'_> {
         fn check(&self) -> io::Result<u32> {
             if self.cancel.is_cancelled() {
-                return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "client invalidated"));
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "client invalidated",
+                ));
             }
             wait_ms(self.deadline)
         }
 
-        fn op(&self, read: bool, start: impl FnOnce(*mut OVERLAPPED) -> windows_core::Result<()>) -> io::Result<usize> {
+        fn op(
+            &self,
+            read: bool,
+            start: impl FnOnce(*mut OVERLAPPED) -> windows_core::Result<()>,
+        ) -> io::Result<usize> {
             self.check()?;
             let handle = HANDLE(self.file.as_raw_handle());
-            let event = Owned(unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.map_err(win_io)?);
-            let mut ov = OVERLAPPED { hEvent: event.0, ..Default::default() };
+            let event =
+                Owned(unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.map_err(win_io)?);
+            let mut ov = OVERLAPPED {
+                hEvent: event.0,
+                ..Default::default()
+            };
             match start(&mut ov) {
                 Ok(()) => {}
                 Err(error) if error.code() == HRESULT::from_win32(ERROR_IO_PENDING.0) => {
@@ -326,7 +340,9 @@ mod transport {
     }
     impl Read for ClientIo<'_> {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if buf.is_empty() { return Ok(0); }
+            if buf.is_empty() {
+                return Ok(0);
+            }
             self.op(true, |ov| unsafe {
                 ReadFile(HANDLE(self.file.as_raw_handle()), Some(buf), None, Some(ov))
             })
@@ -334,12 +350,16 @@ mod transport {
     }
     impl Write for ClientIo<'_> {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            if buf.is_empty() { return Ok(0); }
+            if buf.is_empty() {
+                return Ok(0);
+            }
             self.op(false, |ov| unsafe {
                 WriteFile(HANDLE(self.file.as_raw_handle()), Some(buf), None, Some(ov))
             })
         }
-        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
     }
 
     fn client(mode: &str, endpoint: &str, server_pid: u32) -> AnyResult<()> {
@@ -347,7 +367,10 @@ mod transport {
             return Err("invalid test endpoint".into());
         }
         let mut options = OpenOptions::new();
-        options.read(true).write(true).security_qos_flags(0x0011_0000);
+        options
+            .read(true)
+            .write(true)
+            .security_qos_flags(0x0011_0000);
         if mode.starts_with("client-worker") {
             options.custom_flags(FILE_FLAG_OVERLAPPED.0);
         }
@@ -604,7 +627,12 @@ mod transport {
             }
             "client-worker" => {
                 let mut worker = Worker::spawn_cancellable(1, move |request, deadline, cancel| {
-                    let mut io = ClientIo { file: &file, deadline, cancel, pending_read: None };
+                    let mut io = ClientIo {
+                        file: &file,
+                        deadline,
+                        cancel,
+                        pending_read: None,
+                    };
                     request.write_to(&mut io)?;
                     Frame::read_from(&mut io)
                 })?;
@@ -653,14 +681,34 @@ mod transport {
                 let signal = pending.clone();
                 let (done, result) = mpsc::sync_channel(1);
                 let mut worker = Worker::spawn_cancellable(1, move |request, deadline, cancel| {
-                    let mut io = ClientIo { file: &file, deadline, cancel, pending_read: Some(&signal) };
-                    let outcome = request.write_to(&mut io).and_then(|_| Frame::read_from(&mut io));
+                    let mut io = ClientIo {
+                        file: &file,
+                        deadline,
+                        cancel,
+                        pending_read: Some(&signal),
+                    };
+                    let outcome = request
+                        .write_to(&mut io)
+                        .and_then(|_| Frame::read_from(&mut io));
                     let _ = done.try_send(outcome.as_ref().err().map(io::Error::kind));
                     outcome
                 })?;
-                let stamp = WorkerStamp { connection: 1, revision: 2, generation: 7 };
-                let q = Query { revision: 2, mode: InputMode::Pinyin, raw: "ming".into() };
-                let deadline = Instant::now() + if cancelled { NORMAL } else { Duration::from_millis(500) };
+                let stamp = WorkerStamp {
+                    connection: 1,
+                    revision: 2,
+                    generation: 7,
+                };
+                let q = Query {
+                    revision: 2,
+                    mode: InputMode::Pinyin,
+                    raw: "ming".into(),
+                };
+                let deadline = Instant::now()
+                    + if cancelled {
+                        NORMAL
+                    } else {
+                        Duration::from_millis(500)
+                    };
                 worker.submit(stamp, q.encode(1)?, deadline)?;
                 let wait = Instant::now() + Duration::from_secs(2);
                 while !pending.load(Ordering::Acquire) {
@@ -671,7 +719,11 @@ mod transport {
                     worker.invalidate();
                 }
                 // The disposable fixture may wait for evidence; the host never does.
-                let expected = if cancelled { io::ErrorKind::ConnectionAborted } else { io::ErrorKind::TimedOut };
+                let expected = if cancelled {
+                    io::ErrorKind::ConnectionAborted
+                } else {
+                    io::ErrorKind::TimedOut
+                };
                 assert_eq!(result.recv_timeout(Duration::from_secs(2))?, Some(expected));
                 worker.invalidate();
                 assert!(worker.poll(stamp).is_err());
@@ -906,7 +958,10 @@ mod transport {
                 assert_eq!(request.request_id, 1);
                 // Never respond: the client must cancel its own pending read,
                 // close its handle and retire independently of server timeout.
-                assert_eq!(Frame::read_from(&mut pipe).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+                assert_eq!(
+                    Frame::read_from(&mut pipe).unwrap_err().kind(),
+                    io::ErrorKind::BrokenPipe
+                );
                 assert!(child.0.wait()?.success());
                 println!("Server observed client cancellation and endpoint close: PASS");
                 continue;
