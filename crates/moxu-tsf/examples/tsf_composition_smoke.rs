@@ -1625,7 +1625,10 @@ mod probe {
             assert!(!first.current());
             let first = gate.publish(stamp).ok_or_else(|| fail(E_UNEXPECTED))?;
             manager.SetFocus(&other_doc)?;
-            println!("Synthetic focus event observed before explicit check: {}", !first.current());
+            println!(
+                "Synthetic focus event observed before explicit check: {}",
+                !first.current()
+            );
             assert!(!first.focused(manager, context)?);
             assert!(!first.current());
             manager.SetFocus(doc)?;

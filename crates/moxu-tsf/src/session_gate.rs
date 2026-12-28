@@ -291,18 +291,26 @@ mod tests {
         let sink: ITfThreadMgrEventSink = FocusEvents {
             _life: crate::server::Lifetime::new(),
             listener: listener.clone(),
-        }.into();
+        }
+        .into();
         let lease = gate.publish(stamp()).unwrap();
-        unsafe { sink.OnSetFocus(None::<&ITfDocumentMgr>, None::<&ITfDocumentMgr>).unwrap(); }
+        unsafe {
+            sink.OnSetFocus(None::<&ITfDocumentMgr>, None::<&ITfDocumentMgr>)
+                .unwrap();
+        }
         assert!(!lease.current());
         let lease = gate.publish(stamp()).unwrap();
-        unsafe { sink.OnPushContext(None::<&ITfContext>).unwrap(); }
+        unsafe {
+            sink.OnPushContext(None::<&ITfContext>).unwrap();
+        }
         assert!(!lease.current());
         let fresh = gate.publish(stamp()).unwrap();
         lease.revoke();
         assert!(fresh.current());
         listener.enabled.set(false);
-        unsafe { sink.OnPopContext(None::<&ITfContext>).unwrap(); }
+        unsafe {
+            sink.OnPopContext(None::<&ITfContext>).unwrap();
+        }
         assert!(fresh.current());
     }
 
