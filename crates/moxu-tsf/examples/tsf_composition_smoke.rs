@@ -1387,7 +1387,7 @@ mod probe {
         }
         let receipt = applied.take_receipt().ok_or_else(|| fail(E_UNEXPECTED))?;
         assert_eq!(receipt, HostReceipt { selection_id, outcome: HostOutcome::Applied });
-        if let Some(pipe) = bridge.as_deref_mut() {
+        if let Some(pipe) = bridge {
             let ack = selection::Ack { selection_id: receipt.selection_id,
                 outcome: selection::Outcome::Applied };
             wire(wire(ack.encode(7))?.write_to(&mut *pipe))?;
