@@ -160,7 +160,42 @@ struct Offer {
     revision: u64,
     page_id: u64,
     offset: u32,
-    count: u32,
+    ids: Vec<u32>,
+}
+
+struct Pending {
+    selection_id: u64,
+    deadline: Instant,
+    candidate: u32,
+    revision: u64,
+}
+
+/// A single accepted host report for an actual emitted dictionary row.
+/// Not proof of host mutation or permission to learn. Not Clone/Copy.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ConfirmedSelection {
+    generation: u64,
+    candidate: u32,
+    revision: u64,
+    selection_id: u64,
+    outcome: Outcome,
+}
+impl ConfirmedSelection {
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+    pub fn candidate(&self) -> u32 {
+        self.candidate
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn selection_id(&self) -> u64 {
+        self.selection_id
+    }
+    pub fn outcome(&self) -> Outcome {
+        self.outcome
+    }
 }
 
 /// One instance per authenticated pipe connection. A disconnect discards all
@@ -172,7 +207,7 @@ pub struct Session {
     closed_revision: u64,
     query_identity: Option<(Mode, String)>,
     offered: Option<Offer>,
-    pending: Option<(u64, Instant)>,
+    pending: Option<Pending>,
     timeout: Duration,
     expired: bool,
 }
@@ -200,7 +235,7 @@ impl Session {
     /// The transport must cap its next read/write deadline at this instant.
     /// Expiry closes the connection; the host's document outcome is unknown.
     pub fn pending_deadline(&self) -> Option<Instant> {
-        self.pending.map(|(_, deadline)| deadline)
+        self.pending.as_ref().map(|pending| pending.deadline)
     }
 
     fn check_deadline(&mut self, now: Instant) -> io::Result<()> {
@@ -257,13 +292,26 @@ impl Session {
             q.revision,
             self.generation,
         )?;
+        // Map precisely the emitted prefix of the immutable exact-key page,
+        // including the shorter page allowed by the wire payload bound.
+        let entries = lex.lookup_page(q.mode, &q.key, q.offset as usize, q.limit as usize);
+        let mut ids = Vec::with_capacity(page.entries.len());
+        for (wire, entry) in page.entries.iter().zip(&entries.entries) {
+            if wire.surface != entry.surface || wire.score != entry.score {
+                return Err(invalid());
+            }
+            ids.push(lex.entry_id(entry).ok_or_else(invalid)?);
+        }
+        if ids.len() != page.entries.len() {
+            return Err(invalid());
+        }
         self.revision = q.revision;
         self.query_identity = Some((q.mode, q.key));
         self.offered = Some(Offer {
             revision: q.revision,
             page_id: request.request_id,
             offset: q.offset,
-            count: page.entries.len() as u32,
+            ids,
         });
         Ok(response)
     }
@@ -271,10 +319,29 @@ impl Session {
     /// Reservation is not permission to bypass the host's own TSF checks.
     /// No candidate text is supplied by the UI in either message.
     pub fn control(&mut self, request: &Frame) -> io::Result<Frame> {
-        self.control_at(request, Instant::now())
+        self.control_with_outcome(request).map(|(frame, _)| frame)
     }
 
+    /// Only an accepted matching A1 can produce an outcome event. Consume it
+    /// once on the service worker; do not replay even if receipt transmission fails.
+    pub fn control_with_outcome(
+        &mut self,
+        request: &Frame,
+    ) -> io::Result<(Frame, Option<ConfirmedSelection>)> {
+        self.control_outcome_at(request, Instant::now())
+    }
+
+    #[cfg(test)]
     fn control_at(&mut self, request: &Frame, now: Instant) -> io::Result<Frame> {
+        self.control_outcome_at(request, now)
+            .map(|(frame, _)| frame)
+    }
+
+    fn control_outcome_at(
+        &mut self,
+        request: &Frame,
+        now: Instant,
+    ) -> io::Result<(Frame, Option<ConfirmedSelection>)> {
         self.check_deadline(now)?;
         if request.payload.starts_with(b"C1") {
             let choice = Choice::decode(request)?;
@@ -288,34 +355,54 @@ impl Session {
                         && choice
                             .index
                             .checked_sub(p.offset)
-                            .is_some_and(|n| n < p.count)
+                            .is_some_and(|n| (n as usize) < p.ids.len())
                 });
             let receipt = if allowed {
-                self.offered = None;
+                let offer = self.offered.take().ok_or_else(invalid)?;
+                let index = (choice.index - offer.offset) as usize;
+                let candidate = *offer.ids.get(index).ok_or_else(invalid)?;
                 self.query_identity = None;
                 self.closed_revision = choice.revision;
-                self.pending = Some((
-                    request.request_id,
-                    now.checked_add(self.timeout).ok_or_else(invalid)?,
-                ));
+                self.pending = Some(Pending {
+                    selection_id: request.request_id,
+                    deadline: now.checked_add(self.timeout).ok_or_else(invalid)?,
+                    candidate,
+                    revision: choice.revision,
+                });
                 Receipt::Reserved
             } else {
                 Receipt::Rejected
             };
-            return receipt.encode(request.request_id, request.request_id);
+            return Ok((
+                receipt.encode(request.request_id, request.request_id)?,
+                None,
+            ));
         }
         let ack = Ack::decode(request)?;
-        let receipt = if self.advance(request.request_id)
-            && self.pending.is_some_and(|(id, _)| id == ack.selection_id)
+        if self.advance(request.request_id)
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.selection_id == ack.selection_id)
         {
-            self.pending = None;
-            // This is a reported host outcome, not independent proof of mutation.
-            // All outcomes close the revision; learning is deliberately absent.
-            Receipt::Recorded
+            let pending = self.pending.take().ok_or_else(invalid)?;
+            let event = ConfirmedSelection {
+                generation: self.generation,
+                candidate: pending.candidate,
+                revision: pending.revision,
+                selection_id: pending.selection_id,
+                outcome: ack.outcome,
+            };
+            Ok((
+                Receipt::Recorded.encode(request.request_id, ack.selection_id)?,
+                Some(event),
+            ))
         } else {
-            Receipt::Rejected
-        };
-        receipt.encode(request.request_id, ack.selection_id)
+            Ok((
+                Receipt::Rejected.encode(request.request_id, ack.selection_id)?,
+                None,
+            ))
+        }
     }
 }
 
@@ -353,6 +440,44 @@ mod tests {
         .encode(id)
         .unwrap();
         Receipt::accept(&session.control(&msg).unwrap(), id, selection_id).unwrap()
+    }
+
+    #[test]
+    fn outcome_binds_emitted_row_id_and_cannot_be_replayed() {
+        let lex = paging::fixture().unwrap();
+        let mut s = Session::new(7).unwrap();
+        let q = query(2, 800);
+        s.page(&q.encode(1).unwrap(), &lex).unwrap();
+        let expected = lex
+            .entry_id(lex.lookup_page(q.mode, &q.key, 800, 16).entries[3])
+            .unwrap();
+        let selected = Choice {
+            offset: 800,
+            index: 803,
+            ..choice()
+        };
+        let (response, event) = s
+            .control_with_outcome(&selected.encode(2).unwrap())
+            .unwrap();
+        assert_eq!(Receipt::accept(&response, 2, 2).unwrap(), Receipt::Reserved);
+        assert!(event.is_none());
+        let ack = Ack {
+            selection_id: 2,
+            outcome: Outcome::Applied,
+        };
+        let (response, event) = s.control_with_outcome(&ack.encode(3).unwrap()).unwrap();
+        assert_eq!(Receipt::accept(&response, 3, 2).unwrap(), Receipt::Recorded);
+        let event = event.unwrap();
+        assert_eq!(event.candidate(), expected);
+        assert_eq!(event.generation(), 7);
+        assert_eq!(event.revision(), 2);
+        assert_eq!(event.selection_id(), 2);
+        assert_eq!(event.outcome(), Outcome::Applied);
+        assert!(s
+            .control_with_outcome(&ack.encode(4).unwrap())
+            .unwrap()
+            .1
+            .is_none());
     }
 
     #[test]

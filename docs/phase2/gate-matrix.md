@@ -45,3 +45,6 @@ Windows Integration run 52107211667 on 4b94941 passed root and standalone regres
 - PR #37 merged: 52242245796 bounded IPC worker; PR #38 merged: 52248732082 observed focus mismatch revocation, automatic notification remains unverified.
 - PR #39 merged: 52248469227 and 52266333024 real pending overlapped client read cancellation/deadline and reaping.
 - Branch work/worker-tsf-bridge: 52266675122 verified the nonblocking worker and session-checked actual TSF commit in the synthetic application. No production scheduler, automatic focus event, learning or desktop acceptance.
+
+## 2026-12-28 V1.3 結案範圍決議
+Historical rows above retain original full-product gaps and prior status. Superseding phase-scope decision: see [closure review](closure.md). Environment/feasibility sufficient for closure after the closure PR gate, merge and main Integration succeed. 52269839197 and 52270105152 passed; all unverified product requirements transfer to [Phase 3–5](../roadmap.md) without waiver. No active sink, shipping model, desktop or release acceptance.

@@ -10,3 +10,6 @@ license = "MIT"
 [dependencies]
 moxu-core = { path = "../../crates/moxu-core" }
 rusqlite = { version = "=0.32.1", features = ["bundled"] }
+
+[dev-dependencies]
+moxu-ipc-spike = { path = "../ipc" }
