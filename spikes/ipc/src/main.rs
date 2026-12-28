@@ -518,6 +518,31 @@ mod transport {
                 assert_eq!(exchange(ack.encode(7)?, 4)?, selection::Receipt::Rejected);
                 println!("Cross-process HWND intent: old-page rejection, one reservation, NotApplied acknowledgement, replay rejected: PASS");
             }
+            "client-worker" => {
+                // The file is owned solely by the worker. This disposable
+                // synchronous client relies on the server deadline and CI watchdog;
+                // production client transport still requires overlapped cancellation.
+                let mut worker = moxu_ipc_spike::worker::Worker::spawn(1, move |request, _deadline| {
+                    request.write_to(&mut file)?;
+                    Frame::read_from(&mut file)
+                })?;
+                let stamp = moxu_ipc_spike::worker::Stamp { connection: 1, revision: 2, generation: 7 };
+                let query = Query { revision: 2, mode: InputMode::Pinyin, raw: "ming".into() };
+                let deadline = Instant::now() + NORMAL;
+                worker.submit(stamp, query.encode(1)?, deadline)?;
+                assert_eq!(worker.submit(stamp, query.encode(2)?, deadline).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+                // The server intentionally delays its response. Host returns
+                // from poll while the worker owns the blocked pipe read.
+                assert!(worker.poll(stamp)?.is_none());
+                let response = loop {
+                    if let Some(frame) = worker.poll(stamp)? { break frame; }
+                    std::thread::sleep(Duration::from_millis(1));
+                };
+                assert_eq!(accept(&response, 1, 2)?.first().ok_or("empty candidates")?.surface, "命");
+                worker.invalidate();
+                assert!(worker.poll(stamp).is_err());
+                println!("Worker-owned real pipe: nonblocking poll, busy rejection, typed reply, invalidation: PASS");
+            }
             "client-query" => {
                 let mut micros = Vec::new();
                 let cases = [
@@ -593,6 +618,7 @@ mod transport {
             "client-crash",
             "client",
             "client-query",
+            "client-worker",
             "client-page",
             "client-select-timeout",
             "client-select",
@@ -667,6 +693,15 @@ mod transport {
                 }
                 assert!(child.0.wait()?.success());
                 println!("Connection-local selection reservation and host outcome receipt: PASS");
+                continue;
+            }
+            if mode == "client-worker" {
+                let request = Frame::read_from(&mut pipe)?;
+                assert_eq!(request.request_id, 1);
+                std::thread::sleep(Duration::from_millis(150));
+                reply(&request, &engine)?.write_to(&mut pipe)?;
+                assert!(child.0.wait()?.success());
+                println!("Dedicated transport worker on verified named pipe: PASS");
                 continue;
             }
             if mode == "client-query" {
