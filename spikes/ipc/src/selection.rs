@@ -181,11 +181,21 @@ pub struct ConfirmedSelection {
     outcome: Outcome,
 }
 impl ConfirmedSelection {
-    pub fn generation(&self) -> u64 { self.generation }
-    pub fn candidate(&self) -> u32 { self.candidate }
-    pub fn revision(&self) -> u64 { self.revision }
-    pub fn selection_id(&self) -> u64 { self.selection_id }
-    pub fn outcome(&self) -> Outcome { self.outcome }
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+    pub fn candidate(&self) -> u32 {
+        self.candidate
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn selection_id(&self) -> u64 {
+        self.selection_id
+    }
+    pub fn outcome(&self) -> Outcome {
+        self.outcome
+    }
 }
 
 /// One instance per authenticated pipe connection. A disconnect discards all
@@ -292,7 +302,9 @@ impl Session {
             }
             ids.push(lex.entry_id(entry).ok_or_else(invalid)?);
         }
-        if ids.len() != page.entries.len() { return Err(invalid()); }
+        if ids.len() != page.entries.len() {
+            return Err(invalid());
+        }
         self.revision = q.revision;
         self.query_identity = Some((q.mode, q.key));
         self.offered = Some(Offer {
@@ -312,16 +324,24 @@ impl Session {
 
     /// Only an accepted matching A1 can produce an outcome event. Consume it
     /// once on the service worker; do not replay even if receipt transmission fails.
-    pub fn control_with_outcome(&mut self, request: &Frame) -> io::Result<(Frame, Option<ConfirmedSelection>)> {
+    pub fn control_with_outcome(
+        &mut self,
+        request: &Frame,
+    ) -> io::Result<(Frame, Option<ConfirmedSelection>)> {
         self.control_outcome_at(request, Instant::now())
     }
 
     #[cfg(test)]
     fn control_at(&mut self, request: &Frame, now: Instant) -> io::Result<Frame> {
-        self.control_outcome_at(request, now).map(|(frame, _)| frame)
+        self.control_outcome_at(request, now)
+            .map(|(frame, _)| frame)
     }
 
-    fn control_outcome_at(&mut self, request: &Frame, now: Instant) -> io::Result<(Frame, Option<ConfirmedSelection>)> {
+    fn control_outcome_at(
+        &mut self,
+        request: &Frame,
+        now: Instant,
+    ) -> io::Result<(Frame, Option<ConfirmedSelection>)> {
         self.check_deadline(now)?;
         if request.payload.starts_with(b"C1") {
             let choice = Choice::decode(request)?;
@@ -353,11 +373,17 @@ impl Session {
             } else {
                 Receipt::Rejected
             };
-            return Ok((receipt.encode(request.request_id, request.request_id)?, None));
+            return Ok((
+                receipt.encode(request.request_id, request.request_id)?,
+                None,
+            ));
         }
         let ack = Ack::decode(request)?;
         if self.advance(request.request_id)
-            && self.pending.as_ref().is_some_and(|p| p.selection_id == ack.selection_id)
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.selection_id == ack.selection_id)
         {
             let pending = self.pending.take().ok_or_else(invalid)?;
             let event = ConfirmedSelection {
@@ -367,9 +393,15 @@ impl Session {
                 selection_id: pending.selection_id,
                 outcome: ack.outcome,
             };
-            Ok((Receipt::Recorded.encode(request.request_id, ack.selection_id)?, Some(event)))
+            Ok((
+                Receipt::Recorded.encode(request.request_id, ack.selection_id)?,
+                Some(event),
+            ))
         } else {
-            Ok((Receipt::Rejected.encode(request.request_id, ack.selection_id)?, None))
+            Ok((
+                Receipt::Rejected.encode(request.request_id, ack.selection_id)?,
+                None,
+            ))
         }
     }
 }
@@ -416,12 +448,23 @@ mod tests {
         let mut s = Session::new(7).unwrap();
         let q = query(2, 800);
         s.page(&q.encode(1).unwrap(), &lex).unwrap();
-        let expected = lex.entry_id(lex.lookup_page(q.mode, &q.key, 800, 16).entries[3]).unwrap();
-        let selected = Choice { offset: 800, index: 803, ..choice() };
-        let (response, event) = s.control_with_outcome(&selected.encode(2).unwrap()).unwrap();
+        let expected = lex
+            .entry_id(lex.lookup_page(q.mode, &q.key, 800, 16).entries[3])
+            .unwrap();
+        let selected = Choice {
+            offset: 800,
+            index: 803,
+            ..choice()
+        };
+        let (response, event) = s
+            .control_with_outcome(&selected.encode(2).unwrap())
+            .unwrap();
         assert_eq!(Receipt::accept(&response, 2, 2).unwrap(), Receipt::Reserved);
         assert!(event.is_none());
-        let ack = Ack { selection_id: 2, outcome: Outcome::Applied };
+        let ack = Ack {
+            selection_id: 2,
+            outcome: Outcome::Applied,
+        };
         let (response, event) = s.control_with_outcome(&ack.encode(3).unwrap()).unwrap();
         assert_eq!(Receipt::accept(&response, 3, 2).unwrap(), Receipt::Recorded);
         let event = event.unwrap();
@@ -430,7 +473,11 @@ mod tests {
         assert_eq!(event.revision(), 2);
         assert_eq!(event.selection_id(), 2);
         assert_eq!(event.outcome(), Outcome::Applied);
-        assert!(s.control_with_outcome(&ack.encode(4).unwrap()).unwrap().1.is_none());
+        assert!(s
+            .control_with_outcome(&ack.encode(4).unwrap())
+            .unwrap()
+            .1
+            .is_none());
     }
 
     #[test]
