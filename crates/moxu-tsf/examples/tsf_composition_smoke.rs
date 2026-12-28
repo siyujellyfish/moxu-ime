@@ -1603,7 +1603,8 @@ mod probe {
             sink: RefCell::new(None),
             locked: Cell::new(0),
             deny_lock: Rc::new(Cell::new(false)),
-        }.into();
+        }
+        .into();
         let mut other = None;
         let mut owner_cookie = 0;
         other_doc.CreateContext(tid, 0, &store, &mut other, &mut owner_cookie)?;
@@ -1612,13 +1613,18 @@ mod probe {
         let result = (|| -> Result<()> {
             manager.SetFocus(doc)?;
             let gate = SessionGate::default();
-            let stamp = SessionStamp { connection: 1, revision: 2, generation: 7 };
+            let mut events = gate.subscribe(manager)?;
+            let stamp = SessionStamp {
+                connection: 1,
+                revision: 2,
+                generation: 7,
+            };
             let first = gate.publish(stamp).ok_or_else(|| fail(E_UNEXPECTED))?;
             assert!(first.focused(manager, context)?);
             assert!(!first.focused(manager, &other)?);
             manager.SetFocus(&other_doc)?;
             assert!(!first.focused(manager, context)?);
-            gate.invalidate();
+            assert!(!first.current());
             manager.SetFocus(doc)?;
             assert!(!first.focused(manager, context)?);
 
@@ -1627,23 +1633,40 @@ mod probe {
             let mgr = manager.clone();
             let ctx = context.clone();
             let before = data.borrow().text.clone();
-            let mut ticket = HostEdit::request(context, tid, 100,
+            let mut ticket = HostEdit::request(
+                context,
+                tid,
+                100,
                 std::time::Instant::now() + std::time::Duration::from_secs(3),
                 move |_| {
-                    if !check.focused(&mgr, &ctx)? { return Ok(false); }
+                    if !check.focused(&mgr, &ctx)? {
+                        return Ok(false);
+                    }
                     Err(fail(E_UNEXPECTED))
-                })?;
+                },
+            )?;
             assert_eq!(ticket.ticket().status(), EditStatus::Pending);
             manager.SetFocus(&other_doc)?;
-            gate.invalidate();
+            assert!(!lease.current());
             manager.SetFocus(doc)?;
             let fresh = gate.publish(stamp).ok_or_else(|| fail(E_UNEXPECTED))?;
             assert!(fresh.focused(manager, context)?);
             assert!(!lease.current());
-            assert_eq!(await_fixture_edit(manager, ticket.ticket())?, EditStatus::Skipped);
-            assert_eq!(ticket.take_receipt(), Some(HostReceipt { selection_id: 100, outcome: HostOutcome::NotApplied }));
+            assert_eq!(
+                await_fixture_edit(manager, ticket.ticket())?,
+                EditStatus::Skipped
+            );
+            assert_eq!(
+                ticket.take_receipt(),
+                Some(HostReceipt {
+                    selection_id: 100,
+                    outcome: HostOutcome::NotApplied
+                })
+            );
             assert_eq!(data.borrow().text, before);
-            println!("Real TSF document focus identity and stale epoch after focus regain: PASS");
+            events.detach()?;
+            assert!(!fresh.current());
+            println!("Real TSF document focus events invalidate stale epoch after focus regain; explicit detach: PASS");
             Ok(())
         })();
         let restore = manager.SetFocus(doc);

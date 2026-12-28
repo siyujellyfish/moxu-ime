@@ -4,8 +4,11 @@ use std::{
     cell::Cell,
     rc::{Rc, Weak},
 };
-use windows::Win32::UI::TextServices::{ITfContext, ITfThreadMgr};
-use windows_core::{IUnknown, Interface, Result};
+use windows::Win32::UI::TextServices::{
+    ITfContext, ITfDocumentMgr, ITfSource, ITfThreadMgr, ITfThreadMgrEventSink,
+    ITfThreadMgrEventSink_Impl,
+};
+use windows_core::{implement, IUnknown, Interface, Ref, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionStamp {
@@ -62,6 +65,100 @@ impl SessionGate {
     /// resource reload, disconnect, or new input. Does not undo a running edit.
     pub fn invalidate(&self) {
         self.0.active.set(None);
+    }
+}
+
+struct Listener {
+    epoch: Weak<Epoch>,
+    enabled: Cell<bool>,
+}
+
+impl Listener {
+    fn invalidate(&self) {
+        if self.enabled.get() {
+            if let Some(epoch) = self.epoch.upgrade() {
+                epoch.active.set(None);
+            }
+        }
+    }
+}
+
+#[implement(ITfThreadMgrEventSink)]
+struct FocusEvents {
+    _life: crate::server::Lifetime,
+    listener: Rc<Listener>,
+}
+
+// Conservatively invalidate on every document/context transition, even
+// unrelated pushes. Callbacks do not perform COM queries, writes or IPC.
+impl ITfThreadMgrEventSink_Impl for FocusEvents_Impl {
+    fn OnInitDocumentMgr(&self, _: Ref<'_, ITfDocumentMgr>) -> Result<()> {
+        self.listener.invalidate();
+        Ok(())
+    }
+    fn OnUninitDocumentMgr(&self, _: Ref<'_, ITfDocumentMgr>) -> Result<()> {
+        self.listener.invalidate();
+        Ok(())
+    }
+    fn OnSetFocus(&self, _: Ref<'_, ITfDocumentMgr>, _: Ref<'_, ITfDocumentMgr>) -> Result<()> {
+        self.listener.invalidate();
+        Ok(())
+    }
+    fn OnPushContext(&self, _: Ref<'_, ITfContext>) -> Result<()> {
+        self.listener.invalidate();
+        Ok(())
+    }
+    fn OnPopContext(&self, _: Ref<'_, ITfContext>) -> Result<()> {
+        self.listener.invalidate();
+        Ok(())
+    }
+}
+
+/// Own on the TSF apartment. Explicitly detach before deactivation.
+/// Failure to unadvise is reported; the retained callback is disabled.
+#[must_use]
+pub struct FocusSubscription {
+    source: ITfSource,
+    cookie: Option<u32>,
+    listener: Rc<Listener>,
+}
+
+impl SessionGate {
+    /// Attach before publishing any lease. Does not authorize input.
+    /// # Safety
+    /// The manager must be activated on the owning TSF apartment.
+    pub unsafe fn subscribe(&self, manager: &ITfThreadMgr) -> Result<FocusSubscription> {
+        self.invalidate();
+        let source: ITfSource = manager.cast()?;
+        let listener = Rc::new(Listener {
+            epoch: Rc::downgrade(&self.0),
+            enabled: Cell::new(true),
+        });
+        let sink: ITfThreadMgrEventSink = FocusEvents {
+            _life: crate::server::Lifetime::new(),
+            listener: listener.clone(),
+        }.into();
+        let unknown: IUnknown = sink.cast()?;
+        let cookie = unsafe { source.AdviseSink(&ITfThreadMgrEventSink::IID, &unknown)? };
+        Ok(FocusSubscription { source, cookie: Some(cookie), listener })
+    }
+}
+
+impl FocusSubscription {
+    pub fn detach(&mut self) -> Result<()> {
+        if let Some(cookie) = self.cookie {
+            self.listener.invalidate();
+            self.listener.enabled.set(false);
+            unsafe { self.source.UnadviseSink(cookie)?; }
+            self.cookie = None;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for FocusSubscription {
+    fn drop(&mut self) {
+        let _ = self.detach();
     }
 }
 
