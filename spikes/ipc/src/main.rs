@@ -8,14 +8,17 @@ mod transport {
     use moxu_ipc_spike::{
         paging,
         query::{accept, reply, Query},
-        selection, Frame,
+        selection,
+        worker::{Cancellation, Stamp as WorkerStamp, Worker},
+        Frame,
     };
     use moxu_ui_spike::{Backend, Model, Orientation, Popup, RenderPolicy, Stamp};
     use std::{
-        fs::OpenOptions,
+        fs::{File, OpenOptions},
         io::{self, Read, Write},
         os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
         process::{Child, Command},
+        sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc},
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
     use windows::Win32::{
@@ -259,15 +262,96 @@ mod transport {
         }
     }
 
+    // Own no raw handle: the worker retains the File throughout every operation.
+    // Only this worker thread touches the handle. Each operation owns its event
+    // and OVERLAPPED until completion, including after cancellation.
+    struct ClientIo<'a> {
+        file: &'a File,
+        deadline: Instant,
+        cancel: &'a Cancellation,
+        pending_read: Option<&'a AtomicBool>,
+    }
+    impl ClientIo<'_> {
+        fn check(&self) -> io::Result<u32> {
+            if self.cancel.is_cancelled() {
+                return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "client invalidated"));
+            }
+            wait_ms(self.deadline)
+        }
+
+        fn op(&self, read: bool, start: impl FnOnce(*mut OVERLAPPED) -> windows_core::Result<()>) -> io::Result<usize> {
+            self.check()?;
+            let handle = HANDLE(self.file.as_raw_handle());
+            let event = Owned(unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.map_err(win_io)?);
+            let mut ov = OVERLAPPED { hEvent: event.0, ..Default::default() };
+            match start(&mut ov) {
+                Ok(()) => {}
+                Err(error) if error.code() == HRESULT::from_win32(ERROR_IO_PENDING.0) => {
+                    if read {
+                        if let Some(flag) = self.pending_read {
+                            flag.store(true, Ordering::Release);
+                        }
+                    }
+                    let result = loop {
+                        let ms = match self.check() {
+                            Ok(ms) => ms.min(10),
+                            Err(error) => break Err(error),
+                        };
+                        let status = unsafe { WaitForSingleObject(event.0, ms) };
+                        if status == WAIT_OBJECT_0 {
+                            break self.check().map(|_| ());
+                        }
+                        if status != WAIT_TIMEOUT {
+                            break Err(win_io(Error::from_thread()));
+                        }
+                    };
+                    if let Err(error) = result {
+                        unsafe {
+                            // CancelIoEx can race completion. Always drain before
+                            // returning and releasing the event/stack/buffer.
+                            let _ = CancelIoEx(handle, Some(&ov));
+                            let mut ignored = 0;
+                            let _ = GetOverlappedResult(handle, &ov, &mut ignored, true);
+                        }
+                        return Err(error);
+                    }
+                }
+                Err(error) => return Err(win_io(error)),
+            }
+            let mut transferred = 0;
+            unsafe { GetOverlappedResult(handle, &ov, &mut transferred, false) }.map_err(win_io)?;
+            self.check()?;
+            Ok(transferred as usize)
+        }
+    }
+    impl Read for ClientIo<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if buf.is_empty() { return Ok(0); }
+            self.op(true, |ov| unsafe {
+                ReadFile(HANDLE(self.file.as_raw_handle()), Some(buf), None, Some(ov))
+            })
+        }
+    }
+    impl Write for ClientIo<'_> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if buf.is_empty() { return Ok(0); }
+            self.op(false, |ov| unsafe {
+                WriteFile(HANDLE(self.file.as_raw_handle()), Some(buf), None, Some(ov))
+            })
+        }
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+
     fn client(mode: &str, endpoint: &str, server_pid: u32) -> AnyResult<()> {
         if !endpoint.starts_with(r"\\.\pipe\MoXu-spike-") {
             return Err("invalid test endpoint".into());
         }
-        let mut file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .security_qos_flags(0x0011_0000)
-            .open(endpoint)?;
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).security_qos_flags(0x0011_0000);
+        if mode.starts_with("client-worker") {
+            options.custom_flags(FILE_FLAG_OVERLAPPED.0);
+        }
+        let mut file = options.open(endpoint)?;
         let mut actual = 0;
         unsafe {
             GetNamedPipeServerProcessId(HANDLE(file.as_raw_handle()), &mut actual)?;
@@ -519,15 +603,12 @@ mod transport {
                 println!("Cross-process HWND intent: old-page rejection, one reservation, NotApplied acknowledgement, replay rejected: PASS");
             }
             "client-worker" => {
-                // The file is owned solely by the worker. This disposable
-                // synchronous client relies on the server deadline and CI watchdog;
-                // production client transport still requires overlapped cancellation.
-                let mut worker =
-                    moxu_ipc_spike::worker::Worker::spawn(1, move |request, _deadline| {
-                        request.write_to(&mut file)?;
-                        Frame::read_from(&mut file)
-                    })?;
-                let stamp = moxu_ipc_spike::worker::Stamp {
+                let mut worker = Worker::spawn_cancellable(1, move |request, deadline, cancel| {
+                    let mut io = ClientIo { file: &file, deadline, cancel, pending_read: None };
+                    request.write_to(&mut io)?;
+                    Frame::read_from(&mut io)
+                })?;
+                let stamp = WorkerStamp {
                     connection: 1,
                     revision: 2,
                     generation: 7,
@@ -564,7 +645,42 @@ mod transport {
                 );
                 worker.invalidate();
                 assert!(worker.poll(stamp).is_err());
-                println!("Worker-owned real pipe: nonblocking poll, busy rejection, typed reply, invalidation: PASS");
+                println!("Worker-owned overlapped pipe: nonblocking poll, busy rejection, typed reply, invalidation: PASS");
+            }
+            "client-worker-cancel" | "client-worker-timeout" => {
+                let cancelled = mode == "client-worker-cancel";
+                let pending = Arc::new(AtomicBool::new(false));
+                let signal = pending.clone();
+                let (done, result) = mpsc::sync_channel(1);
+                let mut worker = Worker::spawn_cancellable(1, move |request, deadline, cancel| {
+                    let mut io = ClientIo { file: &file, deadline, cancel, pending_read: Some(&signal) };
+                    let outcome = request.write_to(&mut io).and_then(|_| Frame::read_from(&mut io));
+                    let _ = done.try_send(outcome.as_ref().err().map(io::Error::kind));
+                    outcome
+                })?;
+                let stamp = WorkerStamp { connection: 1, revision: 2, generation: 7 };
+                let q = Query { revision: 2, mode: InputMode::Pinyin, raw: "ming".into() };
+                let deadline = Instant::now() + if cancelled { NORMAL } else { Duration::from_millis(500) };
+                worker.submit(stamp, q.encode(1)?, deadline)?;
+                let wait = Instant::now() + Duration::from_secs(2);
+                while !pending.load(Ordering::Acquire) {
+                    assert!(Instant::now() < wait, "client read never became pending");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                if cancelled {
+                    worker.invalidate();
+                }
+                // The disposable fixture may wait for evidence; the host never does.
+                let expected = if cancelled { io::ErrorKind::ConnectionAborted } else { io::ErrorKind::TimedOut };
+                assert_eq!(result.recv_timeout(Duration::from_secs(2))?, Some(expected));
+                worker.invalidate();
+                assert!(worker.poll(stamp).is_err());
+                let wait = Instant::now() + Duration::from_secs(2);
+                while !worker.reap() {
+                    assert!(Instant::now() < wait, "worker failed to retire");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                println!("Overlapped client pending read cancellation/drain/reap ({mode}): PASS");
             }
             "client-query" => {
                 let mut micros = Vec::new();
@@ -707,6 +823,8 @@ mod transport {
             "client",
             "client-query",
             "client-worker",
+            "client-worker-cancel",
+            "client-worker-timeout",
             "client-page",
             "client-select-timeout",
             "client-select",
@@ -781,6 +899,16 @@ mod transport {
                 }
                 assert!(child.0.wait()?.success());
                 println!("Connection-local selection reservation and host outcome receipt: PASS");
+                continue;
+            }
+            if matches!(mode, "client-worker-cancel" | "client-worker-timeout") {
+                let request = Frame::read_from(&mut pipe)?;
+                assert_eq!(request.request_id, 1);
+                // Never respond: the client must cancel its own pending read,
+                // close its handle and retire independently of server timeout.
+                assert_eq!(Frame::read_from(&mut pipe).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+                assert!(child.0.wait()?.success());
+                println!("Server observed client cancellation and endpoint close: PASS");
                 continue;
             }
             if mode == "client-worker" {
