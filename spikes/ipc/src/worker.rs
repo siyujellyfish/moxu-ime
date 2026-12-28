@@ -29,6 +29,14 @@ struct Pending {
     deadline: Instant,
 }
 
+/// Read-only cancellation signal shared with the transport worker.
+pub struct Cancellation(Arc<AtomicBool>);
+impl Cancellation {
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
 pub struct Worker {
     connection: u64,
     last_id: u64,
@@ -57,25 +65,36 @@ impl Worker {
         connection: u64,
         mut exchange: impl FnMut(Frame, Instant) -> io::Result<Frame> + Send + 'static,
     ) -> io::Result<Self> {
+        Self::spawn_cancellable(connection, move |frame, deadline, _| {
+            exchange(frame, deadline)
+        })
+    }
+
+    /// The transport must cancel and drain any pending kernel I/O when the
+    /// signal is set or its absolute deadline expires. No host-side wait.
+    pub fn spawn_cancellable(
+        connection: u64,
+        mut exchange: impl FnMut(Frame, Instant, &Cancellation) -> io::Result<Frame> + Send + 'static,
+    ) -> io::Result<Self> {
         if connection == 0 {
             return Err(invalid());
         }
         let (tx, jobs) = mpsc::sync_channel::<Job>(1);
         let (replies, rx) = mpsc::sync_channel(1);
         let stopped = Arc::new(AtomicBool::new(false));
-        let stop = stopped.clone();
+        let stop = Cancellation(stopped.clone());
         let thread = thread::Builder::new()
             .name("moxu-ipc".into())
             .spawn(move || {
                 while let Ok(job) = jobs.recv() {
-                    if stop.load(Ordering::Acquire) {
+                    if stop.is_cancelled() {
                         break;
                     }
                     let id = job.frame.request_id;
                     let result = if Instant::now() >= job.deadline {
                         Err(timeout())
                     } else {
-                        exchange(job.frame, job.deadline).and_then(|frame| {
+                        exchange(job.frame, job.deadline, &stop).and_then(|frame| {
                             if Instant::now() >= job.deadline {
                                 Err(timeout())
                             } else if frame.request_id != id
@@ -89,7 +108,7 @@ impl Worker {
                         })
                     };
                     let failed = result.is_err();
-                    if stop.load(Ordering::Acquire) || replies.try_send(result).is_err() || failed {
+                    if stop.is_cancelled() || replies.try_send(result).is_err() || failed {
                         break;
                     }
                 }
@@ -182,7 +201,8 @@ impl Worker {
     }
 
     /// Permanently abandon this connection, without waiting for its worker.
-    /// In-flight I/O may finish; its result is never delivered or replayed.
+    /// Cancellable transports observe the signal and drain pending I/O.
+    /// Results from the abandoned connection are never delivered or replayed.
     pub fn invalidate(&mut self) {
         self.stopped.store(true, Ordering::Release);
         self.tx = None;
