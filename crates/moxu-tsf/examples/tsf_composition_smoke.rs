@@ -6,6 +6,7 @@ mod probe {
         input::{Eligibility, Engine, InputMode, InputSession, Key, KeyResult},
         lexicon::Lexicon,
     };
+    use moxu_ipc_spike::{paging, selection, Frame};
     use moxu_tsf::{
         async_edit::{EditStatus, EditTicket},
         composition::{caret_range, Composition},
@@ -14,11 +15,13 @@ mod probe {
         privacy::{inspect, ScopeHint},
     };
     use moxu_ui_spike::{Intent, Model, Orientation, Popup, Stamp};
-    use moxu_ipc_spike::{paging, selection, Frame};
-    use std::{fs::{File, OpenOptions}, os::windows::{fs::OpenOptionsExt, io::AsRawHandle}};
     use std::{
         cell::{Cell, RefCell},
         rc::Rc,
+    };
+    use std::{
+        fs::{File, OpenOptions},
+        os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     };
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::{
@@ -48,21 +51,38 @@ mod probe {
 
     fn open_bridge() -> Result<Option<File>> {
         let mut args = std::env::args().skip(1);
-        let Some(mode) = args.next() else { return Ok(None); };
+        let Some(mode) = args.next() else {
+            return Ok(None);
+        };
         let endpoint = args.next().ok_or_else(|| fail(E_INVALIDARG))?;
-        let pid = args.next().and_then(|s| s.parse::<u32>().ok()).ok_or_else(|| fail(E_INVALIDARG))?;
-        if mode != "bridge" || !endpoint.starts_with(r"\\.\pipe\MoXu-spike-")
-            || pid == 0 || args.next().is_some() {
+        let pid = args
+            .next()
+            .and_then(|s| s.parse::<u32>().ok())
+            .ok_or_else(|| fail(E_INVALIDARG))?;
+        if mode != "bridge"
+            || !endpoint.starts_with(r"\\.\pipe\MoXu-spike-")
+            || pid == 0
+            || args.next().is_some()
+        {
             return Err(fail(E_INVALIDARG));
         }
-        let file = wire(OpenOptions::new().read(true).write(true)
-            .security_qos_flags(0x0011_0000).open(endpoint))?;
+        let file = wire(
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .security_qos_flags(0x0011_0000)
+                .open(endpoint),
+        )?;
         let mut actual = 0;
         unsafe {
             windows::Win32::System::Pipes::GetNamedPipeServerProcessId(
-                windows::Win32::Foundation::HANDLE(file.as_raw_handle()), &mut actual)?;
+                windows::Win32::Foundation::HANDLE(file.as_raw_handle()),
+                &mut actual,
+            )?;
         }
-        if actual != pid { return Err(fail(E_UNEXPECTED)); }
+        if actual != pid {
+            return Err(fail(E_UNEXPECTED));
+        }
         Ok(Some(file))
     }
 
@@ -1091,85 +1111,103 @@ mod probe {
             host.layout_rect = Some(layout_anchor);
             host.layout_clipped = false;
         }
-        let show = |popup: &mut Popup, request_id: u64, pipe: Option<&mut File>| -> Result<(Stamp, u32)> {
-            let snap = state.borrow().snapshot();
-            let mut surfaces = snap
-                .candidates
-                .iter()
-                .map(|c| c.surface.clone())
-                .collect::<Vec<_>>();
-            if let Some(pipe) = pipe {
-                // The exact-key service offers a subset of the local Auto candidates.
-                // Verify the complete expected exact page and its index mapping;
-                // never use remote text as the document write source.
-                let q = paging::Request { revision: snap.revision, generation: 7,
-                    mode: moxu_core::lexicon::Mode::Pinyin, key: snap.raw.clone(), offset: 0, limit: 16 };
-                wire(wire(q.encode(request_id))?.write_to(&mut *pipe))?;
-                let response = wire(Frame::read_from(&mut *pipe))?;
-                let page = wire(paging::accept(&response, request_id, &q, snap.revision, 7))?;
-                let lex = Lexicon::from_tsv(include_str!("../../../resources/fixtures/lexicon.tsv"))
-                    .map_err(|_| fail(E_UNEXPECTED))?;
-                let expected = lex.lookup_page(q.mode, &q.key, 0, 16);
-                if page.next_offset.is_some() || page.total as usize != expected.total
-                    || page.entries.len() != expected.entries.len()
-                    || page.entries.iter().zip(&expected.entries).any(|(a,b)| a.surface != b.surface || a.score != b.score)
-                    || page.entries.iter().enumerate().any(|(i, a)| surfaces.get(i) != Some(&a.surface)) {
+        let show =
+            |popup: &mut Popup, request_id: u64, pipe: Option<&mut File>| -> Result<(Stamp, u32)> {
+                let snap = state.borrow().snapshot();
+                let mut surfaces = snap
+                    .candidates
+                    .iter()
+                    .map(|c| c.surface.clone())
+                    .collect::<Vec<_>>();
+                if let Some(pipe) = pipe {
+                    // The exact-key service offers a subset of the local Auto candidates.
+                    // Verify the complete expected exact page and its index mapping;
+                    // never use remote text as the document write source.
+                    let q = paging::Request {
+                        revision: snap.revision,
+                        generation: 7,
+                        mode: moxu_core::lexicon::Mode::Pinyin,
+                        key: snap.raw.clone(),
+                        offset: 0,
+                        limit: 16,
+                    };
+                    wire(wire(q.encode(request_id))?.write_to(&mut *pipe))?;
+                    let response = wire(Frame::read_from(&mut *pipe))?;
+                    let page = wire(paging::accept(&response, request_id, &q, snap.revision, 7))?;
+                    let lex =
+                        Lexicon::from_tsv(include_str!("../../../resources/fixtures/lexicon.tsv"))
+                            .map_err(|_| fail(E_UNEXPECTED))?;
+                    let expected = lex.lookup_page(q.mode, &q.key, 0, 16);
+                    if page.next_offset.is_some()
+                        || page.total as usize != expected.total
+                        || page.entries.len() != expected.entries.len()
+                        || page
+                            .entries
+                            .iter()
+                            .zip(&expected.entries)
+                            .any(|(a, b)| a.surface != b.surface || a.score != b.score)
+                        || page
+                            .entries
+                            .iter()
+                            .enumerate()
+                            .any(|(i, a)| surfaces.get(i) != Some(&a.surface))
+                    {
+                        return Err(fail(E_UNEXPECTED));
+                    }
+                    surfaces.truncate(page.entries.len());
+                }
+                let index = surfaces
+                    .iter()
+                    .position(|s| s == "名")
+                    .ok_or_else(|| fail(E_UNEXPECTED))? as u32;
+                if index == 0 {
                     return Err(fail(E_UNEXPECTED));
                 }
-                surfaces.truncate(page.entries.len());
-            }
-            let index = surfaces
-                .iter()
-                .position(|s| s == "名")
-                .ok_or_else(|| fail(E_UNEXPECTED))? as u32;
-            if index == 0 {
-                return Err(fail(E_UNEXPECTED));
-            }
-            let stamp = Stamp {
-                revision: snap.revision,
-                generation: 7,
-                request_id,
-                offset: 0,
+                let stamp = Stamp {
+                    revision: snap.revision,
+                    generation: 7,
+                    request_id,
+                    offset: 0,
+                };
+                popup_stamp.set(None);
+                let anchor = Rc::new(Cell::new(None::<RECT>));
+                let anchor_out = anchor.clone();
+                let ctx = context.clone();
+                edit_read(context, tid, move |cookie| {
+                    anchor_out.set(unsafe { caret_screen_rect(&ctx, cookie)? });
+                    Ok(())
+                })
+                .map_err(|error| {
+                    Error::new(
+                        error.code(),
+                        format!("Popup {request_id} layout read: {error}"),
+                    )
+                })?;
+                let model = Model::new(
+                    stamp,
+                    surfaces.len() as u32,
+                    &surfaces,
+                    Orientation::Horizontal,
+                )?;
+                if let Some(anchor) = anchor.get() {
+                    popup.present_at(stamp, model, anchor)?;
+                    let actual = popup.window_rect()?;
+                    let work = popup.work_area()?;
+                    if actual.left < work.left
+                        || actual.top < work.top
+                        || actual.right > work.right
+                        || actual.bottom > work.bottom
+                        || !popup.per_monitor_v2()
+                        || popup.dpi() == 0
+                    {
+                        return Err(fail(E_UNEXPECTED));
+                    }
+                } else {
+                    popup.present(stamp, model)?;
+                }
+                popup_stamp.set(Some(stamp));
+                Ok((stamp, index))
             };
-            popup_stamp.set(None);
-            let anchor = Rc::new(Cell::new(None::<RECT>));
-            let anchor_out = anchor.clone();
-            let ctx = context.clone();
-            edit_read(context, tid, move |cookie| {
-                anchor_out.set(unsafe { caret_screen_rect(&ctx, cookie)? });
-                Ok(())
-            })
-            .map_err(|error| {
-                Error::new(
-                    error.code(),
-                    format!("Popup {request_id} layout read: {error}"),
-                )
-            })?;
-            let model = Model::new(
-                stamp,
-                surfaces.len() as u32,
-                &surfaces,
-                Orientation::Horizontal,
-            )?;
-            if let Some(anchor) = anchor.get() {
-                popup.present_at(stamp, model, anchor)?;
-                let actual = popup.window_rect()?;
-                let work = popup.work_area()?;
-                if actual.left < work.left
-                    || actual.top < work.top
-                    || actual.right > work.right
-                    || actual.bottom > work.bottom
-                    || !popup.per_monitor_v2()
-                    || popup.dpi() == 0
-                {
-                    return Err(fail(E_UNEXPECTED));
-                }
-            } else {
-                popup.present(stamp, model)?;
-            }
-            popup_stamp.set(Some(stamp));
-            Ok((stamp, index))
-        };
         // Both the original synchronous fixture and the queued path consume
         // exactly one host-owned candidate intent; the action checks again under the cookie.
         let prepare = |intent: Intent| -> Option<Box<dyn FnOnce(u32) -> Result<bool>>> {
@@ -1345,15 +1383,22 @@ mod probe {
             .fixture_post_click_candidate(stamp, index)
             .ok_or_else(|| fail(E_UNEXPECTED))?;
         let selection_id = if let Some(pipe) = bridge.as_deref_mut() {
-            let choice = selection::Choice { revision: stamp.revision, generation: stamp.generation,
-                page_id: stamp.request_id, offset: stamp.offset, index: selected.absolute_index };
+            let choice = selection::Choice {
+                revision: stamp.revision,
+                generation: stamp.generation,
+                page_id: stamp.request_id,
+                offset: stamp.offset,
+                index: selected.absolute_index,
+            };
             wire(wire(choice.encode(6))?.write_to(&mut *pipe))?;
             let receipt = wire(Frame::read_from(&mut *pipe))?;
             if wire(selection::Receipt::accept(&receipt, 6, 6))? != selection::Receipt::Reserved {
                 return Err(fail(E_UNEXPECTED));
             }
             6
-        } else { 5 };
+        } else {
+            5
+        };
         let mut applied = queue(selected, selection_id)?;
         assert!(applied.take_receipt().is_none());
         println!(
@@ -1386,13 +1431,23 @@ mod probe {
             return Err(fail(E_UNEXPECTED));
         }
         let receipt = applied.take_receipt().ok_or_else(|| fail(E_UNEXPECTED))?;
-        assert_eq!(receipt, HostReceipt { selection_id, outcome: HostOutcome::Applied });
+        assert_eq!(
+            receipt,
+            HostReceipt {
+                selection_id,
+                outcome: HostOutcome::Applied
+            }
+        );
         if let Some(pipe) = bridge {
-            let ack = selection::Ack { selection_id: receipt.selection_id,
-                outcome: selection::Outcome::Applied };
+            let ack = selection::Ack {
+                selection_id: receipt.selection_id,
+                outcome: selection::Outcome::Applied,
+            };
             wire(wire(ack.encode(7))?.write_to(&mut *pipe))?;
             let recorded = wire(Frame::read_from(&mut *pipe))?;
-            if wire(selection::Receipt::accept(&recorded, 7, selection_id))? != selection::Receipt::Recorded {
+            if wire(selection::Receipt::accept(&recorded, 7, selection_id))?
+                != selection::Receipt::Recorded
+            {
                 return Err(fail(E_UNEXPECTED));
             }
             println!("Actual Named Pipe page -> HWND click -> reservation -> TSF document commit -> Applied acknowledgement: PASS");
@@ -1719,7 +1774,14 @@ mod probe {
                 }
                 println!("Real TSF denied edit session leaves document untouched: PASS");
                 exercise_engine(&context, tid, &data, &deny_lock)?;
-                exercise_key_callbacks(&manager, &context, tid, &data, &deny_lock, bridge.as_mut())?;
+                exercise_key_callbacks(
+                    &manager,
+                    &context,
+                    tid,
+                    &data,
+                    &deny_lock,
+                    bridge.as_mut(),
+                )?;
                 Ok(())
             })();
             let cleanup = doc.Pop(TF_POPF_ALL);
