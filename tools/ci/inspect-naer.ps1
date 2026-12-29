@@ -180,7 +180,11 @@ try {
     $pack = Join-Path $root 'pack'
     cargo run --locked --release -p moxu-resources --bin compile_resource -- $tsv $pack naer-tbcl2026 NAER-TBCL2026+frequency CC-BY
     if ($LASTEXITCODE -ne 0) { throw 'NAER compilation failed' }
-    Write-Output "NAER_PACK manifest_sha256=$((Get-FileHash -LiteralPath (Join-Path $pack 'manifest.mxr') -Algorithm SHA256).Hash.ToLowerInvariant())"
+    $manifestHash = (Get-FileHash -LiteralPath (Join-Path $pack 'manifest.mxr') -Algorithm SHA256).Hash.ToLowerInvariant()
+    Write-Output "NAER_PACK manifest_sha256=$manifestHash"
+    $registry = Join-Path $root 'word-registry'
+    cargo run --locked --release -p moxu-resources --example naer_pack_smoke -- $pack $manifestHash $tsv $registry
+    if ($LASTEXITCODE -ne 0) { throw 'NAER verified pack lookup failed' }
     Write-Output 'NAER pinned source normalization and compilation: PASS (development staging only)'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
