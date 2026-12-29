@@ -118,8 +118,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let (key, surface) = supplementary.ok_or("no supplementary-plane row")?;
-    if !contains(&query(&key, InputMode::Pinyin)?, &surface)
-        || surface.encode_utf16().count() != 2
+    if !contains(&query(&key, InputMode::Pinyin)?, &surface) || surface.encode_utf16().count() != 2
     {
         return Err("supplementary lookup mismatch".into());
     }
