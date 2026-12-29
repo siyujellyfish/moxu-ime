@@ -180,7 +180,10 @@ mod tests {
     fn pages_and_reservation_use_exact_dictionary_identity() {
         let mut tsv = String::new();
         for i in 0..804 {
-            tsv.push_str(&format!("pinyin\tming\t{}\t100\n", char::from_u32(0x4e00 + i).unwrap()));
+            tsv.push_str(&format!(
+                "pinyin\tming\t{}\t100\n",
+                char::from_u32(0x4e00 + i).unwrap()
+            ));
         }
         let lexicon = Lexicon::from_tsv(&tsv).unwrap();
         let engine = versioned(&lexicon, 7);
@@ -194,9 +197,21 @@ mod tests {
         let last = set.page(stamp, 801, 9).unwrap();
         assert_eq!(last.items.len(), 4);
         assert_eq!(last.items[2].candidate().surface, expected.surface);
-        assert_eq!(last.items[2].dictionary_id().unwrap().row.get(), lexicon.entry_id(expected).unwrap());
+        assert_eq!(
+            last.items[2].dictionary_id().unwrap().row.get(),
+            lexicon.entry_id(expected).unwrap()
+        );
         assert!(last.items[3].dictionary_id().is_none());
-        assert!(set.page(Stamp { revision: revision(3), ..stamp }, 0, 9).is_none());
+        assert!(set
+            .page(
+                Stamp {
+                    revision: revision(3),
+                    ..stamp
+                },
+                0,
+                9
+            )
+            .is_none());
         assert!(set.page(stamp, usize::MAX, 9).is_none());
         assert!(set.page(stamp, 0, 65).is_none());
         let selected = set.reserve(stamp, 803).unwrap();
@@ -216,17 +231,26 @@ mod tests {
         let set = engine.query(revision(2), "ripu", InputMode::Zhuyin);
         let page = set.page(set.stamp(), 0, 9).unwrap();
         assert_eq!(page.items[0].candidate().origin, Origin::Correction);
-        assert_eq!(page.items[0].dictionary_id().unwrap().row.get(),
-            lexicon.entry_id(lexicon.lookup(Mode::Zhuyin, "rup", 1)[0]).unwrap());
+        assert_eq!(
+            page.items[0].dictionary_id().unwrap().row.get(),
+            lexicon
+                .entry_id(lexicon.lookup(Mode::Zhuyin, "rup", 1)[0])
+                .unwrap()
+        );
         let set = engine.query(revision(3), "Hello", InputMode::Auto);
-        assert!(set.page(set.stamp(), 0, 9).unwrap().items[0].dictionary_id().is_none());
+        assert!(set.page(set.stamp(), 0, 9).unwrap().items[0]
+            .dictionary_id()
+            .is_none());
     }
 
     #[test]
     fn resource_change_and_snapshot_bound_are_explicit() {
         let mut tsv = String::new();
         for i in 0..4100 {
-            tsv.push_str(&format!("pinyin\tming\t{}\t100\n", char::from_u32(0x4e00 + i).unwrap()));
+            tsv.push_str(&format!(
+                "pinyin\tming\t{}\t100\n",
+                char::from_u32(0x4e00 + i).unwrap()
+            ));
         }
         let lexicon = Lexicon::from_tsv(&tsv).unwrap();
         let old = versioned(&lexicon, 1).query(revision(1), "ming", InputMode::Pinyin);
@@ -235,6 +259,8 @@ mod tests {
         assert_eq!(page.total, MAX_SNAPSHOT_CANDIDATES);
         assert!(page.truncated);
         assert!(old.reserve(fresh.stamp(), 0).is_none());
-        assert!(VersionedEngine::from_binary(NonZeroU32::new(3).unwrap(), b"invalid", &[]).is_err());
+        assert!(
+            VersionedEngine::from_binary(NonZeroU32::new(3).unwrap(), b"invalid", &[]).is_err()
+        );
     }
 }

@@ -287,7 +287,9 @@ impl Engine {
             }
             let mut offset = 0;
             loop {
-                let page = self.lexicon.lookup_page(lookup, &normalized, offset, limit - offset);
+                let page = self
+                    .lexicon
+                    .lookup_page(lookup, &normalized, offset, limit - offset);
                 for entry in page.entries {
                     out.push(RankedCandidate {
                         candidate: Candidate {

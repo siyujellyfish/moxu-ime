@@ -4,3 +4,5 @@
 - Test fixtures cover deep 804-entry group, stable selected row, stale generation/revision, invalid binary, explicit bound, synthesized path and correction provenance.
 - Resource hash and persistent non-reused generation registry, formal FST/posting lists and manifest, source/rights, unified input-session/learning integration still pending. Caller must validate eligibility/session/presentation version; no host edits. No third-party data added.
 - M1 not complete; initial Windows batch prevalidation requested through shared extended checkpoint workflow. Do not count tests as passed until logs and exact head verified.
+
+Initial run 52437440897 failed strict rustfmt; compilation and tests did not run. Exact formatter output committed for the two modified Rust files. No gate skipped; retry the shared checkpoint workflow on the committed formatted sources.
