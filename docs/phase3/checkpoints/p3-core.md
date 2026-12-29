@@ -10,3 +10,5 @@ Initial run 52437440897 failed strict rustfmt; compilation and tests did not run
 Strict run 52437834102 passed 40 workspace tests in Debug and Release, Clippy and docs at fae9a16. New M1 resource-integrity commit adds Windows CNG hash/manifest, offline compiler and persistent generation registry; see resource-integrity.md. Exact new head pending Windows prevalidation.
 
 Resource run 52441045121 stopped at strict rustfmt, no compilation/test evidence. Canonical output committed. Add compiler CLI smoke to shared Extended validation: compare emitted source/binary SHA-256 to PowerShell Get-FileHash, compile same fixture twice, compare manifest and binary hashes, and reject an existing output directory. No extra workflow or PR.
+
+Strict run 52441365044 passed 43 workspace tests (Debug and Release), Clippy, docs and deterministic compiler CLI with independent file SHA-256. Added minimal ordinal-output FST and flat ranked postings; see fst-index.md. MXD1 compatibility preserved. Exact new head pending Windows validation.
