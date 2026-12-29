@@ -1,7 +1,7 @@
 //! Offline deterministic compiler; writes only into a new staging directory.
 //! Output is not an approved resource until its manifest is independently reviewed.
 use moxu_core::lexicon::MAX_RESOURCE_BYTES;
-use moxu_resources::{compile, hex, sha256};
+use moxu_resources::{compile_indexed, hex, sha256};
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Write},
@@ -34,15 +34,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     File::open(source)?
         .take(MAX_RESOURCE_BYTES as u64 + 1)
         .read_to_end(&mut text)?;
-    let (manifest, binary) = compile(&text, &version, &origin, &license)?;
+    let pack = compile_indexed(&text, &version, &origin, &license)?;
     let staging = Path::new(&staging);
     std::fs::create_dir(staging)?;
-    write_new(&staging.join("lexicon.mxd"), &binary)?;
-    let encoded = manifest.encode();
+    write_new(&staging.join("lexicon.mxd"), &pack.rows)?;
+    write_new(&staging.join("lexicon.mxf"), &pack.index)?;
+    let encoded = pack.manifest.encode();
     write_new(&staging.join("manifest.mxr"), encoded.as_bytes())?;
     println!(
-        "staged {} bytes; manifest SHA-256 {}",
-        binary.len(),
+        "staged {} row bytes + {} index bytes; manifest SHA-256 {}",
+        pack.rows.len(),
+        pack.index.len(),
         hex(&sha256(encoded.as_bytes())?)
     );
     Ok(())

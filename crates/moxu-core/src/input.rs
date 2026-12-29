@@ -4,7 +4,7 @@ use crate::{
     lexicon::{InvalidResource, Lexicon, Mode},
     phonetic::parse_dachen,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 const MAX_RAW: usize = 64;
 const MAX_CORRECTION_KEY: usize = 8;
@@ -210,7 +210,7 @@ impl CorrectionIndex {
 }
 
 pub struct Engine {
-    lexicon: Lexicon,
+    lexicon: Arc<Lexicon>,
     corrections: Option<CorrectionIndex>,
     english: BTreeSet<String>,
 }
@@ -219,6 +219,10 @@ impl Engine {
     /// Only original/approved resources should be supplied. Failure to construct
     /// the bounded correction index disables suggestions, not ordinary lookup.
     pub fn new(lexicon: Lexicon, english: &[&str]) -> Self {
+        Self::from_shared(Arc::new(lexicon), english)
+    }
+
+    pub(crate) fn from_shared(lexicon: Arc<Lexicon>, english: &[&str]) -> Self {
         let corrections = CorrectionIndex::build(&lexicon).ok();
         let english = english
             .iter()

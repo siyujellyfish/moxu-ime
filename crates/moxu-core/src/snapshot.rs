@@ -4,7 +4,7 @@ use crate::{
     input::{Candidate, Engine, InputMode, MAX_SNAPSHOT_CANDIDATES},
     lexicon::{InvalidResource, Lexicon},
 };
-use std::num::{NonZeroU32, NonZeroU64};
+use std::{num::{NonZeroU32, NonZeroU64}, sync::Arc};
 
 pub const MAX_PAGE: usize = 64;
 
@@ -61,9 +61,14 @@ impl VersionedEngine {
 
     /// The owner supplies already validated immutable rows and index.
     pub fn from_lexicon(generation: NonZeroU32, lexicon: Lexicon, english: &[&str]) -> Self {
+        Self::from_shared(generation, Arc::new(lexicon), english)
+    }
+
+    /// Reuse an immutable validated lexicon across resource activation.
+    pub fn from_shared(generation: NonZeroU32, lexicon: Arc<Lexicon>, english: &[&str]) -> Self {
         Self {
             generation,
-            engine: Engine::new(lexicon, english),
+            engine: Engine::from_shared(lexicon, english),
         }
     }
 
