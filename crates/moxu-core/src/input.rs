@@ -295,7 +295,26 @@ impl Engine {
         limit: usize,
         context: &Context,
     ) -> (Vec<RankedCandidate>, bool) {
+        self.ranked_with_boosts(raw, mode, limit, context, None)
+    }
+
+    /// Worker-supplied, validated immutable per-row boosts. No database I/O.
+    pub(crate) fn ranked_with_boosts(
+        &self,
+        raw: &str,
+        mode: InputMode,
+        limit: usize,
+        context: &Context,
+        boosts: Option<&BTreeMap<u32, u32>>,
+    ) -> (Vec<RankedCandidate>, bool) {
         debug_assert!((1..=MAX_SNAPSHOT_CANDIDATES).contains(&limit));
+        let bonus = |row: Option<u32>| -> u64 {
+            u64::from(
+                row.and_then(|id| boosts.and_then(|values| values.get(&id)))
+                    .copied()
+                    .unwrap_or(0),
+            )
+        };
         if raw.is_empty()
             || raw.len() > MAX_RAW
             || !raw.is_ascii()
@@ -354,7 +373,8 @@ impl Engine {
                             origin,
                             matched_key: lookup_key.to_owned(),
                             score: u64::from(entry.score)
-                                + self.language_model.bonus(context, &entry.surface),
+                                + self.language_model.bonus(context, &entry.surface)
+                                + bonus(self.lexicon.entry_id(entry)),
                             edit_cost: 0,
                         },
                         row: self.lexicon.entry_id(entry),
@@ -427,6 +447,18 @@ impl Engine {
         if out.is_empty() && mode == InputMode::Zhuyin {
             if let Some(index) = &self.corrections {
                 out = index.suggest(&normalized, &self.layout, &self.lexicon);
+                if boosts.is_some() {
+                    for item in &mut out {
+                        item.candidate.score += bonus(item.row);
+                    }
+                    // Personalization never outranks a lower physical edit cost.
+                    out.sort_unstable_by(|a, b| {
+                        a.candidate.edit_cost.cmp(&b.candidate.edit_cost)
+                            .then_with(|| b.candidate.score.cmp(&a.candidate.score))
+                            .then_with(|| a.candidate.surface.cmp(&b.candidate.surface))
+                            .then_with(|| a.candidate.matched_key.cmp(&b.candidate.matched_key))
+                    });
+                }
             }
         }
         // Related symbols are ordinary ranked candidates, not reserved UI slots.
@@ -450,7 +482,8 @@ impl Engine {
                         surface: entry.surface.clone(),
                         origin: Origin::Symbol,
                         matched_key: parent.candidate.matched_key.clone(),
-                        score: u64::from(entry.score).min(parent.candidate.score),
+                        score: u64::from(entry.score).min(parent.candidate.score)
+                            + bonus(self.lexicon.entry_id(entry)),
                         edit_cost: 0,
                     },
                     row: self.lexicon.entry_id(entry),

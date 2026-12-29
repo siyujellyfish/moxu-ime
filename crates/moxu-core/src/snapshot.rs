@@ -6,11 +6,39 @@ use crate::{
     lexicon::{InvalidResource, Lexicon},
 };
 use std::{
+    collections::BTreeMap,
     num::{NonZeroU32, NonZeroU64},
     sync::Arc,
 };
 
 pub const MAX_PAGE: usize = 64;
+const MAX_LEARNED_ROWS: usize = 10_000;
+const MAX_LEARNED_BOOST: u32 = 1_000;
+
+/// Immutable aggregate weights from the service's learning worker. Never
+/// includes raw input, text, session history or a database connection.
+pub struct Personalization {
+    generation: NonZeroU32,
+    boosts: BTreeMap<u32, u32>,
+}
+
+impl Personalization {
+    pub fn new(
+        generation: NonZeroU32,
+        rows: impl IntoIterator<Item = (NonZeroU32, u32)>,
+    ) -> Result<Self, InvalidResource> {
+        let mut boosts = BTreeMap::new();
+        for (row, boost) in rows {
+            if boosts.len() == MAX_LEARNED_ROWS
+                || boost > MAX_LEARNED_BOOST
+                || boosts.insert(row.get(), boost).is_some()
+            {
+                return Err(InvalidResource);
+            }
+        }
+        Ok(Self { generation, boosts })
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
@@ -115,6 +143,35 @@ impl VersionedEngine {
             self.engine
                 .ranked_with_context(raw, mode, MAX_SNAPSHOT_CANDIDATES, context);
         self.finish_query(revision, ranked, truncated)
+    }
+
+    /// Publish a new immutable snapshot with eligible worker-supplied weights.
+    /// A mismatched generation fails instead of silently applying stale scores.
+    /// Disabled learning must be represented by None; callers discard weights
+    /// on profile, settings or eligibility changes, before requesting a page.
+    pub fn query_personalized(
+        &self,
+        revision: NonZeroU64,
+        raw: &str,
+        mode: InputMode,
+        context: &Context,
+        eligibility: Eligibility,
+        weights: Option<&Personalization>,
+    ) -> Result<CandidateSet, InvalidResource> {
+        if eligibility != Eligibility::Allowed {
+            return Ok(self.finish_query(revision, Vec::new(), false));
+        }
+        if weights.is_some_and(|scores| scores.generation != self.generation) {
+            return Err(InvalidResource);
+        }
+        let (ranked, truncated) = self.engine.ranked_with_boosts(
+            raw,
+            mode,
+            MAX_SNAPSHOT_CANDIDATES,
+            context,
+            weights.map(|scores| &scores.boosts),
+        );
+        Ok(self.finish_query(revision, ranked, truncated))
     }
 
     fn finish_query(
