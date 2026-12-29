@@ -19,8 +19,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let source = args.next().ok_or("expected source TSV path")?;
     let staging = args.next().ok_or("expected new staging directory")?;
     let mut label = || -> Result<String, Box<dyn std::error::Error>> {
-        args.next().ok_or("expected version/source/license")?
-            .into_string().map_err(|_| "invalid metadata".into())
+        args.next()
+            .ok_or("expected version/source/license")?
+            .into_string()
+            .map_err(|_| "invalid metadata".into())
     };
     let version = label()?;
     let origin = label()?;
@@ -29,13 +31,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("unexpected argument".into());
     }
     let mut text = Vec::new();
-    File::open(source)?.take(MAX_RESOURCE_BYTES as u64 + 1).read_to_end(&mut text)?;
+    File::open(source)?
+        .take(MAX_RESOURCE_BYTES as u64 + 1)
+        .read_to_end(&mut text)?;
     let (manifest, binary) = compile(&text, &version, &origin, &license)?;
     let staging = Path::new(&staging);
     std::fs::create_dir(staging)?;
     write_new(&staging.join("lexicon.mxd"), &binary)?;
     let encoded = manifest.encode();
     write_new(&staging.join("manifest.mxr"), encoded.as_bytes())?;
-    println!("staged {} bytes; manifest SHA-256 {}", binary.len(), hex(&sha256(encoded.as_bytes())?));
+    println!(
+        "staged {} bytes; manifest SHA-256 {}",
+        binary.len(),
+        hex(&sha256(encoded.as_bytes())?)
+    );
     Ok(())
 }

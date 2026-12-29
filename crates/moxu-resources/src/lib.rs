@@ -25,7 +25,10 @@ const MAGIC: &[u8; 4] = b"MGR1";
 pub type Digest = [u8; 32];
 
 fn invalid() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "invalid MoXu resource or registry")
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "invalid MoXu resource or registry",
+    )
 }
 
 #[allow(unsafe_code)]
@@ -77,14 +80,15 @@ pub fn hex(digest: &Digest) -> String {
 
 pub fn parse_digest(text: &str) -> io::Result<Digest> {
     if text.len() != 64
-        || !text.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        || !text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
     {
         return Err(invalid());
     }
     let mut result = [0; 32];
     for (index, byte) in result.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16)
-            .map_err(|_| invalid())?;
+        *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).map_err(|_| invalid())?;
     }
     Ok(result)
 }
@@ -92,7 +96,9 @@ pub fn parse_digest(text: &str) -> io::Result<Digest> {
 fn label(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 256
-        && text.bytes().all(|b| (b'!'..=b'~').contains(&b) && b != b'=')
+        && text
+            .bytes()
+            .all(|b| (b'!'..=b'~').contains(&b) && b != b'=')
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -173,10 +179,7 @@ pub fn compile(
     source: &str,
     license: &str,
 ) -> io::Result<(Manifest, Vec<u8>)> {
-    if source_tsv.len() > MAX_RESOURCE_BYTES
-        || !label(version)
-        || !label(source)
-        || !label(license)
+    if source_tsv.len() > MAX_RESOURCE_BYTES || !label(version) || !label(source) || !label(license)
     {
         return Err(invalid());
     }
@@ -200,11 +203,7 @@ pub struct VerifiedResource {
 }
 
 impl VerifiedResource {
-    pub fn verify(
-        approved_manifest: Digest,
-        manifest: &[u8],
-        binary: Vec<u8>,
-    ) -> io::Result<Self> {
+    pub fn verify(approved_manifest: Digest, manifest: &[u8], binary: Vec<u8>) -> io::Result<Self> {
         if manifest.len() > MAX_MANIFEST_BYTES || sha256(manifest)? != approved_manifest {
             return Err(invalid());
         }
@@ -343,8 +342,12 @@ mod tests {
     fn verified(version: &str) -> VerifiedResource {
         let (manifest, binary) = compile(TSV, version, "original-fixture", "MIT").unwrap();
         let encoded = manifest.encode();
-        VerifiedResource::verify(sha256(encoded.as_bytes()).unwrap(), encoded.as_bytes(), binary)
-            .unwrap()
+        VerifiedResource::verify(
+            sha256(encoded.as_bytes()).unwrap(),
+            encoded.as_bytes(),
+            binary,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -390,12 +393,33 @@ mod tests {
             let page = set.page(set.stamp(), 0, 9).unwrap();
             assert_eq!(page.items[0].candidate().surface, "命");
             assert_eq!(page.items[0].dictionary_id().unwrap().generation.get(), 1);
-            assert_eq!(second.activate(&mut registry, &[]).unwrap().generation().get(), 2);
+            assert_eq!(
+                second
+                    .activate(&mut registry, &[])
+                    .unwrap()
+                    .generation()
+                    .get(),
+                2
+            );
         }
         {
             let mut registry = Registry::open(&path).unwrap();
-            assert_eq!(first.activate(&mut registry, &[]).unwrap().generation().get(), 1);
-            assert_eq!(second.activate(&mut registry, &[]).unwrap().generation().get(), 2);
+            assert_eq!(
+                first
+                    .activate(&mut registry, &[])
+                    .unwrap()
+                    .generation()
+                    .get(),
+                1
+            );
+            assert_eq!(
+                second
+                    .activate(&mut registry, &[])
+                    .unwrap()
+                    .generation()
+                    .get(),
+                2
+            );
         }
         let mut damaged = std::fs::read(&path).unwrap();
         damaged[10] ^= 1;

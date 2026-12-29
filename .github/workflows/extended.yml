@@ -67,3 +67,39 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo test --workspace --release --locked
       - run: cargo doc --workspace --no-deps --locked
+      - name: Offline resource compiler reproducibility
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP ('moxu-resources-' + [guid]::NewGuid().ToString())
+          New-Item -ItemType Directory -Path $root | Out-Null
+          try {
+            $source = (Resolve-Path 'resources/fixtures/lexicon.tsv').Path
+            $a = Join-Path $root 'a'
+            $b = Join-Path $root 'b'
+            cargo run --locked --release -p moxu-resources --bin compile_resource -- $source $a fixture-1 original-fixture MIT
+            if ($LASTEXITCODE -ne 0) { throw 'First compilation failed' }
+            cargo run --locked --release -p moxu-resources --bin compile_resource -- $source $b fixture-1 original-fixture MIT
+            if ($LASTEXITCODE -ne 0) { throw 'Second compilation failed' }
+            $sha = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
+            $binary = (Get-FileHash -LiteralPath (Join-Path $a 'lexicon.mxd') -Algorithm SHA256).Hash.ToLowerInvariant()
+            $manifest = Get-Content -LiteralPath (Join-Path $a 'manifest.mxr')
+            if ($manifest -cnotcontains ('source_sha256=' + $sha) -or $manifest -cnotcontains ('binary_sha256=' + $binary)) {
+              throw 'CNG manifest hash does not match independent file hash'
+            }
+            foreach ($name in @('manifest.mxr','lexicon.mxd')) {
+              if ((Get-FileHash -LiteralPath (Join-Path $a $name)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $b $name)).Hash) {
+                throw 'Non-deterministic output'
+              }
+            }
+            $exe = (Resolve-Path 'target/release/compile_resource.exe').Path
+            & $exe $source $a fixture-1 original-fixture MIT
+            if ($LASTEXITCODE -eq 0) { throw 'Existing output directory was accepted' }
+            if ((Get-FileHash -LiteralPath (Join-Path $a 'lexicon.mxd')).Hash.ToLowerInvariant() -ne $binary) {
+              throw 'Existing output changed'
+            }
+            $global:LASTEXITCODE = 0
+            Write-Output 'Offline resource compiler: independent SHA-256, deterministic build, no overwrite: PASS'
+          } finally {
+            Remove-Item -LiteralPath $root -Recurse -Force
+          }
