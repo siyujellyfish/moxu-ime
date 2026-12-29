@@ -9,9 +9,9 @@ This is an implementation handoff, not P3.1 closure or permission to activate TS
 | 52552120159 | Four-shard preload 70,179 us; first post-preload query 33 us; repeated query P95 16,700 ns; process peak WS 25,792,512 bytes |
 | 52626680728 | Common-word adapter and worker integration, T01–T05, synthetic word fixtures |
 | 52627904750 (0b3a4e5) | Full Windows regression and actual NAER workbook identity/schema inspection; last verified baseline |
-| 52638938200 (7d69bf1) | Full regression + pinned NAER compilation/verified-pack lookup pending at time of writing |
+| 52638938200 (7d69bf1) | All regular Windows gates passed; pinned NAER source hashes matched, raw frequency header check failed before compilation |
 
-Windows runner evidence is not a real Win11 desktop result or a production language quality metric. The last two NAER compilation attempts stopped at formatting, not corpus failures.
+Windows runner evidence is not a real Win11 desktop result or a production language quality metric. Two earlier NAER attempts stopped at formatting. The subsequent run passed the regular regression but failed the frequency header comparison; compilation/actual word pack acceptance remain open.
 
 ## Service contract
 - Construct `ShardWorker::open` or `open_with_symbols` with independently approved digests and exclusive Registry; optionally attach approved common words with `with_words` before exposing readiness. Catalog/word/symbol combinations bind the snapshot generation; per-module dictionary IDs have their own generations.

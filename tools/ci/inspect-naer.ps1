@@ -59,6 +59,18 @@ function Read-Part([IO.Compression.ZipArchive] $Archive, [string] $Name) {
         return ,$document
     } finally { $reader.Dispose() }
 }
+# The pinned workbook headers may contain layout line breaks/control marks.
+# Normalize only header presentation (same as the prior inspection output);
+# never normalize a word, pronunciation or frequency cell this way.
+function Canonical-Header([string] $Value) {
+    return ([regex]::Replace($Value, '[\s\p{Cc}\p{Cf}]+', ' ')).Trim()
+}
+function Require-Header([string] $Actual, [string] $Expected, [string] $Field) {
+    if ((Canonical-Header $Actual) -cne $Expected) {
+        $units = ($Actual.ToCharArray() | ForEach-Object { '{0:X4}' -f [int]$_ }) -join ' '
+        throw "Unexpected pinned header $Field (UTF16=$units)"
+    }
+}
 # Only the pinned main worksheet is used; appendices are not imported.
 function Read-MainRows([string] $Path, [int] $ExpectedRows, [string[]] $Columns, [scriptblock] $Consume) {
     $archive = [IO.Compression.ZipFile]::OpenRead($Path)
@@ -133,7 +145,9 @@ try {
         Read-MainRows (Join-Path $root 'tbcl.xlsx') 13291 @('B','D','E') {
             param($n, $v)
             if ($n -eq 1) {
-                if ($v.B -cne '詞語' -or $v.D -cne '注音' -or $v.E -cne '漢語拼音') { throw 'TBCL headers changed' }
+                Require-Header $v.B '詞語' 'TBCL:B'
+                Require-Header $v.D '注音' 'TBCL:D'
+                Require-Header $v.E '漢語拼音' 'TBCL:E'
                 return
             }
             $word = [string]$v.B
@@ -150,7 +164,8 @@ try {
     Read-MainRows (Join-Path $root 'frequency.xlsx') 163702 @('B','L') {
         param($n, $v)
         if ($n -eq 1) {
-            if ($v.B -cne '詞' -or $v.L -cne '每百萬詞頻 (平均)') { throw 'Frequency headers changed' }
+            Require-Header $v.B '詞' 'frequency:B'
+            Require-Header $v.L '每百萬詞頻 (平均)' 'frequency:L'
             return
         }
         $word = [string]$v.B
