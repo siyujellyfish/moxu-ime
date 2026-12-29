@@ -2,7 +2,7 @@
 //! The service must bind generation to a verified manifest and never reuse it.
 use crate::{
     input::{Candidate, Eligibility, Engine, InputMode, Origin, MAX_SNAPSHOT_CANDIDATES},
-    language::{Context, ContextModel},
+    language::{self, Context, ContextModel},
     lexicon::{InvalidResource, Lexicon, Mode},
     phonetic::{toneless_dachen, toneless_pinyin, ZhuyinLayout},
 };
@@ -374,6 +374,70 @@ pub fn query_exact(query: ExactQuery<'_>) -> Result<CandidateSet, InvalidResourc
         dictionary_id: None,
     });
     Ok(result)
+}
+
+/// Session-scoped refinement parameters. The word list is bounded by the
+/// caller just like the original engine; no context is persisted.
+pub struct Refinement<'a> {
+    pub mode: InputMode,
+    pub layout: &'a ZhuyinLayout,
+    pub english: &'a BTreeSet<String>,
+    pub model: &'a ContextModel,
+    pub context: &'a Context,
+}
+
+/// Refine an unpublished exact snapshot using the same bounded beam decoder
+/// as the single-resource engine. Provider supplies up to four ranked
+/// postings for each canonical key. No mutation on provider error or budget
+/// exhaustion. Generated sentences have no fabricated dictionary identity.
+/// Returns false if the decoder exhausts its expansion budget.
+pub fn refine_exact<E>(
+    set: &mut CandidateSet,
+    options: Refinement<'_>,
+    lookup: impl FnMut(Mode, &str) -> Result<Vec<(String, u64)>, E>,
+) -> Result<bool, E> {
+    let Some(literal) = set.items.last().filter(|item| item.candidate.origin == Origin::Literal) else {
+        return Ok(true);
+    };
+    let raw = literal.candidate.surface.clone();
+    let Some(paths) = language::decode_with(
+        lookup, options.layout, options.english, options.model,
+        options.context, &raw, options.mode,
+    )? else {
+        return Ok(false);
+    };
+    // Keep the existing exact identity for an equivalent generated surface.
+    let mut seen: BTreeSet<_> = set.items.iter().map(|item| item.candidate.surface.clone()).collect();
+    let literal = set.items.pop().expect("literal checked above");
+    for path in paths {
+        if seen.insert(path.text.clone()) {
+            set.items.push(Item {
+                candidate: Candidate {
+                    surface: path.text,
+                    origin: match path.mask {
+                        1 => Origin::Zhuyin,
+                        2 => Origin::Pinyin,
+                        _ => Origin::Mixed,
+                    },
+                    matched_key: raw.clone(), score: path.score, edit_cost: 0,
+                },
+                dictionary_id: None,
+            });
+        }
+    }
+    set.items.sort_by(|a, b| {
+        b.candidate.score.cmp(&a.candidate.score)
+            .then_with(|| a.candidate.origin.cmp(&b.candidate.origin))
+            .then_with(|| a.candidate.surface.cmp(&b.candidate.surface))
+    });
+    set.truncated |= set.items.len() >= MAX_SNAPSHOT_CANDIDATES;
+    set.items.truncate(MAX_SNAPSHOT_CANDIDATES - 1);
+    if options.mode == InputMode::Auto && options.english.contains(&raw.to_ascii_lowercase()) {
+        set.items.insert(0, literal);
+    } else {
+        set.items.push(literal);
+    }
+    Ok(true)
 }
 
 /// Immutable ranked results. Pages and selection refer to these exact items,

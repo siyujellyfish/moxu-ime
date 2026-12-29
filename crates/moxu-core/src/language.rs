@@ -132,8 +132,32 @@ pub(crate) fn decode(
     raw: &str,
     mode: InputMode,
 ) -> Vec<Decoded> {
+    let decoded = decode_with(
+        |kind, key| {
+            Ok::<_, std::convert::Infallible>(lexicon.lookup(kind, key, MAX_POSTINGS)
+                .into_iter().map(|row| (row.surface.clone(), u64::from(row.score))).collect())
+        },
+        layout, english, model, context, raw, mode,
+    ).unwrap_or_else(|never| match never {});
+    decoded.unwrap_or_default().into_iter()
+        .filter(|path| path.mask.count_ones() > 1 || !model.is_empty())
+        .collect()
+}
+
+/// Shared decoder, independent of the storage layout. The provider supplies
+/// ranked exact postings (at most four). None means expansion budget spent;
+/// a provider failure aborts the entire refinement.
+pub(crate) fn decode_with<E>(
+    mut lookup: impl FnMut(Mode, &str) -> Result<Vec<(String, u64)>, E>,
+    layout: &ZhuyinLayout,
+    english: &BTreeSet<String>,
+    model: &ContextModel,
+    context: &Context,
+    raw: &str,
+    mode: InputMode,
+) -> Result<Option<Vec<Decoded>>, E> {
     if raw.len() < 2 || raw.len() > 64 || !raw.is_ascii() || mode == InputMode::English {
-        return vec![];
+        return Ok(Some(vec![]));
     }
     let lower = raw.to_ascii_lowercase();
     let mut beams: Vec<Vec<Hypothesis>> = (0..=raw.len()).map(|_| Vec::new()).collect();
@@ -169,7 +193,7 @@ pub(crate) fn decode(
                 (Mode::Pinyin, 2, (mode != InputMode::Zhuyin).then_some(part)),
             ] {
                 let Some(key) = key else { continue };
-                let mut rows = lexicon.lookup(kind, key, MAX_POSTINGS);
+                let mut rows = lookup(kind, key)?;
                 if rows.is_empty() {
                     let fallback = if kind == Mode::Zhuyin {
                         toneless_dachen(key)
@@ -177,23 +201,21 @@ pub(crate) fn decode(
                         toneless_pinyin(key)
                     };
                     if let Some(key) = fallback {
-                        rows = lexicon.lookup(kind, key, MAX_POSTINGS);
+                        rows = lookup(kind, key)?;
                     }
                 }
-                edges.extend(
-                    rows.into_iter()
-                        .map(|row| (row.surface.as_str(), u64::from(row.score), mask)),
-                );
+                edges.extend(rows.into_iter().take(MAX_POSTINGS)
+                    .map(|(word, score)| (word, score, mask)));
             }
             if mode == InputMode::Auto && english.contains(part) {
                 // Conservative heuristic; not a corpus-derived English weight.
-                edges.push((physical, 1, 4));
+                edges.push((physical.to_owned(), 1, 4));
             }
             for parent in &parents {
-                for &(word, score, mask) in &edges {
+                for (word, score, mask) in &edges {
                     expansions += 1;
                     if expansions > MAX_EXPANSIONS {
-                        return vec![]; // Never publish a partially explored path.
+                        return Ok(None); // Never publish a partially explored path.
                     }
                     let mut history = parent.context.copy();
                     let bonus = model.bonus(&history, word);
@@ -202,7 +224,7 @@ pub(crate) fn decode(
                         text: format!("{}{word}", parent.text),
                         score: parent.score + score + bonus,
                         words: parent.words + 1,
-                        mask: parent.mask | mask,
+                        mask: parent.mask | *mask,
                         context: history,
                     });
                 }
@@ -227,14 +249,13 @@ pub(crate) fn decode(
         }
     }
     let mut masks = BTreeSet::new();
-    beams
+    Ok(Some(beams
         .pop()
         .unwrap_or_default()
         .into_iter()
         .filter(|h| {
             h.words > 1
                 && h.mask & 3 != 0
-                && (h.mask.count_ones() > 1 || !model.is_empty())
                 && masks.insert(h.mask)
         })
         .map(|h| Decoded {
@@ -242,7 +263,7 @@ pub(crate) fn decode(
             score: h.score,
             mask: h.mask,
         })
-        .collect()
+        .collect()))
 }
 
 #[cfg(test)]

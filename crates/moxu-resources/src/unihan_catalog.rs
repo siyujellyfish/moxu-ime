@@ -3,9 +3,10 @@
 use crate::{hex, invalid, parse_digest, sha256, Digest, Registry, VerifiedResource};
 use moxu_core::{
     input::{Eligibility, InputMode},
+    language::{Context, ContextModel},
     lexicon::Mode,
     phonetic::{parse_dachen, pinyin_key, ZhuyinLayout},
-    snapshot::{exact_keys, query_exact, CandidateSet, ExactQuery, ExactSource, Stamp},
+    snapshot::{exact_keys, query_exact, refine_exact, CandidateSet, ExactQuery, ExactSource, Refinement, Stamp},
 };
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -224,6 +225,24 @@ impl Catalog {
 }
 
 const MAX_CACHED_SHARDS: usize = 4;
+const MAX_REFINEMENT_LOADS: usize = 4;
+
+enum LookupFailure {
+    Budget,
+    Io(io::Error),
+}
+
+/// False means only the exact snapshot is available; no partial beam result.
+pub struct RefinedSnapshot {
+    pub candidates: CandidateSet,
+    pub refinement_complete: bool,
+}
+
+pub struct WorkerRefinement<'a> {
+    pub english: &'a BTreeSet<String>,
+    pub model: &'a ContextModel,
+    pub context: &'a Context,
+}
 
 struct Cached {
     index: usize,
@@ -283,6 +302,46 @@ impl ShardWorker {
             generation,
         });
         Ok(())
+    }
+
+    fn refinement_postings(
+        &mut self, mode: Mode, key: &str, loads: &mut usize,
+    ) -> Result<Vec<(String, u64)>, LookupFailure> {
+        let Some(index) = self.catalog.shards.iter().position(|shard| {
+            shard.mode == mode && valid_key(mode, key)
+                && shard.first_key.as_str() <= key && key <= shard.last_key.as_str()
+        }) else { return Ok(Vec::new()); };
+        if !self.cache.iter().any(|entry| entry.index == index) {
+            if *loads == MAX_REFINEMENT_LOADS {
+                return Err(LookupFailure::Budget);
+            }
+            *loads += 1;
+        }
+        self.ensure(index).map_err(LookupFailure::Io)?;
+        let entry = self.cache.back().ok_or_else(|| LookupFailure::Io(invalid()))?;
+        Ok(entry.resource.lexicon.lookup(mode, key, 4).into_iter()
+            .map(|row| (row.surface.clone(), u64::from(row.score))).collect())
+    }
+
+    /// Worker-side bounded refinement across shards. Cold loads are capped
+    /// separately from the exact lookup. On budget exhaustion return the
+    /// unchanged exact result; on verification/I/O error fail closed.
+    pub fn query_refined(
+        &mut self, revision: NonZeroU64, raw: &str, mode: InputMode,
+        layout: &ZhuyinLayout, eligibility: Eligibility,
+        options: WorkerRefinement<'_>,
+    ) -> io::Result<RefinedSnapshot> {
+        let mut candidates = self.query(revision, raw, mode, layout, eligibility)?;
+        let mut loads = 0;
+        let completed = refine_exact(&mut candidates, Refinement {
+            mode, layout, english: options.english, model: options.model, context: options.context,
+        }, |kind, key| self.refinement_postings(kind, key, &mut loads));
+        let refinement_complete = match completed {
+            Ok(complete) => complete,
+            Err(LookupFailure::Budget) => false,
+            Err(LookupFailure::Io(error)) => return Err(error),
+        };
+        Ok(RefinedSnapshot { candidates, refinement_complete })
     }
 
     /// Exact-only catalog query, with global tone fallback and candidate
@@ -525,6 +584,21 @@ mod tests {
             again.page(again.stamp(), 0, 9).unwrap().items[0].dictionary_id(),
             Some(first)
         );
+        let model = ContextModel::from_tsv("阿\t安\t5").unwrap();
+        let context = Context::default();
+        let english = BTreeSet::from(["hello".to_owned()]);
+        let options = || WorkerRefinement { english: &english, model: &model, context: &context };
+        let sentence = reopened.query_refined(rev(11), "aan", InputMode::Pinyin, &layout, Eligibility::Allowed, options()).unwrap();
+        assert!(sentence.refinement_complete);
+        let page = sentence.candidates.page(sentence.candidates.stamp(), 0, 9).unwrap();
+        assert_eq!(page.items[0].candidate().surface, "阿安");
+        assert!(page.items[0].dictionary_id().is_none());
+        let mixed = reopened.query_refined(rev(12), "iHello", InputMode::Auto, &layout, Eligibility::Allowed, options()).unwrap();
+        assert!(mixed.refinement_complete);
+        let page = mixed.candidates.page(mixed.candidates.stamp(), 0, 9).unwrap();
+        assert!(page.items.iter().any(|item| item.candidate().surface == "\u{20001}Hello" && item.dictionary_id().is_none()));
+        let denied = reopened.query_refined(rev(13), "aan", InputMode::Pinyin, &layout, Eligibility::Sensitive, options()).unwrap();
+        assert_eq!(denied.candidates.page(denied.candidates.stamp(), 0, 9).unwrap().total, 0);
         drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
     }
