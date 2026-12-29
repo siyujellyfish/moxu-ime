@@ -1,5 +1,5 @@
 //! Bounded deterministic dictionary compiler and minimal FST index.
-//! MXD1 remains the canonical row format; the in-memory FST is rebuilt on load.
+//! MXD1 remains the canonical row format; MXF1 stores the validated FST index.
 use crate::fst::{Cursor, Index};
 use std::collections::BTreeSet;
 
@@ -7,6 +7,7 @@ pub use crate::fst::IndexStats;
 
 const MAGIC: &[u8; 4] = b"MXD1";
 pub const MAX_RESOURCE_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ROWS: usize = 100_000;
 const MAX_NODES: usize = 250_000;
 const MAX_KEY: usize = 256;
@@ -71,14 +72,13 @@ pub struct Lexicon {
 }
 
 impl Lexicon {
-    fn new(mut entries: Vec<Entry>) -> Result<Self> {
+    fn validate_rows(entries: &[Entry]) -> Result<()> {
         if entries.len() > MAX_ROWS {
             return Err(InvalidResource);
         }
-        entries.sort();
         let mut seen = BTreeSet::new();
         let mut bytes = 8usize;
-        for entry in &entries {
+        for entry in entries {
             if entry.key.is_empty()
                 || entry.key.len() > MAX_KEY
                 || entry.surface.is_empty()
@@ -95,6 +95,12 @@ impl Lexicon {
                 return Err(InvalidResource);
             }
         }
+        Ok(())
+    }
+
+    fn new(mut entries: Vec<Entry>) -> Result<Self> {
+        entries.sort();
+        Self::validate_rows(&entries)?;
         // One extra unified root relative to the old per-mode trie limit.
         let index = Index::build(&entries, MAX_NODES + 1)?;
         Ok(Self { entries, index })
@@ -156,7 +162,26 @@ impl Lexicon {
         out
     }
 
-    pub fn from_binary(mut bytes: &[u8]) -> Result<Self> {
+    pub fn from_binary(bytes: &[u8]) -> Result<Self> {
+        Self::new(Self::decode_rows(bytes)?)
+    }
+
+    pub fn index_binary(&self) -> Vec<u8> {
+        self.index.encode()
+    }
+
+    /// Load canonical rows and a precompiled index, without building a trie.
+    pub fn from_indexed_binary(rows: &[u8], index: &[u8]) -> Result<Self> {
+        if index.len() > MAX_INDEX_BYTES {
+            return Err(InvalidResource);
+        }
+        let entries = Self::decode_rows(rows)?;
+        Self::validate_rows(&entries)?;
+        let index = Index::decode(index, &entries, MAX_NODES + 1)?;
+        Ok(Self { entries, index })
+    }
+
+    fn decode_rows(mut bytes: &[u8]) -> Result<Vec<Entry>> {
         fn take<'a>(bytes: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
             if n > bytes.len() {
                 return Err(InvalidResource);
@@ -213,7 +238,7 @@ impl Lexicon {
         if !bytes.is_empty() {
             return Err(InvalidResource);
         }
-        Self::new(entries)
+        Ok(entries)
     }
 
     /// Iterate validated rows for offline index construction, not a keystroke scan.
@@ -372,6 +397,33 @@ impl Path {
 mod tests {
     use super::*;
     const FIXTURE: &str = include_str!("../../../resources/fixtures/lexicon.tsv");
+
+    #[test]
+    fn precompiled_index_roundtrip_and_rejection() {
+        let d = Lexicon::from_tsv(FIXTURE).unwrap();
+        let rows = d.to_binary();
+        let index = d.index_binary();
+        let loaded = Lexicon::from_indexed_binary(&rows, &index).unwrap();
+        assert_eq!(loaded.index_binary(), index);
+        assert_eq!(loaded.to_binary(), rows);
+        assert_eq!(loaded.index_stats(), d.index_stats());
+        assert_eq!(loaded.lookup(Mode::Pinyin, "ming", 64), d.lookup(Mode::Pinyin, "ming", 64));
+        assert_eq!(loaded.prefix(Mode::Pinyin, "m", 64), d.prefix(Mode::Pinyin, "m", 64));
+        for n in 0..index.len() {
+            assert!(Lexicon::from_indexed_binary(&rows, &index[..n]).is_err());
+        }
+        let mut bad = index.clone();
+        bad[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(Lexicon::from_indexed_binary(&rows, &bad).is_err());
+        let mut bad = index.clone();
+        let end = bad.len();
+        bad[end - 4..].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(Lexicon::from_indexed_binary(&rows, &bad).is_err());
+        let other = Lexicon::from_tsv("pinyin\tother\t甲\t1").unwrap();
+        assert!(Lexicon::from_indexed_binary(&other.to_binary(), &index).is_err());
+        let empty = Lexicon::from_tsv("").unwrap();
+        assert!(Lexicon::from_indexed_binary(&empty.to_binary(), &empty.index_binary()).is_ok());
+    }
 
     #[test]
     fn minimized_suffixes_preserve_mode_prefix_and_posting_identity() {

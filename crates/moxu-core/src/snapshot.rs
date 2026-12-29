@@ -56,10 +56,15 @@ impl VersionedEngine {
         if lexicon.to_binary() != binary {
             return Err(InvalidResource);
         }
-        Ok(Self {
+        Ok(Self::from_lexicon(generation, lexicon, english))
+    }
+
+    /// The owner supplies already validated immutable rows and index.
+    pub fn from_lexicon(generation: NonZeroU32, lexicon: Lexicon, english: &[&str]) -> Self {
+        Self {
             generation,
             engine: Engine::new(lexicon, english),
-        })
+        }
     }
 
     pub fn generation(&self) -> NonZeroU32 {

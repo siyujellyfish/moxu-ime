@@ -201,6 +201,186 @@ impl Index {
         &self.postings[start..end]
     }
 
+    /// Canonical little-endian MXF1: header, states, arcs, groups, postings.
+    /// All offsets are indices, never native pointers or Rust struct layouts.
+    pub(crate) fn encode(&self) -> Vec<u8> {
+        fn put(out: &mut Vec<u8>, n: usize) {
+            out.extend_from_slice(&(n as u32).to_le_bytes());
+        }
+        let mut out = b"MXF1".to_vec();
+        for n in [self.root, self.trie_nodes, self.states.len(), self.arcs.len(), self.groups.len(), self.postings.len()] {
+            put(&mut out, n);
+        }
+        for state in &self.states {
+            for n in [state.start, state.len, state.count, usize::from(state.terminal)] {
+                put(&mut out, n);
+            }
+        }
+        for arc in &self.arcs {
+            for n in [usize::from(arc.byte), arc.target, arc.skip] {
+                put(&mut out, n);
+            }
+        }
+        for group in &self.groups {
+            put(&mut out, group.start);
+            put(&mut out, group.end);
+        }
+        for &id in &self.postings {
+            put(&mut out, id);
+        }
+        out
+    }
+
+    /// Validate without building a temporary trie. Topological state order,
+    /// contiguous ranges, sorted labels and ordinal counts are checked before
+    /// traversing the index. Then prove each accepted key and posting against
+    /// the canonical rows. No unchecked offset from the file is dereferenced.
+    pub(crate) fn decode(bytes: &[u8], entries: &[Entry], max_nodes: usize) -> Result<Self> {
+        fn take(bytes: &mut &[u8]) -> Result<usize> {
+            let word = bytes.get(..4).ok_or(InvalidResource)?;
+            let n = u32::from_le_bytes(word.try_into().map_err(|_| InvalidResource)?) as usize;
+            *bytes = &bytes[4..];
+            Ok(n)
+        }
+        let mut bytes = bytes.strip_prefix(b"MXF1").ok_or(InvalidResource)?;
+        let root = take(&mut bytes)?;
+        let trie_nodes = take(&mut bytes)?;
+        let state_count = take(&mut bytes)?;
+        let arc_count = take(&mut bytes)?;
+        let group_count = take(&mut bytes)?;
+        let posting_count = take(&mut bytes)?;
+        if state_count == 0 || state_count > trie_nodes || trie_nodes > max_nodes
+            || root != state_count - 1 || arc_count >= max_nodes
+            || group_count > entries.len() || posting_count != entries.len()
+        {
+            return Err(InvalidResource);
+        }
+        // All header counts are now bounded by caller-validated limits.
+        if bytes.len() != state_count * 16 + arc_count * 12 + group_count * 8 + posting_count * 4 {
+            return Err(InvalidResource);
+        }
+        let mut states = Vec::with_capacity(state_count);
+        let mut next_arc = 0;
+        for _ in 0..state_count {
+            let start = take(&mut bytes)?;
+            let len = take(&mut bytes)?;
+            let count = take(&mut bytes)?;
+            let terminal = take(&mut bytes)?;
+            if start != next_arc || len > 256 || len > arc_count - start
+                || count > group_count || terminal > 1
+                || (count == 0 && group_count != 0)
+            {
+                return Err(InvalidResource);
+            }
+            next_arc += len;
+            states.push(State { start, len, count, terminal: terminal == 1 });
+        }
+        if next_arc != arc_count || states[root].count != group_count || states[root].terminal {
+            return Err(InvalidResource);
+        }
+        let mut arcs = Vec::with_capacity(arc_count);
+        for (id, state) in states.iter().enumerate() {
+            let mut previous = None;
+            let mut count = usize::from(state.terminal);
+            for _ in 0..state.len {
+                let byte = u8::try_from(take(&mut bytes)?).map_err(|_| InvalidResource)?;
+                let target = take(&mut bytes)?;
+                let skip = take(&mut bytes)?;
+                if target >= id || skip != count || previous.is_some_and(|p| p >= byte) {
+                    return Err(InvalidResource);
+                }
+                count = count.checked_add(states[target].count).ok_or(InvalidResource)?;
+                if count > group_count {
+                    return Err(InvalidResource);
+                }
+                arcs.push(Arc { byte, target, skip });
+                previous = Some(byte);
+            }
+            if count != state.count {
+                return Err(InvalidResource);
+            }
+        }
+        let mut reachable = vec![false; state_count];
+        reachable[root] = true;
+        for (id, state) in states.iter().enumerate().rev() {
+            if !reachable[id] {
+                return Err(InvalidResource);
+            }
+            for arc in &arcs[state.start..state.start + state.len] {
+                reachable[arc.target] = true;
+            }
+        }
+        let mut groups = Vec::with_capacity(group_count);
+        let mut next = 0;
+        for _ in 0..group_count {
+            let start = take(&mut bytes)?;
+            let end = take(&mut bytes)?;
+            if start != next || end <= start || end > posting_count {
+                return Err(InvalidResource);
+            }
+            groups.push(start..end);
+            next = end;
+        }
+        if next != posting_count {
+            return Err(InvalidResource);
+        }
+        let mut postings = Vec::with_capacity(posting_count);
+        for _ in 0..posting_count {
+            let id = take(&mut bytes)?;
+            if id >= entries.len() {
+                return Err(InvalidResource);
+            }
+            postings.push(id);
+        }
+        let index = Self { root, states, arcs, groups, postings, trie_nodes };
+        let mut start = 0;
+        let mut ordinal = 0;
+        let mut seen = vec![false; entries.len()];
+        let mut previous_key: Option<&Entry> = None;
+        let mut actual_trie_nodes = 1usize;
+        while start < entries.len() {
+            let first = &entries[start];
+            let mut end = start + 1;
+            while end < entries.len() && entries[end].mode == first.mode && entries[end].key == first.key {
+                end += 1;
+            }
+            let common = previous_key.filter(|p| p.mode == first.mode).map_or(0, |p| {
+                1 + p.key.bytes().zip(first.key.bytes()).take_while(|(a, b)| a == b).count()
+            });
+            actual_trie_nodes += 1 + first.key.len() - common;
+            if actual_trie_nodes > max_nodes {
+                return Err(InvalidResource);
+            }
+            previous_key = Some(first);
+            let cursor = index.find(first.mode, &first.key).ok_or(InvalidResource)?;
+            if cursor.rank != ordinal {
+                return Err(InvalidResource);
+            }
+            let ids = index.exact(cursor);
+            if ids.len() != end - start {
+                return Err(InvalidResource);
+            }
+            let mut previous: Option<&Entry> = None;
+            for &id in ids {
+                if !(start..end).contains(&id) || seen[id] {
+                    return Err(InvalidResource);
+                }
+                let row = &entries[id];
+                if previous.is_some_and(|p| p.score < row.score || (p.score == row.score && p.surface >= row.surface)) {
+                    return Err(InvalidResource);
+                }
+                previous = Some(row);
+                seen[id] = true;
+            }
+            ordinal += 1;
+            start = end;
+        }
+        if ordinal != group_count || actual_trie_nodes != trie_nodes || seen.iter().any(|&v| !v) {
+            return Err(InvalidResource);
+        }
+        Ok(index)
+    }
+
     pub(crate) fn stats(&self) -> IndexStats {
         IndexStats {
             trie_nodes: self.trie_nodes,
