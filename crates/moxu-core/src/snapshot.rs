@@ -1,7 +1,7 @@
 //! Stable, UI-independent candidate snapshots over one immutable resource.
 //! The service must bind generation to a verified manifest and never reuse it.
 use crate::{
-    input::{Candidate, Eligibility, Engine, InputMode, Origin, MAX_SNAPSHOT_CANDIDATES},
+    input::{correction_eligible, Candidate, CorrectionIndex, Eligibility, Engine, InputMode, Origin, MAX_SNAPSHOT_CANDIDATES},
     language::{self, Context, ContextModel},
     lexicon::{InvalidResource, Lexicon, Mode},
     phonetic::{toneless_dachen, toneless_pinyin, ZhuyinLayout},
@@ -620,6 +620,83 @@ pub fn expand_related_symbols(
         set.items.push(literal);
     }
     Ok(())
+}
+
+/// True only for an unpublished literal-only explicit Zhuyin result with
+/// an invalid syllable. A correct word, English/Auto or denied input must
+/// never trigger correction or additional resource loading.
+pub fn needs_correction(set: &CandidateSet, mode: InputMode, layout: &ZhuyinLayout) -> bool {
+    mode == InputMode::Zhuyin
+        && set.items.len() == 1
+        && set.items[0].candidate.origin == Origin::Literal
+        && correction_eligible(&set.items[0].candidate.surface, layout)
+}
+
+/// Use a single bounded deletion index over all supplied verified Zhuyin
+/// dictionaries. False means the search exceeded its safety bound; leave the
+/// original snapshot intact. Caller must supply every relevant module or
+/// skip correction rather than publish a partial search.
+pub fn refine_correction(
+    set: &mut CandidateSet,
+    mode: InputMode,
+    layout: &ZhuyinLayout,
+    sources: &[ExactSource<'_>],
+) -> Result<bool, InvalidResource> {
+    if !needs_correction(set, mode, layout) {
+        return Ok(true);
+    }
+    if sources.len() > 8 {
+        return Ok(false);
+    }
+    let mut generations = BTreeSet::new();
+    for source in sources {
+        source.validate()?;
+        if !generations.insert(source.generation) {
+            return Err(InvalidResource);
+        }
+    }
+    let raw = set.items[0].candidate.surface.to_ascii_lowercase();
+    let Ok(index) = CorrectionIndex::build_many(sources.iter().map(|source| source.lexicon)) else {
+        return Ok(false);
+    };
+    let Some(keys) = index.matching_keys(&raw, layout) else {
+        return Ok(false);
+    };
+    let mut items = Vec::new();
+    let mut truncated = false;
+    for (key, cost) in keys {
+        for source in sources {
+            let page = source.lexicon.lookup_page(Mode::Zhuyin, key, 0, 16);
+            truncated |= page.next_offset.is_some();
+            for row in page.entries {
+                let id = NonZeroU32::new(source.lexicon.entry_id(row).ok_or(InvalidResource)?)
+                    .ok_or(InvalidResource)?;
+                items.push(Item {
+                    candidate: Candidate {
+                        surface: row.surface.clone(), origin: Origin::Correction,
+                        matched_key: key.to_owned(), score: u64::from(row.score) + source.boost(id.get()),
+                        edit_cost: cost,
+                    },
+                    dictionary_id: Some(DictionaryId { generation: source.generation, row: id }),
+                });
+            }
+        }
+    }
+    items.sort_unstable_by(|a,b| a.candidate.edit_cost.cmp(&b.candidate.edit_cost)
+        .then_with(|| b.candidate.score.cmp(&a.candidate.score))
+        .then_with(|| a.candidate.surface.cmp(&b.candidate.surface))
+        .then_with(|| a.candidate.matched_key.cmp(&b.candidate.matched_key))
+        .then_with(|| a.dictionary_id.map(|id| (id.generation,id.row))
+            .cmp(&b.dictionary_id.map(|id| (id.generation,id.row)))));
+    let mut seen = BTreeSet::from([set.items[0].candidate.surface.clone()]);
+    items.retain(|item| seen.insert(item.candidate.surface.clone()));
+    truncated |= items.len() >= MAX_SNAPSHOT_CANDIDATES;
+    items.truncate(MAX_SNAPSHOT_CANDIDATES - 1);
+    let literal = set.items.pop().expect("literal checked");
+    items.push(literal);
+    set.items = items;
+    set.truncated |= truncated;
+    Ok(true)
 }
 
 /// Immutable ranked results. Pages and selection refer to these exact items,

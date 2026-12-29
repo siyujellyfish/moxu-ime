@@ -126,15 +126,27 @@ fn distance(a: &str, b: &str) -> u16 {
     d[a.len()][b.len()]
 }
 
-struct CorrectionIndex {
+pub(crate) fn correction_eligible(raw: &str, layout: &ZhuyinLayout) -> bool {
+    (2..=MAX_CORRECTION_KEY).contains(&raw.len())
+        && raw.is_ascii()
+        && layout.canonical(raw).is_some_and(|key| parse_dachen(&key).is_none())
+}
+
+pub(crate) struct CorrectionIndex {
     keys: Vec<String>,
     signatures: BTreeMap<String, Vec<usize>>,
 }
 
 impl CorrectionIndex {
     fn build(lexicon: &Lexicon) -> Result<Self, InvalidResource> {
+        Self::build_many([lexicon])
+    }
+
+    pub(crate) fn build_many<'a>(
+        lexicons: impl IntoIterator<Item = &'a Lexicon>,
+    ) -> Result<Self, InvalidResource> {
         let mut keys = BTreeSet::new();
-        for entry in lexicon.entries() {
+        for entry in lexicons.into_iter().flat_map(Lexicon::entries) {
             let key = &entry.key;
             if entry.mode == Mode::Zhuyin
                 && key.is_ascii()
@@ -163,44 +175,51 @@ impl CorrectionIndex {
         })
     }
 
-    fn suggest(&self, raw: &str, layout: &ZhuyinLayout, lexicon: &Lexicon) -> Vec<RankedCandidate> {
-        if raw.len() < 2 || raw.len() > MAX_CORRECTION_KEY || !raw.is_ascii() {
-            return vec![];
+    /// One shared key budget for all dictionaries. None means ambiguous
+    /// search exceeded the bound, not that there were no matching keys.
+    pub(crate) fn matching_keys(
+        &self,
+        raw: &str,
+        layout: &ZhuyinLayout,
+    ) -> Option<Vec<(&str, u16)>> {
+        if !correction_eligible(raw, layout) {
+            return Some(Vec::new());
         }
-        let Some(canonical) = layout.canonical(raw) else {
-            return vec![];
-        };
-        if parse_dachen(&canonical).is_some() {
-            return vec![];
-        }
+        let canonical = layout.canonical(raw)?;
         let mut ids = BTreeSet::new();
         for sig in signatures(&canonical) {
             if let Some(found) = self.signatures.get(&sig) {
                 for &id in found {
                     ids.insert(id);
-                    // Fail closed rather than silently truncate ambiguous candidates.
                     if ids.len() > MAX_MATCH_KEYS {
-                        return vec![];
+                        return None;
                     }
                 }
             }
         }
-        let mut candidates = Vec::new();
+        let mut matches = Vec::new();
         for id in ids {
             let key = &self.keys[id];
             let Some(physical) = layout.physical_key_sequence(key) else {
                 continue;
             };
             let cost = distance(raw, &physical);
-            if cost == 0 || cost > 3 {
-                continue;
+            if cost != 0 && cost <= 3 {
+                matches.push((key.as_str(), cost));
             }
+        }
+        Some(matches)
+    }
+
+    fn suggest(&self, raw: &str, layout: &ZhuyinLayout, lexicon: &Lexicon) -> Vec<RankedCandidate> {
+        let mut candidates = Vec::new();
+        for (key, cost) in self.matching_keys(raw, layout).unwrap_or_default() {
             for entry in lexicon.lookup(Mode::Zhuyin, key, MAX_CANDIDATES) {
                 candidates.push(RankedCandidate {
                     candidate: Candidate {
                         surface: entry.surface.clone(),
                         origin: Origin::Correction,
-                        matched_key: key.clone(),
+                        matched_key: key.to_owned(),
                         score: u64::from(entry.score),
                         edit_cost: cost,
                     },
