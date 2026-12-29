@@ -35,3 +35,6 @@
 - 既有原始 V1.0 ZIP 原件待取得；可按已確認技術決策進行不相依工作，原件比對列為規格追溯缺口。
 - P3.2 的自動焦點事件未通過、真機缺口、正式安全與啟用屬阻斷；P3.3 的模型超標與授權屬阻斷；原規格 K 不變。
 - 計畫總量：Phase 2 結案 1 + Phase 3 3 + Phase 4 2 + Phase 5 2 = 8。必要獨立回滾/緊急修復可例外，先說明，禁止以湊數降低驗收。
+
+## Confirmed detailed execution checkpoints
+See [execution baseline](execution.md) for M1–M9 and batch sequencing. This supplements the existing completion conditions; no additional PRs or lowered gates.

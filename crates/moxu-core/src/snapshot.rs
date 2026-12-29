@@ -1,0 +1,240 @@
+//! Stable, UI-independent candidate snapshots over one immutable resource.
+//! The service must bind generation to a verified manifest and never reuse it.
+use crate::{
+    input::{Candidate, Engine, InputMode, MAX_SNAPSHOT_CANDIDATES},
+    lexicon::{InvalidResource, Lexicon},
+};
+use std::num::{NonZeroU32, NonZeroU64};
+
+pub const MAX_PAGE: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    pub generation: NonZeroU32,
+    pub revision: NonZeroU64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DictionaryId {
+    pub generation: NonZeroU32,
+    pub row: NonZeroU32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Item {
+    candidate: Candidate,
+    dictionary_id: Option<DictionaryId>,
+}
+
+impl Item {
+    pub fn candidate(&self) -> &Candidate {
+        &self.candidate
+    }
+
+    /// Only exact dictionary rows (including explicit correction suggestions)
+    /// have a learnable identity; literal and synthesized paths do not.
+    pub fn dictionary_id(&self) -> Option<DictionaryId> {
+        self.dictionary_id
+    }
+}
+
+/// A single loaded resource version. Loading performs canonical MXD1 validation,
+/// not manifest authentication. The owner assigns a persistent, non-reused
+/// generation only after verifying resource provenance and content hash.
+pub struct VersionedEngine {
+    generation: NonZeroU32,
+    engine: Engine,
+}
+
+impl VersionedEngine {
+    pub fn from_binary(
+        generation: NonZeroU32,
+        binary: &[u8],
+        english: &[&str],
+    ) -> Result<Self, InvalidResource> {
+        let lexicon = Lexicon::from_binary(binary)?;
+        if lexicon.to_binary() != binary {
+            return Err(InvalidResource);
+        }
+        Ok(Self {
+            generation,
+            engine: Engine::new(lexicon, english),
+        })
+    }
+
+    pub fn generation(&self) -> NonZeroU32 {
+        self.generation
+    }
+
+    /// Caller must validate the session's privacy eligibility first.
+    /// This API has no host writes, database I/O or automatic commit.
+    pub fn query(&self, revision: NonZeroU64, raw: &str, mode: InputMode) -> CandidateSet {
+        let (ranked, truncated) = self.engine.ranked(raw, mode, MAX_SNAPSHOT_CANDIDATES);
+        let items = ranked
+            .into_iter()
+            .map(|entry| Item {
+                candidate: entry.candidate,
+                dictionary_id: entry.row.and_then(NonZeroU32::new).map(|row| DictionaryId {
+                    generation: self.generation,
+                    row,
+                }),
+            })
+            .collect();
+        CandidateSet {
+            stamp: Stamp {
+                generation: self.generation,
+                revision,
+            },
+            items,
+            truncated,
+        }
+    }
+}
+
+/// Immutable ranked results. Pages and selection refer to these exact items,
+/// not to a fresh query. Not Clone; reservation consumes the entire set.
+pub struct CandidateSet {
+    stamp: Stamp,
+    items: Vec<Item>,
+    truncated: bool,
+}
+
+pub struct Page<'a> {
+    pub total: usize,
+    pub offset: usize,
+    pub next_offset: Option<usize>,
+    pub items: &'a [Item],
+    /// More underlying candidates may exist beyond this bounded snapshot.
+    pub truncated: bool,
+}
+
+/// Intent only. The service/host must confirm an actual commit independently.
+/// No database write, retry or learning authorization is implied by this value.
+#[must_use]
+pub struct Reservation {
+    stamp: Stamp,
+    item: Item,
+}
+
+impl Reservation {
+    pub fn stamp(&self) -> Stamp {
+        self.stamp
+    }
+
+    pub fn item(&self) -> &Item {
+        &self.item
+    }
+}
+
+impl CandidateSet {
+    pub fn stamp(&self) -> Stamp {
+        self.stamp
+    }
+
+    pub fn page(&self, current: Stamp, offset: usize, limit: usize) -> Option<Page<'_>> {
+        if current != self.stamp || limit == 0 || limit > MAX_PAGE || offset > self.items.len() {
+            return None;
+        }
+        let end = offset.saturating_add(limit).min(self.items.len());
+        Some(Page {
+            total: self.items.len(),
+            offset,
+            next_offset: (end < self.items.len()).then_some(end),
+            items: &self.items[offset..end],
+            truncated: self.truncated,
+        })
+    }
+
+    /// Consume once, even on an invalid attempt. The service validates the
+    /// emitted page/presentation version and current session before calling.
+    pub fn reserve(self, current: Stamp, index: usize) -> Option<Reservation> {
+        if current != self.stamp {
+            return None;
+        }
+        self.items.into_iter().nth(index).map(|item| Reservation {
+            stamp: current,
+            item,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{input::Origin, lexicon::Mode};
+
+    fn versioned(lexicon: &Lexicon, generation: u32) -> VersionedEngine {
+        VersionedEngine::from_binary(
+            NonZeroU32::new(generation).unwrap(),
+            &lexicon.to_binary(),
+            &["hello"],
+        )
+        .unwrap()
+    }
+
+    fn revision(value: u64) -> NonZeroU64 {
+        NonZeroU64::new(value).unwrap()
+    }
+
+    #[test]
+    fn pages_and_reservation_use_exact_dictionary_identity() {
+        let mut tsv = String::new();
+        for i in 0..804 {
+            tsv.push_str(&format!("pinyin\tming\t{}\t100\n", char::from_u32(0x4e00 + i).unwrap()));
+        }
+        let lexicon = Lexicon::from_tsv(&tsv).unwrap();
+        let engine = versioned(&lexicon, 7);
+        let set = engine.query(revision(2), "ming", InputMode::Pinyin);
+        let stamp = set.stamp();
+        let first = set.page(stamp, 0, 9).unwrap();
+        assert_eq!(first.total, 805); // 804 dictionary entries plus raw literal.
+        assert_eq!(first.next_offset, Some(9));
+        assert!(!first.truncated);
+        let expected = lexicon.lookup_page(Mode::Pinyin, "ming", 803, 1).entries[0];
+        let last = set.page(stamp, 801, 9).unwrap();
+        assert_eq!(last.items.len(), 4);
+        assert_eq!(last.items[2].candidate().surface, expected.surface);
+        assert_eq!(last.items[2].dictionary_id().unwrap().row.get(), lexicon.entry_id(expected).unwrap());
+        assert!(last.items[3].dictionary_id().is_none());
+        assert!(set.page(Stamp { revision: revision(3), ..stamp }, 0, 9).is_none());
+        assert!(set.page(stamp, usize::MAX, 9).is_none());
+        assert!(set.page(stamp, 0, 65).is_none());
+        let selected = set.reserve(stamp, 803).unwrap();
+        assert_eq!(selected.stamp(), stamp);
+        assert_eq!(selected.item().candidate().surface, expected.surface);
+    }
+
+    #[test]
+    fn generated_and_literal_candidates_do_not_fabricate_row_ids() {
+        let lexicon = Lexicon::from_tsv("pinyin\tming\t命\t100\npinyin\ttian\t天\t100\npinyin\tyu\t雨\t100\nzhuyin\trup\t今\t100").unwrap();
+        let engine = versioned(&lexicon, 1);
+        let set = engine.query(revision(1), "tianyu", InputMode::Pinyin);
+        let page = set.page(set.stamp(), 0, 9).unwrap();
+        assert_eq!(page.items[0].candidate().surface, "天雨");
+        assert!(page.items[0].dictionary_id().is_none());
+        assert!(page.items[1].dictionary_id().is_none());
+        let set = engine.query(revision(2), "ripu", InputMode::Zhuyin);
+        let page = set.page(set.stamp(), 0, 9).unwrap();
+        assert_eq!(page.items[0].candidate().origin, Origin::Correction);
+        assert_eq!(page.items[0].dictionary_id().unwrap().row.get(),
+            lexicon.entry_id(lexicon.lookup(Mode::Zhuyin, "rup", 1)[0]).unwrap());
+        let set = engine.query(revision(3), "Hello", InputMode::Auto);
+        assert!(set.page(set.stamp(), 0, 9).unwrap().items[0].dictionary_id().is_none());
+    }
+
+    #[test]
+    fn resource_change_and_snapshot_bound_are_explicit() {
+        let mut tsv = String::new();
+        for i in 0..4100 {
+            tsv.push_str(&format!("pinyin\tming\t{}\t100\n", char::from_u32(0x4e00 + i).unwrap()));
+        }
+        let lexicon = Lexicon::from_tsv(&tsv).unwrap();
+        let old = versioned(&lexicon, 1).query(revision(1), "ming", InputMode::Pinyin);
+        let fresh = versioned(&lexicon, 2).query(revision(1), "ming", InputMode::Pinyin);
+        let page = fresh.page(fresh.stamp(), 0, 9).unwrap();
+        assert_eq!(page.total, MAX_SNAPSHOT_CANDIDATES);
+        assert!(page.truncated);
+        assert!(old.reserve(fresh.stamp(), 0).is_none());
+        assert!(VersionedEngine::from_binary(NonZeroU32::new(3).unwrap(), b"invalid", &[]).is_err());
+    }
+}

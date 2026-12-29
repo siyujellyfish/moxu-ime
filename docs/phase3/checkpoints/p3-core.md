@@ -1,0 +1,6 @@
+# P3.1 / M1 — initial implementation checkpoint
+- Base: Phase 2 closure main ed0ed6a; confirmed UI branch stays separate.
+- Refactor existing candidate ranking to retain true row identity; keep existing 16-item compatibility API. New versioned engine validates canonical MXD1 and returns immutable bounded snapshots, 64-item maximum page, up to 4096 items with explicit truncation, one-shot reservation. Generated paths/literals have no fabricated row ID. Existing correction search remains its own bounded heuristic (not exhaustive).
+- Test fixtures cover deep 804-entry group, stable selected row, stale generation/revision, invalid binary, explicit bound, synthesized path and correction provenance.
+- Resource hash and persistent non-reused generation registry, formal FST/posting lists and manifest, source/rights, unified input-session/learning integration still pending. Caller must validate eligibility/session/presentation version; no host edits. No third-party data added.
+- M1 not complete; initial Windows batch prevalidation requested through shared extended checkpoint workflow. Do not count tests as passed until logs and exact head verified.

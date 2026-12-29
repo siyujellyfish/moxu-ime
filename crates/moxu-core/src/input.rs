@@ -1,4 +1,4 @@
-//! Research-only candidate arbitration and bounded typo suggestions.
+//! Candidate arbitration and bounded typo suggestions.
 //! No host writes, no learning, no networking, no automatic correction commits.
 use crate::{
     lexicon::{InvalidResource, Lexicon, Mode},
@@ -12,6 +12,9 @@ const MAX_INDEX_KEYS: usize = 8192;
 const MAX_SIGNATURES: usize = 300_000;
 const MAX_MATCH_KEYS: usize = 256;
 const MAX_CANDIDATES: usize = 16;
+
+/// Bounded unified candidate snapshot; callers must honor its truncation flag.
+pub const MAX_SNAPSHOT_CANDIDATES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputMode {
@@ -36,6 +39,13 @@ pub struct Candidate {
     pub matched_key: String,
     pub score: u64,
     pub edit_cost: u16,
+}
+
+#[derive(Clone)]
+pub(crate) struct RankedCandidate {
+    pub(crate) candidate: Candidate,
+    // Exact immutable dictionary row; synthesized paths and literals have none.
+    pub(crate) row: Option<u32>,
 }
 
 /// Deletion signatures through distance two. ASCII only; bounded by eight keys.
@@ -147,7 +157,7 @@ impl CorrectionIndex {
         })
     }
 
-    fn suggest(&self, raw: &str, lexicon: &Lexicon) -> Vec<Candidate> {
+    fn suggest(&self, raw: &str, lexicon: &Lexicon) -> Vec<RankedCandidate> {
         if raw.len() < 2
             || raw.len() > MAX_CORRECTION_KEY
             || !raw.is_ascii()
@@ -175,16 +185,20 @@ impl CorrectionIndex {
                 continue;
             }
             for entry in lexicon.lookup(Mode::Zhuyin, key, MAX_CANDIDATES) {
-                candidates.push(Candidate {
-                    surface: entry.surface.clone(),
-                    origin: Origin::Correction,
-                    matched_key: key.clone(),
-                    score: u64::from(entry.score),
-                    edit_cost: cost,
+                candidates.push(RankedCandidate {
+                    candidate: Candidate {
+                        surface: entry.surface.clone(),
+                        origin: Origin::Correction,
+                        matched_key: key.clone(),
+                        score: u64::from(entry.score),
+                        edit_cost: cost,
+                    },
+                    row: lexicon.entry_id(entry),
                 });
             }
         }
         candidates.sort_unstable_by(|a, b| {
+            let (a, b) = (&a.candidate, &b.candidate);
             a.edit_cost
                 .cmp(&b.edit_cost)
                 .then_with(|| b.score.cmp(&a.score))
@@ -223,26 +237,47 @@ impl Engine {
         }
     }
 
+    /// Compatibility view for existing Phase 2 adapters.
     pub fn candidates(&self, raw: &str, mode: InputMode) -> Vec<Candidate> {
+        self.ranked(raw, mode, MAX_CANDIDATES)
+            .0
+            .into_iter()
+            .map(|entry| entry.candidate)
+            .collect()
+    }
+
+    /// Shared ranking implementation. Exact groups are bounded per mode;
+    /// a truncated result must be distinguishable from a complete snapshot.
+    pub(crate) fn ranked(
+        &self,
+        raw: &str,
+        mode: InputMode,
+        limit: usize,
+    ) -> (Vec<RankedCandidate>, bool) {
+        debug_assert!((1..=MAX_SNAPSHOT_CANDIDATES).contains(&limit));
         if raw.is_empty()
             || raw.len() > MAX_RAW
             || !raw.is_ascii()
             || raw.bytes().any(|b| b.is_ascii_control())
         {
-            return vec![];
+            return (vec![], false);
         }
-        let literal = Candidate {
-            surface: raw.to_owned(),
-            origin: Origin::Literal,
-            matched_key: raw.to_owned(),
-            score: 0,
-            edit_cost: 0,
+        let literal = RankedCandidate {
+            candidate: Candidate {
+                surface: raw.to_owned(),
+                origin: Origin::Literal,
+                matched_key: raw.to_owned(),
+                score: 0,
+                edit_cost: 0,
+            },
+            row: None,
         };
         if mode == InputMode::English {
-            return vec![literal];
+            return (vec![literal], false);
         }
         let normalized = raw.to_ascii_lowercase();
         let mut out = Vec::new();
+        let mut truncated = false;
         for (lookup, origin, enabled) in [
             (Mode::Zhuyin, Origin::Zhuyin, mode != InputMode::Pinyin),
             (Mode::Pinyin, Origin::Pinyin, mode != InputMode::Zhuyin),
@@ -250,32 +285,55 @@ impl Engine {
             if !enabled {
                 continue;
             }
-            for entry in self.lexicon.lookup(lookup, &normalized, MAX_CANDIDATES) {
-                out.push(Candidate {
-                    surface: entry.surface.clone(),
-                    origin,
-                    matched_key: normalized.clone(),
-                    score: u64::from(entry.score),
-                    edit_cost: 0,
-                });
+            let mut offset = 0;
+            loop {
+                let page = self.lexicon.lookup_page(lookup, &normalized, offset, limit - offset);
+                for entry in page.entries {
+                    out.push(RankedCandidate {
+                        candidate: Candidate {
+                            surface: entry.surface.clone(),
+                            origin,
+                            matched_key: normalized.clone(),
+                            score: u64::from(entry.score),
+                            edit_cost: 0,
+                        },
+                        row: self.lexicon.entry_id(entry),
+                    });
+                }
+                match page.next_offset {
+                    Some(next) if next < limit => offset = next,
+                    Some(_) => {
+                        truncated = true;
+                        break;
+                    }
+                    None => break,
+                }
             }
             if let Some(path) = self.lexicon.best_path(lookup, &normalized) {
                 if path.words > 1 {
-                    out.push(Candidate {
-                        surface: path.text,
-                        origin,
-                        matched_key: normalized.clone(),
-                        score: path.score,
-                        edit_cost: 0,
+                    out.push(RankedCandidate {
+                        candidate: Candidate {
+                            surface: path.text,
+                            origin,
+                            matched_key: normalized.clone(),
+                            score: path.score,
+                            edit_cost: 0,
+                        },
+                        row: None,
                     });
                 }
             }
         }
         out.sort_unstable_by(|a, b| {
-            b.score
-                .cmp(&a.score)
-                .then_with(|| a.origin.cmp(&b.origin))
-                .then_with(|| a.surface.cmp(&b.surface))
+            let (a_value, b_value) = (&a.candidate, &b.candidate);
+            b_value
+                .score
+                .cmp(&a_value.score)
+                .then_with(|| a_value.origin.cmp(&b_value.origin))
+                .then_with(|| a_value.surface.cmp(&b_value.surface))
+                // Prefer an actual row to a synthesized equivalent on a tie.
+                .then_with(|| b.row.is_some().cmp(&a.row.is_some()))
+                .then_with(|| a.row.cmp(&b.row))
         });
         // Never correct in Auto/Pinyin/English mode, or overwrite a valid exact path.
         if out.is_empty() && mode == InputMode::Zhuyin {
@@ -285,14 +343,15 @@ impl Engine {
         }
         let mut seen = BTreeSet::new();
         seen.insert(raw.to_owned());
-        out.retain(|c| seen.insert(c.surface.clone()));
-        out.truncate(MAX_CANDIDATES - 1);
+        out.retain(|c| seen.insert(c.candidate.surface.clone()));
+        truncated |= out.len() >= limit;
+        out.truncate(limit - 1);
         if mode == InputMode::Auto && self.english.contains(&normalized) {
             out.insert(0, literal);
         } else {
             out.push(literal);
         }
-        out
+        (out, truncated)
     }
 }
 

@@ -3,8 +3,14 @@ on:
   schedule:
     - cron: '17 3 * * 1'
   workflow_dispatch:
+  push:
+    branches: ['work/p3-*']
+    paths: ['docs/phase3/checkpoints/**']
 permissions:
   contents: read
+concurrency:
+  group: extended-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   extended:
     runs-on: windows-latest
@@ -46,6 +52,17 @@ jobs:
             target
           key: ${{ runner.os }}-rust-1.85.1-${{ hashFiles('**/Cargo.lock') }}
       - run: cargo fmt --all -- --check
+      - name: Report canonical formatting on checkpoint failure
+        if: failure() && github.event_name == 'push'
+        shell: bash
+        run: |
+          cargo fmt --all
+          git diff --name-only -z -- '*.rs' | while IFS= read -r -d '' f; do
+            printf 'FMT_FILE_BEGIN %s\n' "$f"
+            base64 -w0 "$f"
+            printf '\nFMT_FILE_END\n'
+          done
+          exit 1
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo test --workspace --release --locked
