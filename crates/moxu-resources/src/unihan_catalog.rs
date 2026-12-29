@@ -7,12 +7,12 @@ use moxu_core::{
     lexicon::Mode,
     phonetic::{parse_dachen, pinyin_key, ZhuyinLayout},
     snapshot::{
-        exact_keys, query_exact, refine_exact, CandidateSet, ExactQuery, ExactSource, Refinement,
-        Stamp,
+        exact_keys, expand_related_symbols, query_exact, refine_exact, CandidateSet, ExactQuery,
+        ExactSource, Personalization, Refinement, Stamp,
     },
 };
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs::OpenOptions,
     io::{self, Read},
     num::{NonZeroU32, NonZeroU64},
@@ -229,6 +229,40 @@ impl Catalog {
 
 const MAX_CACHED_SHARDS: usize = 4;
 const MAX_REFINEMENT_LOADS: usize = 4;
+// Four resident shards, up to four extra cold loads, one symbol module.
+const MAX_QUERY_WEIGHTS: usize = 9;
+
+pub type WeightProvider<'a> = dyn FnMut(NonZeroU32) -> io::Result<Option<Personalization>> + 'a;
+
+struct QueryWeights<'a, 'b> {
+    provider: &'a mut WeightProvider<'b>,
+    values: BTreeMap<NonZeroU32, Option<Personalization>>,
+}
+
+impl QueryWeights<'_, '_> {
+    fn ensure(&mut self, generation: NonZeroU32) -> io::Result<()> {
+        if !self.values.contains_key(&generation) {
+            if self.values.len() == MAX_QUERY_WEIGHTS {
+                return Err(invalid());
+            }
+            let weights = (self.provider)(generation)?;
+            if weights.as_ref().is_some_and(|value| value.generation() != generation) {
+                return Err(invalid());
+            }
+            self.values.insert(generation, weights);
+        }
+        Ok(())
+    }
+
+    fn get(&self, generation: NonZeroU32) -> Option<&Personalization> {
+        self.values.get(&generation).and_then(Option::as_ref)
+    }
+}
+
+struct Symbols {
+    generation: NonZeroU32,
+    resource: VerifiedResource,
+}
 
 enum LookupFailure {
     Budget,
@@ -263,6 +297,7 @@ pub struct ShardWorker {
     generation: NonZeroU32,
     registry: Registry,
     cache: VecDeque<Cached>,
+    symbols: Option<Symbols>,
 }
 
 impl ShardWorker {
@@ -275,7 +310,28 @@ impl ShardWorker {
             generation,
             registry,
             cache: VecDeque::new(),
+            symbols: None,
         })
+    }
+
+    /// Bind an independently approved symbol-only module into the catalog
+    /// identity. Changing either approved digest invalidates old stamps.
+    pub fn open_with_symbols(
+        root: &Path, approved_catalog: Digest, registry: Registry,
+        symbol_root: &Path, approved_symbols: Digest,
+    ) -> io::Result<Self> {
+        let mut worker = Self::open(root, approved_catalog, registry)?;
+        let resource = VerifiedResource::load_dir(symbol_root, approved_symbols)?;
+        if resource.lexicon.entries().any(|row| row.mode != Mode::Symbol) {
+            return Err(invalid());
+        }
+        let generation = worker.registry.register(approved_symbols)?;
+        let mut identity = b"MXU1+symbols-v1\0".to_vec();
+        identity.extend_from_slice(&approved_catalog);
+        identity.extend_from_slice(&approved_symbols);
+        worker.generation = worker.registry.register(sha256(&identity)?)?;
+        worker.symbols = Some(Symbols { generation, resource });
+        Ok(worker)
     }
 
     pub fn generation(&self) -> NonZeroU32 {
@@ -312,6 +368,7 @@ impl ShardWorker {
         mode: Mode,
         key: &str,
         loads: &mut usize,
+        weights: &mut QueryWeights<'_, '_>,
     ) -> Result<Vec<(String, u64)>, LookupFailure> {
         let Some(index) = self.catalog.shards.iter().position(|shard| {
             shard.mode == mode
@@ -332,13 +389,12 @@ impl ShardWorker {
             .cache
             .back()
             .ok_or_else(|| LookupFailure::Io(invalid()))?;
-        Ok(entry
-            .resource
-            .lexicon
-            .lookup(mode, key, 4)
-            .into_iter()
-            .map(|row| (row.surface.clone(), u64::from(row.score)))
-            .collect())
+        weights.ensure(entry.generation).map_err(LookupFailure::Io)?;
+        ExactSource {
+            generation: entry.generation,
+            lexicon: entry.resource.lexicon.as_ref(),
+            personalization: weights.get(entry.generation),
+        }.beam_postings(mode, key).map_err(|_| LookupFailure::Io(invalid()))
     }
 
     /// Worker-side bounded refinement across shards. Cold loads are capped
@@ -353,7 +409,26 @@ impl ShardWorker {
         eligibility: Eligibility,
         options: WorkerRefinement<'_>,
     ) -> io::Result<RefinedSnapshot> {
-        let mut candidates = self.query(revision, raw, mode, layout, eligibility)?;
+        self.query_refined_personalized(
+            revision, raw, mode, layout, eligibility,
+            (options, &mut |_| Ok(None)),
+        )
+    }
+
+    /// Query-local weights provider, called once for each relevant generation
+    /// only on the eligible worker path. None means learning is disabled.
+    /// Provider errors and mismatched generations fail closed.
+    pub fn query_refined_personalized(
+        &mut self,
+        revision: NonZeroU64,
+        raw: &str,
+        mode: InputMode,
+        layout: &ZhuyinLayout,
+        eligibility: Eligibility,
+        (options, provider): (WorkerRefinement<'_>, &mut WeightProvider<'_>),
+    ) -> io::Result<RefinedSnapshot> {
+        let mut weights = QueryWeights { provider, values: BTreeMap::new() };
+        let mut candidates = self.query_weighted(revision, raw, mode, layout, eligibility, &mut weights)?;
         let mut loads = 0;
         let completed = refine_exact(
             &mut candidates,
@@ -364,13 +439,27 @@ impl ShardWorker {
                 model: options.model,
                 context: options.context,
             },
-            |kind, key| self.refinement_postings(kind, key, &mut loads),
+            |kind, key| self.refinement_postings(kind, key, &mut loads, &mut weights),
         );
         let refinement_complete = match completed {
             Ok(complete) => complete,
             Err(LookupFailure::Budget) => false,
             Err(LookupFailure::Io(error)) => return Err(error),
         };
+        if refinement_complete && eligibility == Eligibility::Allowed && mode != InputMode::English {
+            if let Some(symbols) = &self.symbols {
+                // Do not consult learning for an empty/literal-only query.
+                let page = candidates.page(candidates.stamp(), 0, 2).ok_or_else(invalid)?;
+                if page.total > 1 {
+                    weights.ensure(symbols.generation)?;
+                    expand_related_symbols(&mut candidates, ExactSource {
+                        generation: symbols.generation,
+                        lexicon: symbols.resource.lexicon.as_ref(),
+                        personalization: weights.get(symbols.generation),
+                    }).map_err(|_| invalid())?;
+                }
+            }
+        }
         Ok(RefinedSnapshot {
             candidates,
             refinement_complete,
@@ -379,8 +468,8 @@ impl ShardWorker {
 
     /// Exact-only catalog query, with global tone fallback and candidate
     /// identity. No file I/O for denied input or cache hits. Caller owns
-    /// monotonically increasing revision and any host receipt. Full DAG,
-    /// context, related symbols and worker-side learning are future integration.
+    /// monotonically increasing revision and any host receipt. Use the
+    /// separate refined entrypoint for beam/context and related symbols.
     pub fn query(
         &mut self,
         revision: NonZeroU64,
@@ -388,6 +477,31 @@ impl ShardWorker {
         mode: InputMode,
         layout: &ZhuyinLayout,
         eligibility: Eligibility,
+    ) -> io::Result<CandidateSet> {
+        self.query_personalized(revision, raw, mode, layout, eligibility, &mut |_| Ok(None))
+    }
+
+    pub fn query_personalized(
+        &mut self,
+        revision: NonZeroU64,
+        raw: &str,
+        mode: InputMode,
+        layout: &ZhuyinLayout,
+        eligibility: Eligibility,
+        provider: &mut WeightProvider<'_>,
+    ) -> io::Result<CandidateSet> {
+        let mut weights = QueryWeights { provider, values: BTreeMap::new() };
+        self.query_weighted(revision, raw, mode, layout, eligibility, &mut weights)
+    }
+
+    fn query_weighted(
+        &mut self,
+        revision: NonZeroU64,
+        raw: &str,
+        mode: InputMode,
+        layout: &ZhuyinLayout,
+        eligibility: Eligibility,
+        weights: &mut QueryWeights<'_, '_>,
     ) -> io::Result<CandidateSet> {
         let mut required = BTreeSet::new();
         if eligibility == Eligibility::Allowed {
@@ -420,6 +534,9 @@ impl ShardWorker {
         for &index in &required {
             self.ensure(index)?;
         }
+        for entry in self.cache.iter().filter(|entry| required.contains(&entry.index)) {
+            weights.ensure(entry.generation)?;
+        }
         let sources: Vec<_> = self
             .cache
             .iter()
@@ -427,7 +544,7 @@ impl ShardWorker {
             .map(|entry| ExactSource {
                 generation: entry.generation,
                 lexicon: entry.resource.lexicon.as_ref(),
-                personalization: None,
+                personalization: weights.get(entry.generation),
             })
             .collect();
         if sources.len() != required.len() {
