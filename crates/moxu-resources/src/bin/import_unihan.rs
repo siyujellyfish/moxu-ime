@@ -33,7 +33,9 @@ fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() != 5 {
-        return Err("usage: import_unihan READINGS SHA256 VERSION LICENSE_LABEL NEW_STAGING_DIR".into());
+        return Err(
+            "usage: import_unihan READINGS SHA256 VERSION LICENSE_LABEL NEW_STAGING_DIR".into(),
+        );
     }
     let readings = source(&args[0], &args[1])?;
     let version = args[2].to_str().ok_or("invalid version")?;

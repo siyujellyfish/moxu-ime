@@ -38,7 +38,10 @@ fn properties(text: &str) -> io::Result<BTreeMap<char, &str>> {
         return Err(invalid());
     }
     let mut rows = BTreeMap::new();
-    for line in text.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
+    for line in text
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    {
         let mut fields = line.split('\t');
         let code = fields.next().ok_or_else(invalid)?;
         if fields.next() != Some("kMandarin") {
@@ -308,7 +311,10 @@ pub fn import(readings: &str) -> io::Result<(Vec<Shard>, Stats)> {
             stats.unsupported_reading += 1;
             continue;
         };
-        pinyin_groups.entry(format!("{pinyin}{tone}")).or_default().insert(ch);
+        pinyin_groups
+            .entry(format!("{pinyin}{tone}"))
+            .or_default()
+            .insert(ch);
         pinyin_groups.entry(pinyin.clone()).or_default().insert(ch);
         stats.pinyin_characters += 1;
         stats.supplementary_pinyin += usize::from(u32::from(ch) > 0xffff);
@@ -317,7 +323,10 @@ pub fn import(readings: &str) -> io::Result<(Vec<Shard>, Stats)> {
             continue;
         };
         let tone_key = [' ', '6', '3', '4', '7'][usize::from(tone - 1)];
-        zhuyin_groups.entry(format!("{zhuyin}{tone_key}")).or_default().insert(ch);
+        zhuyin_groups
+            .entry(format!("{zhuyin}{tone_key}"))
+            .or_default()
+            .insert(ch);
         zhuyin_groups.entry(zhuyin).or_default().insert(ch);
         stats.zhuyin_characters += 1;
     }
@@ -356,10 +365,13 @@ mod tests {
         let reversed = readings.lines().rev().collect::<Vec<_>>().join("\n");
         assert_eq!(import(&reversed).unwrap(), (shards, stats));
         let (shards, _) = import(readings).unwrap();
-        let lexicons: Vec<_> = shards.iter().map(|shard| {
-            let lex = Lexicon::from_tsv(&shard.tsv).unwrap();
-            Lexicon::from_indexed_binary(&lex.to_binary(), &lex.index_binary()).unwrap()
-        }).collect();
+        let lexicons: Vec<_> = shards
+            .iter()
+            .map(|shard| {
+                let lex = Lexicon::from_tsv(&shard.tsv).unwrap();
+                Lexicon::from_indexed_binary(&lex.to_binary(), &lex.index_binary()).unwrap()
+            })
+            .collect();
         for (mode, key, surface) in [
             (Mode::Pinyin, "ming4", "命"),
             (Mode::Zhuyin, "au/4", "命"),
@@ -372,11 +384,18 @@ mod tests {
             (Mode::Zhuyin, "au/6", "\u{20001}"),
             (Mode::Pinyin, "n2", "\u{20002}"),
         ] {
-            assert!(lexicons.iter().any(|lex| lex.lookup(mode, key, 64).iter().any(|row| row.surface == surface)));
+            assert!(lexicons.iter().any(|lex| lex
+                .lookup(mode, key, 64)
+                .iter()
+                .any(|row| row.surface == surface)));
         }
         for (key, canonical) in [
-            ("zhi", "5"), ("yue", "m,"), ("xiong", "vm/"),
-            ("gui", "ejo"), ("liu", "xu."), ("er", "-"),
+            ("zhi", "5"),
+            ("yue", "m,"),
+            ("xiong", "vm/"),
+            ("gui", "ejo"),
+            ("liu", "xu."),
+            ("er", "-"),
         ] {
             assert_eq!(dachen(key).as_deref(), Some(canonical));
         }
