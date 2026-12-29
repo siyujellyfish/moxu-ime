@@ -34,9 +34,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut offset = 0;
         let mut found = false;
         while let Some(page) = set.page(set.stamp(), offset, 64) {
-            found |= page.items.iter().any(|item| {
-                item.candidate().surface == expected && item.dictionary_id().is_some()
-            });
+            found |= page
+                .items
+                .iter()
+                .any(|item| item.candidate().surface == expected && item.dictionary_id().is_some());
             offset += page.items.len();
             if found || offset >= page.total || page.items.is_empty() {
                 break;
