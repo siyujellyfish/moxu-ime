@@ -4,6 +4,7 @@
 #![cfg(windows)]
 #![deny(unsafe_code)]
 
+pub mod naer;
 pub mod symbols;
 pub mod unihan;
 pub mod unihan_catalog;

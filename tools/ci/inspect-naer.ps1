@@ -1,4 +1,4 @@
-# Explicit public-source inspection, not a corpus importer or approval gate.
+# Explicit pinned source normalization; no distribution approval.
 # Uses Windows PowerShell/.NET only; never opens Excel or executes workbook content.
 $ErrorActionPreference = 'Stop'
 $limit = 64MB
@@ -59,122 +59,129 @@ function Read-Part([IO.Compression.ZipArchive] $Archive, [string] $Name) {
         return ,$document
     } finally { $reader.Dispose() }
 }
-function Safe-Text([string] $Value) {
-    # Avoid CI command injection/control sequences and avoid dumping the corpus.
-    $clean = [regex]::Replace($Value, '[\p{Cc}\p{Cf}]', ' ')
-    if ($clean.Length -gt 160) { $clean = $clean.Substring(0, 160) }
-    return $clean
-}
-function Inspect-Workbook([string] $Path, [string] $Label) {
+# Only the pinned main worksheet is used; appendices are not imported.
+function Read-MainRows([string] $Path, [int] $ExpectedRows, [string[]] $Columns, [scriptblock] $Consume) {
     $archive = [IO.Compression.ZipFile]::OpenRead($Path)
     try {
-        if ($archive.Entries.Count -gt 512) { throw 'Too many ZIP entries' }
-        $total = 0L
-        $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-        foreach ($entry in $archive.Entries) {
-            if (!$names.Add($entry.FullName)) { throw 'Duplicate ZIP entry' }
-            $total += $entry.Length
-            if ($total -gt 256MB -or $entry.Length -gt $xmlLimit) { throw 'Expanded ZIP exceeds bounds' }
+        $shared = Read-Part $archive 'xl/sharedStrings.xml'
+        $strings = [Collections.Generic.List[string]]::new()
+        foreach ($item in $shared.DocumentElement.ChildNodes) {
+            if ($item.LocalName -ne 'si') { continue }
+            if ($strings.Count -ge 1000000) { throw 'Shared string limit' }
+            $strings.Add(($item.SelectNodes('.//*[local-name()="t"]') | ForEach-Object { $_.InnerText }) -join '')
         }
-        $book = Read-Part $archive 'xl/workbook.xml'
-        $rels = Read-Part $archive 'xl/_rels/workbook.xml.rels'
-        $sheetList = @($book.SelectNodes('//*[local-name()="sheet"]'))
-        if ($sheetList.Count -lt 1 -or $sheetList.Count -gt 32) { throw 'Unexpected worksheet count' }
-        $samples = [Collections.Generic.List[object]]::new()
-        $needed = [Collections.Generic.HashSet[int]]::new()
-        foreach ($sheet in $sheetList) {
-            $id = $sheet.GetAttribute('id', 'http://schemas.openxmlformats.org/officeDocument/2006/relationships')
-            $relation = @($rels.SelectNodes('//*[local-name()="Relationship"]') | Where-Object { $_.GetAttribute('Id') -ceq $id })
-            if ($relation.Count -ne 1 -or $relation[0].GetAttribute('TargetMode') -ceq 'External' -or !$relation[0].GetAttribute('Type').EndsWith('/worksheet')) { throw 'Invalid worksheet relationship' }
-            $target = $relation[0].GetAttribute('Target')
-            if ($target -cmatch '^/xl/worksheets/sheet[0-9]+\.xml$') { $part = $target.TrimStart('/') }
-            elseif ($target -cmatch '^worksheets/sheet[0-9]+\.xml$') { $part = 'xl/' + $target }
-            else { throw 'Unsupported worksheet part path' }
-            $name = Safe-Text $sheet.GetAttribute('name')
-            Write-Output "SOURCE_SHEET label=$Label name=$name part=$part"
-            $reader = Open-Part $archive $part
-            try {
-                $seenRows = 0
-                while ($reader.Read()) {
-                    if ($reader.NodeType -ne [Xml.XmlNodeType]::Element) { continue }
-                    if ($reader.LocalName -eq 'dimension') {
-                        $dimension = Safe-Text $reader.GetAttribute('ref')
-                        Write-Output "SOURCE_DIMENSION label=$Label sheet=$name range=$dimension"
-                    }
-                    if ($reader.LocalName -ne 'row') { continue }
-                    $seenRows++
-                    if ($seenRows -gt 3) { break }
-                    $sub = $reader.ReadSubtree()
-                    try {
-                        $row = [Xml.XmlDocument]::new()
-                        $row.XmlResolver = $null
-                        $row.Load($sub)
-                        $cells = @($row.SelectNodes('//*[local-name()="c"]') | Select-Object -First 24)
-                        foreach ($cell in $cells) {
-                            $address = Safe-Text $cell.GetAttribute('r')
-                            $kind = $cell.GetAttribute('t')
-                            $valueNode = $cell.SelectSingleNode('./*[local-name()="v"]')
-                            $value = if ($null -ne $valueNode) { $valueNode.InnerText } else { '' }
-                            if ($kind -eq 'inlineStr') {
-                                $value = ($cell.SelectNodes('.//*[local-name()="t"]') | ForEach-Object { $_.InnerText }) -join ''
-                            }
-                            if ($kind -eq 's') {
+        $reader = Open-Part $archive 'xl/worksheets/sheet1.xml'
+        try {
+            $seen = 0
+            while ($reader.Read()) {
+                if ($reader.NodeType -ne [Xml.XmlNodeType]::Element -or $reader.LocalName -ne 'row') { continue }
+                $seen++
+                if ($seen -gt $ExpectedRows -or $reader.GetAttribute('r') -cne "$seen") { throw 'Unexpected row sequence' }
+                $sub = $reader.ReadSubtree()
+                try {
+                    $doc = [Xml.XmlDocument]::new()
+                    $doc.XmlResolver = $null
+                    $doc.Load($sub)
+                    $values = @{}
+                    foreach ($cell in $doc.DocumentElement.ChildNodes) {
+                        if ($cell.LocalName -ne 'c') { continue }
+                        $address = $cell.GetAttribute('r')
+                        if ($address -cnotmatch '^([A-Z]+)[0-9]+$') { throw 'Invalid cell address' }
+                        $column = $Matches[1]
+                        if ($column -cnotin $Columns) { continue }
+                        if ($values.ContainsKey($column) -or $null -ne $cell.SelectSingleNode('./*[local-name()="f"]')) { throw 'Duplicate or formula cell' }
+                        $v = $cell.SelectSingleNode('./*[local-name()="v"]')
+                        $value = if ($null -ne $v) { $v.InnerText } else { '' }
+                        switch ($cell.GetAttribute('t')) {
+                            's' {
                                 $index = 0
-                                if (![int]::TryParse($value, [ref]$index) -or $index -lt 0 -or $index -ge 1000000) { throw 'Bad shared string index' }
-                                [void]$needed.Add($index)
+                                if (![int]::TryParse($value, [ref]$index) -or $index -lt 0 -or $index -ge $strings.Count) { throw 'Bad string index' }
+                                $value = $strings[$index]
                             }
-                            $samples.Add([pscustomobject]@{ Sheet=$name; Cell=$address; Kind=$kind; Value=$value })
+                            'inlineStr' { $value = ($cell.SelectNodes('.//*[local-name()="t"]') | ForEach-Object { $_.InnerText }) -join '' }
+                            '' {}
+                            'n' {}
+                            default { throw 'Unsupported selected cell type' }
                         }
-                    } finally { $sub.Dispose() }
-                }
-            } finally { $reader.Dispose() }
-        }
-        $resolved = @{}
-        if ($needed.Count -gt 0) {
-            $reader = Open-Part $archive 'xl/sharedStrings.xml'
-            try {
-                $index = -1
-                while ($reader.Read()) {
-                    if ($reader.NodeType -ne [Xml.XmlNodeType]::Element -or $reader.LocalName -ne 'si') { continue }
-                    $index++
-                    if ($index -ge 1000000) { throw 'Shared string scan limit' }
-                    if (!$needed.Contains($index)) { continue }
-                    $sub = $reader.ReadSubtree()
-                    try {
-                        $doc = [Xml.XmlDocument]::new()
-                        $doc.XmlResolver = $null
-                        $doc.Load($sub)
-                        $resolved[$index] = ($doc.SelectNodes('//*[local-name()="t"]') | ForEach-Object { $_.InnerText }) -join ''
-                    } finally { $sub.Dispose() }
-                    if ($resolved.Count -eq $needed.Count) { break }
-                }
-            } finally { $reader.Dispose() }
-            if ($resolved.Count -ne $needed.Count) { throw 'Unresolved shared strings' }
-        }
-        foreach ($sample in $samples) {
-            $value = if ($sample.Kind -eq 's') { $resolved[[int]$sample.Value] } else { $sample.Value }
-            Write-Output "SOURCE_CELL label=$Label sheet=$($sample.Sheet) cell=$($sample.Cell) kind=$($sample.Kind) value=$(Safe-Text $value)"
-        }
+                        $values[$column] = $value
+                    }
+                    & $Consume $seen $values
+                } finally { $sub.Dispose() }
+            }
+            if ($seen -ne $ExpectedRows) { throw "Unexpected row count: $seen" }
+        } finally { $reader.Dispose() }
     } finally { $archive.Dispose() }
 }
 New-Item -ItemType Directory -Path $root | Out-Null
 try {
-    $failures = @()
+    $pins = @{
+        tbcl = '9fe857fb31b0dc4599ec1d422880240e82f6953bcf19bd35af169f8585395911'
+        frequency = 'bfd3b73938e115ae39a44c5e11c97135c09939cf598157cb2fe0b33c4302de75'
+    }
     foreach ($label in $urls.Keys) {
-        try {
-            $path = Join-Path $root "$label.xlsx"
-            Get-PublicWorkbook $urls[$label] $path
-            $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
-            Write-Output "SOURCE_ARTIFACT label=$label bytes=$((Get-Item -LiteralPath $path).Length) sha256=$digest"
-            Inspect-Workbook $path $label
-            Write-Output "SOURCE_INSPECTION label=$label PASS"
-        } catch {
-            Write-Output "SOURCE_INSPECTION label=$label FAILED reason=$(Safe-Text $_.Exception.Message)"
-            $failures += $label
+        $path = Join-Path $root "$label.xlsx"
+        Get-PublicWorkbook $urls[$label] $path
+        $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($digest -cne $pins[$label]) { throw "Pinned source changed: $label" }
+        Write-Output "PINNED_SOURCE label=$label sha256=$digest"
+    }
+    $words = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $rawPath = Join-Path $root 'official.tsv'
+    $utf8 = [Text.UTF8Encoding]::new($false, $true)
+    $writer = [IO.StreamWriter]::new($rawPath, $false, $utf8)
+    try {
+        Read-MainRows (Join-Path $root 'tbcl.xlsx') 13291 @('B','D','E') {
+            param($n, $v)
+            if ($n -eq 1) {
+                if ($v.B -cne '詞語' -or $v.D -cne '注音' -or $v.E -cne '漢語拼音') { throw 'TBCL headers changed' }
+                return
+            }
+            $word = [string]$v.B
+            # Keep record accounting; unsupported embedded separators become
+            # empty fields and are explicitly excluded by the Rust adapter.
+            $fields = @($word, [string]$v.D, [string]$v.E)
+            if (($fields -join '') -match '[\t\r\n]') { $fields = @('', '', '') }
+            $writer.WriteLine(($fields -join "`t"))
+            if ($fields[0].Length -gt 0) { [void]$words.Add($fields[0]) }
+        }
+    } finally { $writer.Dispose() }
+    $counts = [Collections.Generic.Dictionary[string,long]]::new([StringComparer]::Ordinal)
+    $duplicates = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    Read-MainRows (Join-Path $root 'frequency.xlsx') 163702 @('B','L') {
+        param($n, $v)
+        if ($n -eq 1) {
+            if ($v.B -cne '詞' -or $v.L -cne '每百萬詞頻 (平均)') { throw 'Frequency headers changed' }
+            return
+        }
+        $word = [string]$v.B
+        if (!$words.Contains($word)) { return }
+        $number = 0D
+        if (![decimal]::TryParse([string]$v.L, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$number) -or $number -lt 0 -or $number -gt 1000000) {
+            throw 'Invalid selected frequency'
+        }
+        if (!$counts.TryAdd($word, [long][decimal]::Round($number * 1000, 0, [MidpointRounding]::ToEven))) {
+            [void]$duplicates.Add($word)
         }
     }
-    if ($failures.Count -ne 0) { throw ('Source inspection incomplete: ' + ($failures -join ', ')) }
-    Write-Output 'NAER source inspection: PASS (not approval or normalized import)'
+    foreach ($word in $duplicates) { [void]$counts.Remove($word) }
+    $freqPath = Join-Path $root 'frequency.tsv'
+    $keys = [string[]]@($counts.Keys)
+    [Array]::Sort($keys, [StringComparer]::Ordinal)
+    $writer = [IO.StreamWriter]::new($freqPath, $false, $utf8)
+    try {
+        foreach ($word in $keys) { $writer.WriteLine("$word`t$($counts[$word])") }
+    } finally { $writer.Dispose() }
+    Write-Output "NORMALIZED_FREQUENCY matched=$($counts.Count) ambiguous_excluded=$($duplicates.Count) unit=milli-per-million"
+    $rawHash = (Get-FileHash -LiteralPath $rawPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $freqHash = (Get-FileHash -LiteralPath $freqPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $tsv = Join-Path $root 'words.tsv'
+    cargo run --locked --release -p moxu-resources --bin import_naer -- $rawPath $rawHash $freqPath $freqHash $tsv
+    if ($LASTEXITCODE -ne 0) { throw 'NAER normalization failed' }
+    $pack = Join-Path $root 'pack'
+    cargo run --locked --release -p moxu-resources --bin compile_resource -- $tsv $pack naer-tbcl2026 NAER-TBCL2026+frequency CC-BY
+    if ($LASTEXITCODE -ne 0) { throw 'NAER compilation failed' }
+    Write-Output "NAER_PACK manifest_sha256=$((Get-FileHash -LiteralPath (Join-Path $pack 'manifest.mxr') -Algorithm SHA256).Hash.ToLowerInvariant())"
+    Write-Output 'NAER pinned source normalization and compilation: PASS (development staging only)'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
 }

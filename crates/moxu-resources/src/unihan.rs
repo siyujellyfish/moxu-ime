@@ -64,7 +64,7 @@ fn properties(text: &str) -> io::Result<BTreeMap<char, &str>> {
     Ok(rows)
 }
 
-fn normalize(reading: &str) -> Option<(String, u8)> {
+pub(crate) fn normalize(reading: &str) -> Option<(String, u8)> {
     let mut key = String::new();
     let mut tone = 5;
     for ch in reading.chars() {
