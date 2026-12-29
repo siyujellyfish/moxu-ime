@@ -64,8 +64,30 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-rust-1.85.1-${{ hashFiles('**/Cargo.lock') }}
-      - if: steps.zones.outputs.full == 'true'
-        run: cargo fmt --all -- --check
+      - name: Check selected formatting before compilation
+        id: format
+        shell: pwsh
+        env:
+          FULL: ${{ steps.zones.outputs.full }}
+          CORE: ${{ steps.zones.outputs.core }}
+          RESOURCES: ${{ steps.zones.outputs.resources }}
+          LEARNING: ${{ steps.zones.outputs.learning }}
+          HOST_ZONE: ${{ steps.zones.outputs.host }}
+          SERVICE: ${{ steps.zones.outputs.service }}
+          UI: ${{ steps.zones.outputs.ui }}
+          TRANSLATION: ${{ steps.zones.outputs.translation }}
+        run: |
+          ./tools/ci/zone-validation.ps1 -Full:($env:FULL -eq 'true') -Core:($env:CORE -eq 'true') -Resources:($env:RESOURCES -eq 'true') -Learning:($env:LEARNING -eq 'true') -HostZone:($env:HOST_ZONE -eq 'true') -Service:($env:SERVICE -eq 'true') -UI:($env:UI -eq 'true') -Translation:($env:TRANSLATION -eq 'true') -FormatOnly
+      - name: Report canonical formatting on checkpoint failure
+        if: failure() && steps.format.outcome == 'failure' && github.event_name == 'push'
+        shell: bash
+        run: |
+          git diff --name-only -z -- '*.rs' | while IFS= read -r -d '' f; do
+            printf 'FMT_FILE_BEGIN %s\n' "$f"
+            base64 -w0 "$f"
+            printf '\nFMT_FILE_END\n'
+          done
+          exit 1
       - if: steps.zones.outputs.full == 'true'
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - if: steps.zones.outputs.full == 'true'
@@ -87,17 +109,6 @@ jobs:
           TRANSLATION: ${{ steps.zones.outputs.translation }}
         run: |
           ./tools/ci/zone-validation.ps1 -Full:($env:FULL -eq 'true') -Core:($env:CORE -eq 'true') -Resources:($env:RESOURCES -eq 'true') -Learning:($env:LEARNING -eq 'true') -HostZone:($env:HOST_ZONE -eq 'true') -Service:($env:SERVICE -eq 'true') -UI:($env:UI -eq 'true') -Translation:($env:TRANSLATION -eq 'true')
-      - name: Report canonical formatting on checkpoint failure
-        if: failure() && github.event_name == 'push'
-        shell: bash
-        run: |
-          cargo fmt --all
-          git diff --name-only -z -- '*.rs' | while IFS= read -r -d '' f; do
-            printf 'FMT_FILE_BEGIN %s\n' "$f"
-            base64 -w0 "$f"
-            printf '\nFMT_FILE_END\n'
-          done
-          exit 1
       - name: Offline resource compiler reproducibility
         if: steps.zones.outputs.resources == 'true'
         shell: pwsh
