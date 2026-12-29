@@ -6,3 +6,5 @@
 - M1 not complete; initial Windows batch prevalidation requested through shared extended checkpoint workflow. Do not count tests as passed until logs and exact head verified.
 
 Initial run 52437440897 failed strict rustfmt; compilation and tests did not run. Exact formatter output committed for the two modified Rust files. No gate skipped; retry the shared checkpoint workflow on the committed formatted sources.
+
+Strict run 52437834102 passed 40 workspace tests in Debug and Release, Clippy and docs at fae9a16. New M1 resource-integrity commit adds Windows CNG hash/manifest, offline compiler and persistent generation registry; see resource-integrity.md. Exact new head pending Windows prevalidation.

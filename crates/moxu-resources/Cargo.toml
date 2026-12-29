@@ -1,0 +1,9 @@
+[package]
+name = "moxu-resources"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+moxu-core = { path = "../moxu-core" }
