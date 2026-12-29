@@ -123,8 +123,12 @@ impl Manifest {
         );
         if let Some((digest, size)) = self.index {
             use std::fmt::Write as _;
-            writeln!(&mut out, "index_format=MXF1\nindex_sha256={}\nindex_bytes={size}", hex(&digest))
-                .expect("writing to String cannot fail");
+            writeln!(
+                &mut out,
+                "index_format=MXF1\nindex_sha256={}\nindex_bytes={size}",
+                hex(&digest)
+            )
+            .expect("writing to String cannot fail");
         }
         out
     }
@@ -159,10 +163,14 @@ impl Manifest {
             index: None,
         };
         if indexed {
-            if field("index_format=")? != "MXF1" { return Err(invalid()); }
+            if field("index_format=")? != "MXF1" {
+                return Err(invalid());
+            }
             let digest = parse_digest(field("index_sha256=")?)?;
             let bytes: usize = field("index_bytes=")?.parse().map_err(|_| invalid())?;
-            if !(44..=MAX_INDEX_BYTES).contains(&bytes) { return Err(invalid()); }
+            if !(44..=MAX_INDEX_BYTES).contains(&bytes) {
+                return Err(invalid());
+            }
             manifest.index = Some((digest, bytes));
         }
         if !label(&manifest.version)
@@ -226,15 +234,23 @@ pub struct IndexedResource {
     pub index: Vec<u8>,
 }
 
-pub fn compile_indexed(source_tsv: &[u8], version: &str, source: &str, license: &str) -> io::Result<IndexedResource> {
-    if source_tsv.len() > MAX_RESOURCE_BYTES || !label(version) || !label(source) || !label(license) {
+pub fn compile_indexed(
+    source_tsv: &[u8],
+    version: &str,
+    source: &str,
+    license: &str,
+) -> io::Result<IndexedResource> {
+    if source_tsv.len() > MAX_RESOURCE_BYTES || !label(version) || !label(source) || !label(license)
+    {
         return Err(invalid());
     }
     let text = std::str::from_utf8(source_tsv).map_err(|_| invalid())?;
     let lexicon = Lexicon::from_tsv(text).map_err(|_| invalid())?;
     let rows = lexicon.to_binary();
     let index = lexicon.index_binary();
-    if index.len() > MAX_INDEX_BYTES { return Err(invalid()); }
+    if index.len() > MAX_INDEX_BYTES {
+        return Err(invalid());
+    }
     let manifest = Manifest {
         version: version.to_owned(),
         source: source.to_owned(),
@@ -244,7 +260,11 @@ pub fn compile_indexed(source_tsv: &[u8], version: &str, source: &str, license: 
         binary_bytes: rows.len(),
         index: Some((sha256(&index)?, index.len())),
     };
-    Ok(IndexedResource { manifest, rows, index })
+    Ok(IndexedResource {
+        manifest,
+        rows,
+        index,
+    })
 }
 
 /// Own an immutable validated lexicon; discard unneeded source bytes after
@@ -259,11 +279,21 @@ impl VerifiedResource {
         Self::verify_inner(approved_manifest, manifest, &binary, None)
     }
 
-    pub fn verify_indexed(approved_manifest: Digest, manifest: &[u8], rows: &[u8], index: &[u8]) -> io::Result<Self> {
+    pub fn verify_indexed(
+        approved_manifest: Digest,
+        manifest: &[u8],
+        rows: &[u8],
+        index: &[u8],
+    ) -> io::Result<Self> {
         Self::verify_inner(approved_manifest, manifest, rows, Some(index))
     }
 
-    fn verify_inner(approved_manifest: Digest, manifest: &[u8], binary: &[u8], index: Option<&[u8]>) -> io::Result<Self> {
+    fn verify_inner(
+        approved_manifest: Digest,
+        manifest: &[u8],
+        binary: &[u8],
+        index: Option<&[u8]>,
+    ) -> io::Result<Self> {
         if manifest.len() > MAX_MANIFEST_BYTES || sha256(manifest)? != approved_manifest {
             return Err(invalid());
         }
@@ -277,7 +307,8 @@ impl VerifiedResource {
                 Lexicon::from_indexed_binary(binary, index)
             }
             _ => return Err(invalid()),
-        }.map_err(|_| invalid())?;
+        }
+        .map_err(|_| invalid())?;
         Ok(Self {
             manifest_hash: approved_manifest,
             lexicon: Arc::new(lexicon),
@@ -290,14 +321,20 @@ impl VerifiedResource {
     pub fn load_dir(path: &Path, approved_manifest: Digest) -> io::Result<Self> {
         fn bounded(path: &Path, cap: usize) -> io::Result<Vec<u8>> {
             let file = OpenOptions::new().read(true).share_mode(1).open(path)?;
-            if !file.metadata()?.is_file() { return Err(invalid()); }
+            if !file.metadata()?.is_file() {
+                return Err(invalid());
+            }
             let mut data = Vec::new();
             file.take(cap as u64 + 1).read_to_end(&mut data)?;
-            if data.len() > cap { return Err(invalid()); }
+            if data.len() > cap {
+                return Err(invalid());
+            }
             Ok(data)
         }
         let manifest = bounded(&path.join("manifest.mxr"), MAX_MANIFEST_BYTES)?;
-        if sha256(&manifest)? != approved_manifest { return Err(invalid()); }
+        if sha256(&manifest)? != approved_manifest {
+            return Err(invalid());
+        }
         let metadata = Manifest::parse(&manifest)?;
         let rows = bounded(&path.join("lexicon.mxd"), metadata.binary_bytes)?;
         match metadata.index {
@@ -317,7 +354,11 @@ impl VerifiedResource {
         english: &[&str],
     ) -> io::Result<VersionedEngine> {
         let generation = registry.register(self.manifest_hash)?;
-        Ok(VersionedEngine::from_shared(generation, self.lexicon.clone(), english))
+        Ok(VersionedEngine::from_shared(
+            generation,
+            self.lexicon.clone(),
+            english,
+        ))
     }
 }
 
@@ -470,11 +511,17 @@ mod tests {
         let encoded = pack.manifest.encode();
         let approved = sha256(encoded.as_bytes()).unwrap();
         assert_eq!(Manifest::parse(encoded.as_bytes()).unwrap(), pack.manifest);
-        assert_eq!(pack.manifest.index_hash(), Some(sha256(&pack.index).unwrap()));
+        assert_eq!(
+            pack.manifest.index_hash(),
+            Some(sha256(&pack.index).unwrap())
+        );
         assert!(VerifiedResource::verify(approved, encoded.as_bytes(), pack.rows.clone()).is_err());
         let mut bad = pack.index.clone();
         bad[0] ^= 1;
-        assert!(VerifiedResource::verify_indexed(approved, encoded.as_bytes(), &pack.rows, &bad).is_err());
+        assert!(
+            VerifiedResource::verify_indexed(approved, encoded.as_bytes(), &pack.rows, &bad)
+                .is_err()
+        );
         let root = std::env::temp_dir().join(format!("moxu-index-test-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         std::fs::write(root.join("manifest.mxr"), encoded.as_bytes()).unwrap();
@@ -485,11 +532,23 @@ mod tests {
         let mut registry = Registry::provision(&root.join("registry")).unwrap();
         let engine = loaded.activate(&mut registry, &[]).unwrap();
         let set = engine.query(NonZeroU64::new(1).unwrap(), "ming", InputMode::Pinyin);
-        assert_eq!(set.page(set.stamp(), 0, 9).unwrap().items[0].candidate().surface, "命");
+        assert_eq!(
+            set.page(set.stamp(), 0, 9).unwrap().items[0]
+                .candidate()
+                .surface,
+            "命"
+        );
         std::fs::write(root.join("lexicon.mxf"), bad).unwrap();
         assert!(VerifiedResource::load_dir(&root, approved).is_err());
         // The already-loaded engine retains the validated immutable version.
-        assert_eq!(engine.query(NonZeroU64::new(2).unwrap(), "ming", InputMode::Pinyin).stamp().generation.get(), 1);
+        assert_eq!(
+            engine
+                .query(NonZeroU64::new(2).unwrap(), "ming", InputMode::Pinyin)
+                .stamp()
+                .generation
+                .get(),
+            1
+        );
         drop(registry);
         std::fs::remove_dir_all(root).unwrap();
     }

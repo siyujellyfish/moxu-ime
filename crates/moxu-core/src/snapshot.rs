@@ -4,7 +4,10 @@ use crate::{
     input::{Candidate, Engine, InputMode, MAX_SNAPSHOT_CANDIDATES},
     lexicon::{InvalidResource, Lexicon},
 };
-use std::{num::{NonZeroU32, NonZeroU64}, sync::Arc};
+use std::{
+    num::{NonZeroU32, NonZeroU64},
+    sync::Arc,
+};
 
 pub const MAX_PAGE: usize = 64;
 

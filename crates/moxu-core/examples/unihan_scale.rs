@@ -155,7 +155,9 @@ fn benchmark(path: &str) -> Result<(), Box<dyn std::error::Error>> {
         .take(MAX_RESOURCE_BYTES as u64 + 1)
         .read_to_end(&mut binary)?;
     let mut index = Vec::new();
-    File::open(format!("{path}.mxf"))?.take(moxu_core::lexicon::MAX_INDEX_BYTES as u64 + 1).read_to_end(&mut index)?;
+    File::open(format!("{path}.mxf"))?
+        .take(moxu_core::lexicon::MAX_INDEX_BYTES as u64 + 1)
+        .read_to_end(&mut index)?;
     let lex = Lexicon::from_indexed_binary(&binary, &index)?;
     drop(index);
     drop(binary);

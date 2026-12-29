@@ -208,11 +208,23 @@ impl Index {
             out.extend_from_slice(&(n as u32).to_le_bytes());
         }
         let mut out = b"MXF1".to_vec();
-        for n in [self.root, self.trie_nodes, self.states.len(), self.arcs.len(), self.groups.len(), self.postings.len()] {
+        for n in [
+            self.root,
+            self.trie_nodes,
+            self.states.len(),
+            self.arcs.len(),
+            self.groups.len(),
+            self.postings.len(),
+        ] {
             put(&mut out, n);
         }
         for state in &self.states {
-            for n in [state.start, state.len, state.count, usize::from(state.terminal)] {
+            for n in [
+                state.start,
+                state.len,
+                state.count,
+                usize::from(state.terminal),
+            ] {
                 put(&mut out, n);
             }
         }
@@ -249,9 +261,13 @@ impl Index {
         let arc_count = take(&mut bytes)?;
         let group_count = take(&mut bytes)?;
         let posting_count = take(&mut bytes)?;
-        if state_count == 0 || state_count > trie_nodes || trie_nodes > max_nodes
-            || root != state_count - 1 || arc_count >= max_nodes
-            || group_count > entries.len() || posting_count != entries.len()
+        if state_count == 0
+            || state_count > trie_nodes
+            || trie_nodes > max_nodes
+            || root != state_count - 1
+            || arc_count >= max_nodes
+            || group_count > entries.len()
+            || posting_count != entries.len()
         {
             return Err(InvalidResource);
         }
@@ -266,14 +282,22 @@ impl Index {
             let len = take(&mut bytes)?;
             let count = take(&mut bytes)?;
             let terminal = take(&mut bytes)?;
-            if start != next_arc || len > 256 || len > arc_count - start
-                || count > group_count || terminal > 1
+            if start != next_arc
+                || len > 256
+                || len > arc_count - start
+                || count > group_count
+                || terminal > 1
                 || (count == 0 && group_count != 0)
             {
                 return Err(InvalidResource);
             }
             next_arc += len;
-            states.push(State { start, len, count, terminal: terminal == 1 });
+            states.push(State {
+                start,
+                len,
+                count,
+                terminal: terminal == 1,
+            });
         }
         if next_arc != arc_count || states[root].count != group_count || states[root].terminal {
             return Err(InvalidResource);
@@ -289,7 +313,9 @@ impl Index {
                 if target >= id || skip != count || previous.is_some_and(|p| p >= byte) {
                     return Err(InvalidResource);
                 }
-                count = count.checked_add(states[target].count).ok_or(InvalidResource)?;
+                count = count
+                    .checked_add(states[target].count)
+                    .ok_or(InvalidResource)?;
                 if count > group_count {
                     return Err(InvalidResource);
                 }
@@ -332,7 +358,14 @@ impl Index {
             }
             postings.push(id);
         }
-        let index = Self { root, states, arcs, groups, postings, trie_nodes };
+        let index = Self {
+            root,
+            states,
+            arcs,
+            groups,
+            postings,
+            trie_nodes,
+        };
         let mut start = 0;
         let mut ordinal = 0;
         let mut seen = vec![false; entries.len()];
@@ -341,12 +374,22 @@ impl Index {
         while start < entries.len() {
             let first = &entries[start];
             let mut end = start + 1;
-            while end < entries.len() && entries[end].mode == first.mode && entries[end].key == first.key {
+            while end < entries.len()
+                && entries[end].mode == first.mode
+                && entries[end].key == first.key
+            {
                 end += 1;
             }
-            let common = previous_key.filter(|p| p.mode == first.mode).map_or(0, |p| {
-                1 + p.key.bytes().zip(first.key.bytes()).take_while(|(a, b)| a == b).count()
-            });
+            let common = previous_key
+                .filter(|p| p.mode == first.mode)
+                .map_or(0, |p| {
+                    1 + p
+                        .key
+                        .bytes()
+                        .zip(first.key.bytes())
+                        .take_while(|(a, b)| a == b)
+                        .count()
+                });
             actual_trie_nodes += 1 + first.key.len() - common;
             if actual_trie_nodes > max_nodes {
                 return Err(InvalidResource);
@@ -366,7 +409,9 @@ impl Index {
                     return Err(InvalidResource);
                 }
                 let row = &entries[id];
-                if previous.is_some_and(|p| p.score < row.score || (p.score == row.score && p.surface >= row.surface)) {
+                if previous.is_some_and(|p| {
+                    p.score < row.score || (p.score == row.score && p.surface >= row.surface)
+                }) {
                     return Err(InvalidResource);
                 }
                 previous = Some(row);

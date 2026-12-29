@@ -407,8 +407,14 @@ mod tests {
         assert_eq!(loaded.index_binary(), index);
         assert_eq!(loaded.to_binary(), rows);
         assert_eq!(loaded.index_stats(), d.index_stats());
-        assert_eq!(loaded.lookup(Mode::Pinyin, "ming", 64), d.lookup(Mode::Pinyin, "ming", 64));
-        assert_eq!(loaded.prefix(Mode::Pinyin, "m", 64), d.prefix(Mode::Pinyin, "m", 64));
+        assert_eq!(
+            loaded.lookup(Mode::Pinyin, "ming", 64),
+            d.lookup(Mode::Pinyin, "ming", 64)
+        );
+        assert_eq!(
+            loaded.prefix(Mode::Pinyin, "m", 64),
+            d.prefix(Mode::Pinyin, "m", 64)
+        );
         for n in 0..index.len() {
             assert!(Lexicon::from_indexed_binary(&rows, &index[..n]).is_err());
         }

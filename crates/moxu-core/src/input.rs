@@ -4,7 +4,10 @@ use crate::{
     lexicon::{InvalidResource, Lexicon, Mode},
     phonetic::parse_dachen,
 };
-use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 const MAX_RAW: usize = 64;
 const MAX_CORRECTION_KEY: usize = 8;
