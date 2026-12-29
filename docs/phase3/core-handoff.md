@@ -1,0 +1,28 @@
+# P3.1 → P3.2 integration handoff (2026-12-30)
+This is an implementation handoff, not P3.1 closure or permission to activate TSF. Controlling gates remain plan.md and V1.4; do not create a PR until the batch is accepted.
+
+## Verified development evidence
+| Evidence | Scope |
+|---|---|
+| 52546570824 | Cross-shard physical-key correction, T01–T05, 79 tests plus existing fixtures |
+| 52549029711 | Actual pinned Unicode 17.0 catalog: 44,348 Pinyin characters, 44,341 Zhuyin, 177,378 rows, 3,524,215 binary bytes, four shards |
+| 52552120159 | Four-shard preload 70,179 us; first post-preload query 33 us; repeated query P95 16,700 ns; process peak WS 25,792,512 bytes |
+| 52626680728 | Common-word adapter and worker integration, T01–T05, synthetic word fixtures |
+| 52627904750 (0b3a4e5) | Full Windows regression and actual NAER workbook identity/schema inspection; last verified baseline |
+| 52638938200 (7d69bf1) | Full regression + pinned NAER compilation/verified-pack lookup pending at time of writing |
+
+Windows runner evidence is not a real Win11 desktop result or a production language quality metric. The last two NAER compilation attempts stopped at formatting, not corpus failures.
+
+## Service contract
+- Construct `ShardWorker::open` or `open_with_symbols` with independently approved digests and exclusive Registry; optionally attach approved common words with `with_words` before exposing readiness. Catalog/word/symbol combinations bind the snapshot generation; per-module dictionary IDs have their own generations.
+- Service-side optional `preload` is bounded to four character shards. False means capacity refusal, not corruption; retain lazy worker path. An error is not readiness. Common-word and symbol modules are separate resident modules. No filesystem access or SQLite in the TSF key callback.
+- `query_personalized` gives exact snapshots. `query_refined_personalized` adds shared Beam Search, bounded correction and related symbols before publication. Provider is query-local, keyed by module generation, at most ten weights. RefinedSnapshot.refinement_complete=false is a bounded fallback, not a fully searched result. Errors fail closed. No automatic correction commit.
+- Service owns monotonic revisions and session/focus/privacy policy. Bind each published snapshot to session and revision. Do not replace a published snapshot in place under the same revision; if a refined result changes candidate order, publish with a new valid revision and invalidate stale selection. Cancel/drop stale or ineligible results at publication and commit. Stable dictionary identity is not a wire authorization token.
+- Only reserve an item from the exact current CandidateSet; store the reservation service-side. Actual authenticated host Applied receipt plus matching initial/current CommitPolicy is required for Learning::confirm_reservation. No peer-supplied dictionary IDs, no retry of consumed reservation, no learning on Unknown/Sensitive/disabled/cancelled/indeterminate. Registry and SQLite backup histories must remain coupled.
+- Current host branch d63ba54e remains unsynchronized with this core work; integrate after approved P3.1 merge, do not activate the passive sink on the basis of these worker tests.
+
+## Remaining acceptance and release constraints
+- Pinned NAER workbook compilation, accepted/excluded reading counts and real pack lookups must pass. Official download page https://coct.naer.edu.tw/page.jsp?ID=41 explicitly labels TBCL 2026 and general frequency table CC BY (checked 2026-12-30), but does not state an exact license version in that notice. Preserve names, exact file hashes, attribution and transformation provenance. Do not mislabel data MIT, ship unreviewed derived packs or import the CC BY ND reference guides.
+- Original baseline scenarios must distinguish synthetic fixtures from real corpus ranking. Unihan coverage is not word accuracy. Actual CLDR alias data approval, calibrated frequency/accuracy, installer notices and target hardware remain open as appropriate to controlling gates.
+- Safe owned validated FST loader remains current. mmap/zero-copy is not delivered; explicit mapped backing, Windows fault isolation and memory measurement remain open. No weakened integrity checks or latency goal; no claim of P3.1 closure.
+- Full batch Gate and synchronization with main remain necessary. This handoff has no checkpoint trigger and does not advance the verified SHA or start a redundant CI job.
