@@ -5,7 +5,11 @@ use moxu_core::{
     lexicon::Mode,
     phonetic::{parse_dachen, pinyin_key},
 };
-use std::{fs::OpenOptions, io::{self, Read}, path::Path};
+use std::{
+    fs::OpenOptions,
+    io::{self, Read},
+    path::Path,
+};
 
 const MAX_CATALOG_BYTES: usize = 64 * 1024;
 const MAX_SHARDS: usize = 128;
@@ -37,9 +41,11 @@ fn mode_name(mode: Mode) -> &'static str {
 fn valid_key(mode: Mode, key: &str) -> bool {
     match mode {
         Mode::Pinyin => pinyin_key(key).is_some_and(|normalized| normalized == key),
-        Mode::Zhuyin => key.is_ascii()
-            && key.bytes().all(|b| !b.is_ascii_uppercase())
-            && parse_dachen(key).is_some(),
+        Mode::Zhuyin => {
+            key.is_ascii()
+                && key.bytes().all(|b| !b.is_ascii_uppercase())
+                && parse_dachen(key).is_some()
+        }
         _ => false,
     }
 }
@@ -55,10 +61,17 @@ impl Catalog {
             return Err(invalid());
         }
         let source_hash = parse_digest(
-            lines.next().and_then(|line| line.strip_prefix("source_sha256=")).ok_or_else(invalid)?,
+            lines
+                .next()
+                .and_then(|line| line.strip_prefix("source_sha256="))
+                .ok_or_else(invalid)?,
         )?;
-        let count: usize = lines.next().and_then(|line| line.strip_prefix("shards="))
-            .ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+        let count: usize = lines
+            .next()
+            .and_then(|line| line.strip_prefix("shards="))
+            .ok_or_else(invalid)?
+            .parse()
+            .map_err(|_| invalid())?;
         if !(1..=MAX_SHARDS).contains(&count) {
             return Err(invalid());
         }
@@ -73,7 +86,11 @@ impl Catalog {
             };
             let first_key = fields.next().ok_or_else(invalid)?;
             let last_key = fields.next().ok_or_else(invalid)?;
-            let rows: usize = fields.next().ok_or_else(invalid)?.parse().map_err(|_| invalid())?;
+            let rows: usize = fields
+                .next()
+                .ok_or_else(invalid)?
+                .parse()
+                .map_err(|_| invalid())?;
             let manifest_hash = parse_digest(fields.next().ok_or_else(invalid)?)?;
             if id != format!("{}-{index:04}", mode_name(mode))
                 || !valid_key(mode, first_key)
@@ -93,11 +110,18 @@ impl Catalog {
                 }
             }
             shards.push(Descriptor {
-                id: id.to_owned(), mode, first_key: first_key.to_owned(),
-                last_key: last_key.to_owned(), rows, manifest_hash,
+                id: id.to_owned(),
+                mode,
+                first_key: first_key.to_owned(),
+                last_key: last_key.to_owned(),
+                rows,
+                manifest_hash,
             });
         }
-        let catalog = Self { source_hash, shards };
+        let catalog = Self {
+            source_hash,
+            shards,
+        };
         if lines.next().is_some() || catalog.encode().as_bytes() != bytes {
             return Err(invalid());
         }
@@ -106,23 +130,39 @@ impl Catalog {
 
     fn encode(&self) -> String {
         use std::fmt::Write as _;
-        let mut out = format!("MXU1\nsource_sha256={}\nshards={}\n", hex(&self.source_hash), self.shards.len());
+        let mut out = format!(
+            "MXU1\nsource_sha256={}\nshards={}\n",
+            hex(&self.source_hash),
+            self.shards.len()
+        );
         for shard in &self.shards {
-            writeln!(&mut out, "{}\t{}\t{}\t{}\t{}\t{}",
-                shard.id, mode_name(shard.mode), shard.first_key, shard.last_key,
-                shard.rows, hex(&shard.manifest_hash)).expect("String write");
+            writeln!(
+                &mut out,
+                "{}\t{}\t{}\t{}\t{}\t{}",
+                shard.id,
+                mode_name(shard.mode),
+                shard.first_key,
+                shard.last_key,
+                shard.rows,
+                hex(&shard.manifest_hash)
+            )
+            .expect("String write");
         }
         out
     }
 
     pub fn load(root: &Path, approved_hash: Digest) -> io::Result<Self> {
         use std::os::windows::fs::OpenOptionsExt;
-        let file = OpenOptions::new().read(true).share_mode(1).open(root.join("catalog.mxu"))?;
+        let file = OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(root.join("catalog.mxu"))?;
         if !file.metadata()?.is_file() {
             return Err(invalid());
         }
         let mut bytes = Vec::new();
-        file.take(MAX_CATALOG_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        file.take(MAX_CATALOG_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
         Self::parse(approved_hash, &bytes)
     }
 
@@ -186,7 +226,13 @@ mod tests {
     fn approved_catalog_routes_and_checks_loaded_shard() {
         let root = std::env::temp_dir().join(format!("moxu-catalog-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
-        let pack = compile_indexed("pinyin\tming2\t\u{20001}\t0\n".as_bytes(), "1", "original-fixture", "MIT").unwrap();
+        let pack = compile_indexed(
+            "pinyin\tming2\t\u{20001}\t0\n".as_bytes(),
+            "1",
+            "original-fixture",
+            "MIT",
+        )
+        .unwrap();
         let manifest = pack.manifest.encode();
         let manifest_hash = sha256(manifest.as_bytes()).unwrap();
         let dir = root.join("pinyin-0000");
@@ -194,14 +240,21 @@ mod tests {
         std::fs::write(dir.join("manifest.mxr"), &manifest).unwrap();
         std::fs::write(dir.join("lexicon.mxd"), &pack.rows).unwrap();
         std::fs::write(dir.join("lexicon.mxf"), &pack.index).unwrap();
-        let text = format!("MXU1\nsource_sha256={}\nshards=1\npinyin-0000\tpinyin\tming2\tming2\t1\t{}\n", hex(&[7; 32]), hex(&manifest_hash));
+        let text = format!(
+            "MXU1\nsource_sha256={}\nshards=1\npinyin-0000\tpinyin\tming2\tming2\t1\t{}\n",
+            hex(&[7; 32]),
+            hex(&manifest_hash)
+        );
         std::fs::write(root.join("catalog.mxu"), &text).unwrap();
         let approved = sha256(text.as_bytes()).unwrap();
         let catalog = Catalog::load(&root, approved).unwrap();
         assert_eq!(catalog.source_hash(), [7; 32]);
         assert!(Catalog::load(&root, [0; 32]).is_err());
         assert!(catalog.route(Mode::Pinyin, "ming3").is_none());
-        let resource = catalog.load_for_key(&root, Mode::Pinyin, "ming2").unwrap().unwrap();
+        let resource = catalog
+            .load_for_key(&root, Mode::Pinyin, "ming2")
+            .unwrap()
+            .unwrap();
         let mut registry = Registry::provision(&root.join("registry")).unwrap();
         let engine = resource.activate(&mut registry, &[]).unwrap();
         let set = engine.query(NonZeroU64::new(1).unwrap(), "ming2", InputMode::Pinyin);
@@ -216,7 +269,8 @@ mod tests {
             assert!(Catalog::parse(sha256(bad.as_bytes()).unwrap(), bad.as_bytes()).is_err());
         }
         let bad_count = text.replace("\t1\t", "\t2\t");
-        let bad = Catalog::parse(sha256(bad_count.as_bytes()).unwrap(), bad_count.as_bytes()).unwrap();
+        let bad =
+            Catalog::parse(sha256(bad_count.as_bytes()).unwrap(), bad_count.as_bytes()).unwrap();
         assert!(bad.load_for_key(&root, Mode::Pinyin, "ming2").is_err());
         std::fs::write(dir.join("lexicon.mxf"), b"corrupt").unwrap();
         assert!(catalog.load_for_key(&root, Mode::Pinyin, "ming2").is_err());
