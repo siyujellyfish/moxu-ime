@@ -6,6 +6,7 @@
 
 pub mod symbols;
 pub mod unihan;
+pub mod unihan_catalog;
 
 use moxu_core::{
     lexicon::{Lexicon, MAX_INDEX_BYTES, MAX_RESOURCE_BYTES},
