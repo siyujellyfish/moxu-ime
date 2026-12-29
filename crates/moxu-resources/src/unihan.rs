@@ -122,7 +122,7 @@ fn normalize(reading: &str) -> Option<(String, u8)> {
 
 /// Convert ordinary Hanyu Pinyin orthography to canonical Dachen keys.
 /// Unsupported interjections/syllabic consonants are reported, not guessed.
-fn dachen(key: &str) -> Option<String> {
+pub(crate) fn dachen(key: &str) -> Option<String> {
     let (onset, rest) = if let Some(rest) = key.strip_prefix("zh") {
         ("ㄓ", rest)
     } else if let Some(rest) = key.strip_prefix("ch") {
