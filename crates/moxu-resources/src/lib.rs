@@ -4,6 +4,8 @@
 #![cfg(windows)]
 #![deny(unsafe_code)]
 
+pub mod symbols;
+
 use moxu_core::{
     lexicon::{Lexicon, MAX_INDEX_BYTES, MAX_RESOURCE_BYTES},
     snapshot::VersionedEngine,
