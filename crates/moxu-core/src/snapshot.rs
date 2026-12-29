@@ -218,19 +218,29 @@ pub fn exact_keys(raw: &str, mode: InputMode, layout: &ZhuyinLayout) -> Vec<Exac
     if mode != InputMode::Pinyin {
         if let Some(key) = layout.canonical(raw) {
             let fallback = toneless_dachen(&key).map(str::to_owned);
-            keys.push(ExactKey { mode: Mode::Zhuyin, key, fallback });
+            keys.push(ExactKey {
+                mode: Mode::Zhuyin,
+                key,
+                fallback,
+            });
         }
     }
     if mode != InputMode::Zhuyin {
         let key = raw.to_ascii_lowercase();
         let fallback = toneless_pinyin(&key).map(str::to_owned);
-        keys.push(ExactKey { mode: Mode::Pinyin, key, fallback });
+        keys.push(ExactKey {
+            mode: Mode::Pinyin,
+            key,
+            fallback,
+        });
     }
     keys
 }
 
 fn valid_raw(raw: &str) -> bool {
-    !raw.is_empty() && raw.len() <= 64 && raw.is_ascii()
+    !raw.is_empty()
+        && raw.len() <= 64
+        && raw.is_ascii()
         && !raw.bytes().any(|b| b.is_ascii_control())
 }
 
@@ -258,7 +268,9 @@ pub struct ExactQuery<'a> {
 /// Preserve dictionary generation + row; the snapshot stamp is independent.
 pub fn query_exact(query: ExactQuery<'_>) -> Result<CandidateSet, InvalidResource> {
     let mut result = CandidateSet {
-        stamp: query.stamp, items: Vec::new(), truncated: false,
+        stamp: query.stamp,
+        items: Vec::new(),
+        truncated: false,
     };
     if query.eligibility != Eligibility::Allowed || !valid_raw(query.raw) {
         return Ok(result);
@@ -269,59 +281,95 @@ pub fn query_exact(query: ExactQuery<'_>) -> Result<CandidateSet, InvalidResourc
     let mut generations = BTreeSet::new();
     for source in query.sources {
         if !generations.insert(source.generation)
-            || source.personalization.is_some_and(|scores| scores.generation != source.generation)
+            || source
+                .personalization
+                .is_some_and(|scores| scores.generation != source.generation)
         {
             return Err(InvalidResource);
         }
     }
     for key in exact_keys(query.raw, query.mode, query.layout) {
-        let exact = query.sources.iter().any(|source| {
-            source.lexicon.lookup_page(key.mode, &key.key, 0, 1).total != 0
-        });
-        let lookup = if exact { &key.key } else { key.fallback.as_ref().unwrap_or(&key.key) };
-        let origin = if key.mode == Mode::Zhuyin { Origin::Zhuyin } else { Origin::Pinyin };
+        let exact = query
+            .sources
+            .iter()
+            .any(|source| source.lexicon.lookup_page(key.mode, &key.key, 0, 1).total != 0);
+        let lookup = if exact {
+            &key.key
+        } else {
+            key.fallback.as_ref().unwrap_or(&key.key)
+        };
+        let origin = if key.mode == Mode::Zhuyin {
+            Origin::Zhuyin
+        } else {
+            Origin::Pinyin
+        };
         for source in query.sources {
             let mut offset = 0;
             loop {
                 let page = source.lexicon.lookup_page(
-                    key.mode, lookup, offset, MAX_SNAPSHOT_CANDIDATES - offset,
+                    key.mode,
+                    lookup,
+                    offset,
+                    MAX_SNAPSHOT_CANDIDATES - offset,
                 );
                 for row in page.entries {
                     let id = NonZeroU32::new(source.lexicon.entry_id(row).ok_or(InvalidResource)?)
                         .ok_or(InvalidResource)?;
-                    let bonus = source.personalization
-                        .and_then(|scores| scores.boosts.get(&id.get())).copied().unwrap_or(0);
+                    let bonus = source
+                        .personalization
+                        .and_then(|scores| scores.boosts.get(&id.get()))
+                        .copied()
+                        .unwrap_or(0);
                     result.items.push(Item {
                         candidate: Candidate {
-                            surface: row.surface.clone(), origin, matched_key: lookup.to_owned(),
-                            score: u64::from(row.score) + u64::from(bonus), edit_cost: 0,
+                            surface: row.surface.clone(),
+                            origin,
+                            matched_key: lookup.to_owned(),
+                            score: u64::from(row.score) + u64::from(bonus),
+                            edit_cost: 0,
                         },
-                        dictionary_id: Some(DictionaryId { generation: source.generation, row: id }),
+                        dictionary_id: Some(DictionaryId {
+                            generation: source.generation,
+                            row: id,
+                        }),
                     });
                 }
                 match page.next_offset {
                     Some(next) if next < MAX_SNAPSHOT_CANDIDATES => offset = next,
-                    Some(_) => { result.truncated = true; break; }
+                    Some(_) => {
+                        result.truncated = true;
+                        break;
+                    }
                     None => break,
                 }
             }
         }
     }
     result.items.sort_unstable_by(|a, b| {
-        b.candidate.score.cmp(&a.candidate.score)
+        b.candidate
+            .score
+            .cmp(&a.candidate.score)
             .then_with(|| a.candidate.origin.cmp(&b.candidate.origin))
             .then_with(|| a.candidate.surface.cmp(&b.candidate.surface))
-            .then_with(|| a.dictionary_id.map(|id| (id.generation, id.row))
-                .cmp(&b.dictionary_id.map(|id| (id.generation, id.row))))
+            .then_with(|| {
+                a.dictionary_id
+                    .map(|id| (id.generation, id.row))
+                    .cmp(&b.dictionary_id.map(|id| (id.generation, id.row)))
+            })
     });
     let mut seen = BTreeSet::from([query.raw.to_owned()]);
-    result.items.retain(|item| seen.insert(item.candidate.surface.clone()));
+    result
+        .items
+        .retain(|item| seen.insert(item.candidate.surface.clone()));
     result.truncated |= result.items.len() >= MAX_SNAPSHOT_CANDIDATES;
     result.items.truncate(MAX_SNAPSHOT_CANDIDATES - 1);
     result.items.push(Item {
         candidate: Candidate {
-            surface: query.raw.to_owned(), origin: Origin::Literal,
-            matched_key: query.raw.to_owned(), score: 0, edit_cost: 0,
+            surface: query.raw.to_owned(),
+            origin: Origin::Literal,
+            matched_key: query.raw.to_owned(),
+            score: 0,
+            edit_cost: 0,
         },
         dictionary_id: None,
     });
@@ -486,29 +534,72 @@ mod tests {
         let b = Lexicon::from_tsv("pinyin\tming4\t名\t99\npinyin\tming4\t命\t90").unwrap();
         let one = NonZeroU32::new(1).unwrap();
         let two = NonZeroU32::new(2).unwrap();
-        let stamp = Stamp { generation: NonZeroU32::new(9).unwrap(), revision: revision(3) };
+        let stamp = Stamp {
+            generation: NonZeroU32::new(9).unwrap(),
+            revision: revision(3),
+        };
         let layout = ZhuyinLayout::default();
-        let row = NonZeroU32::new(b.entry_id(b.lookup(Mode::Pinyin, "ming4", 1)[0]).unwrap()).unwrap();
+        let row =
+            NonZeroU32::new(b.entry_id(b.lookup(Mode::Pinyin, "ming4", 1)[0]).unwrap()).unwrap();
         let weights = Personalization::new(two, [(row, 10)]).unwrap();
         let sources = [
-            ExactSource { generation: one, lexicon: &a, personalization: None },
-            ExactSource { generation: two, lexicon: &b, personalization: Some(&weights) },
+            ExactSource {
+                generation: one,
+                lexicon: &a,
+                personalization: None,
+            },
+            ExactSource {
+                generation: two,
+                lexicon: &b,
+                personalization: Some(&weights),
+            },
         ];
-        let query = |eligibility| query_exact(ExactQuery {
-            stamp, raw: "MING4", mode: InputMode::Pinyin, layout: &layout, eligibility, sources: &sources,
-        });
+        let query = |eligibility| {
+            query_exact(ExactQuery {
+                stamp,
+                raw: "MING4",
+                mode: InputMode::Pinyin,
+                layout: &layout,
+                eligibility,
+                sources: &sources,
+            })
+        };
         let set = query(Eligibility::Allowed).unwrap();
         let page = set.page(stamp, 0, 9).unwrap();
-        assert_eq!(page.items.iter().map(|item| item.candidate().surface.as_str()).collect::<Vec<_>>(), ["名", "命", "MING4"]);
-        assert_eq!(page.items[0].dictionary_id(), Some(DictionaryId { generation: two, row }));
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|item| item.candidate().surface.as_str())
+                .collect::<Vec<_>>(),
+            ["名", "命", "MING4"]
+        );
+        assert_eq!(
+            page.items[0].dictionary_id(),
+            Some(DictionaryId {
+                generation: two,
+                row
+            })
+        );
         assert_eq!(page.items[1].dictionary_id().unwrap().generation, one);
         let selected = set.reserve(stamp, 0).unwrap();
         assert_eq!(selected.stamp().generation.get(), 9);
         assert_eq!(selected.item().dictionary_id().unwrap().generation, two);
         let denied = query(Eligibility::Sensitive).unwrap();
         assert_eq!(denied.page(stamp, 0, 9).unwrap().total, 0);
-        let wrong = [ExactSource { generation: one, lexicon: &a, personalization: Some(&weights) }];
-        assert!(query_exact(ExactQuery { stamp, raw: "ming4", mode: InputMode::Pinyin, layout: &layout, eligibility: Eligibility::Allowed, sources: &wrong }).is_err());
+        let wrong = [ExactSource {
+            generation: one,
+            lexicon: &a,
+            personalization: Some(&weights),
+        }];
+        assert!(query_exact(ExactQuery {
+            stamp,
+            raw: "ming4",
+            mode: InputMode::Pinyin,
+            layout: &layout,
+            eligibility: Eligibility::Allowed,
+            sources: &wrong
+        })
+        .is_err());
     }
 
     #[test]

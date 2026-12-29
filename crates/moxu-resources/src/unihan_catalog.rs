@@ -248,7 +248,10 @@ impl ShardWorker {
         let catalog = Catalog::load(root, approved_catalog)?;
         let generation = registry.register(approved_catalog)?;
         Ok(Self {
-            root: root.to_owned(), catalog, generation, registry,
+            root: root.to_owned(),
+            catalog,
+            generation,
+            registry,
             cache: VecDeque::new(),
         })
     }
@@ -274,7 +277,11 @@ impl ShardWorker {
         }
         let resource = Catalog::load_descriptor(&self.root, descriptor)?;
         let generation = self.registry.register(descriptor.manifest_hash)?;
-        self.cache.push_back(Cached { index, resource, generation });
+        self.cache.push_back(Cached {
+            index,
+            resource,
+            generation,
+        });
         Ok(())
     }
 
@@ -295,8 +302,10 @@ impl ShardWorker {
             for key in exact_keys(raw, mode, layout) {
                 for value in std::iter::once(key.key.as_str()).chain(key.fallback.as_deref()) {
                     if let Some(index) = self.catalog.shards.iter().position(|shard| {
-                        shard.mode == key.mode && valid_key(key.mode, value)
-                            && shard.first_key.as_str() <= value && value <= shard.last_key.as_str()
+                        shard.mode == key.mode
+                            && valid_key(key.mode, value)
+                            && shard.first_key.as_str() <= value
+                            && value <= shard.last_key.as_str()
                     }) {
                         required.insert(index);
                     }
@@ -308,7 +317,9 @@ impl ShardWorker {
         }
         // Touch all required hits first so loading missing shards cannot
         // evict a required source that has not been touched yet.
-        let hits: Vec<_> = required.iter().copied()
+        let hits: Vec<_> = required
+            .iter()
+            .copied()
             .filter(|index| self.cache.iter().any(|entry| entry.index == *index))
             .collect();
         for index in hits {
@@ -317,20 +328,31 @@ impl ShardWorker {
         for &index in &required {
             self.ensure(index)?;
         }
-        let sources: Vec<_> = self.cache.iter()
+        let sources: Vec<_> = self
+            .cache
+            .iter()
             .filter(|entry| required.contains(&entry.index))
             .map(|entry| ExactSource {
                 generation: entry.generation,
                 lexicon: entry.resource.lexicon.as_ref(),
                 personalization: None,
-            }).collect();
+            })
+            .collect();
         if sources.len() != required.len() {
             return Err(invalid());
         }
         query_exact(ExactQuery {
-            stamp: Stamp { generation: self.generation, revision },
-            raw, mode, layout, eligibility, sources: &sources,
-        }).map_err(|_| invalid())
+            stamp: Stamp {
+                generation: self.generation,
+                revision,
+            },
+            raw,
+            mode,
+            layout,
+            eligibility,
+            sources: &sources,
+        })
+        .map_err(|_| invalid())
     }
 }
 
@@ -408,7 +430,10 @@ mod tests {
             ("pinyin", "ang", "昂", 1),
             ("pinyin", "i", "\u{20001}", 20),
             ("zhuyin", "i", "喔", 10),
-        ].into_iter().enumerate() {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let id = format!("{mode}-{index:04}");
             let dir = root.join(&id);
             std::fs::create_dir(&dir).unwrap();
@@ -418,7 +443,12 @@ mod tests {
             std::fs::write(dir.join("manifest.mxr"), &manifest).unwrap();
             std::fs::write(dir.join("lexicon.mxd"), &pack.rows).unwrap();
             std::fs::write(dir.join("lexicon.mxf"), &pack.index).unwrap();
-            writeln!(&mut text, "{id}\t{mode}\t{key}\t{key}\t1\t{}", hex(&sha256(manifest.as_bytes()).unwrap())).unwrap();
+            writeln!(
+                &mut text,
+                "{id}\t{mode}\t{key}\t{key}\t1\t{}",
+                hex(&sha256(manifest.as_bytes()).unwrap())
+            )
+            .unwrap();
         }
         std::fs::write(root.join("catalog.mxu"), &text).unwrap();
         let approved = sha256(text.as_bytes()).unwrap();
@@ -427,13 +457,23 @@ mod tests {
         let mut worker = ShardWorker::open(&root, approved, registry).unwrap();
         let layout = ZhuyinLayout::default();
         let rev = |value| NonZeroU64::new(value).unwrap();
-        let denied = worker.query(rev(1), "i", InputMode::Auto, &layout, Eligibility::Unknown).unwrap();
+        let denied = worker
+            .query(rev(1), "i", InputMode::Auto, &layout, Eligibility::Unknown)
+            .unwrap();
         assert_eq!(denied.page(denied.stamp(), 0, 9).unwrap().total, 0);
         assert_eq!(worker.cached_shards(), 0);
-        let set = worker.query(rev(2), "i", InputMode::Auto, &layout, Eligibility::Allowed).unwrap();
+        let set = worker
+            .query(rev(2), "i", InputMode::Auto, &layout, Eligibility::Allowed)
+            .unwrap();
         let stamp = set.stamp();
         let page = set.page(stamp, 0, 9).unwrap();
-        assert_eq!(page.items.iter().map(|item| item.candidate().surface.as_str()).collect::<Vec<_>>(), ["\u{20001}", "喔", "i"]);
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|item| item.candidate().surface.as_str())
+                .collect::<Vec<_>>(),
+            ["\u{20001}", "喔", "i"]
+        );
         let first = page.items[0].dictionary_id().unwrap();
         let second = page.items[1].dictionary_id().unwrap();
         assert_eq!(first.row, second.row);
@@ -443,25 +483,49 @@ mod tests {
         let path = root.join("pinyin-0004/lexicon.mxf");
         let original = std::fs::read(&path).unwrap();
         std::fs::write(&path, b"corrupt").unwrap();
-        let hit = worker.query(rev(3), "i", InputMode::Auto, &layout, Eligibility::Allowed).unwrap();
-        assert_eq!(hit.page(hit.stamp(), 0, 9).unwrap().items[0].dictionary_id(), Some(first));
+        let hit = worker
+            .query(rev(3), "i", InputMode::Auto, &layout, Eligibility::Allowed)
+            .unwrap();
+        assert_eq!(
+            hit.page(hit.stamp(), 0, 9).unwrap().items[0].dictionary_id(),
+            Some(first)
+        );
         for (index, key) in ["a", "ai", "an", "ang"].into_iter().enumerate() {
-            worker.query(rev(index as u64 + 4), key, InputMode::Pinyin, &layout, Eligibility::Allowed).unwrap();
+            worker
+                .query(
+                    rev(index as u64 + 4),
+                    key,
+                    InputMode::Pinyin,
+                    &layout,
+                    Eligibility::Allowed,
+                )
+                .unwrap();
             assert!(worker.cached_shards() <= MAX_CACHED_SHARDS);
         }
-        assert!(worker.query(rev(8), "i", InputMode::Auto, &layout, Eligibility::Allowed).is_err());
+        assert!(worker
+            .query(rev(8), "i", InputMode::Auto, &layout, Eligibility::Allowed)
+            .is_err());
         std::fs::write(&path, original).unwrap();
-        let reloaded = worker.query(rev(9), "i", InputMode::Auto, &layout, Eligibility::Allowed).unwrap();
-        assert_eq!(reloaded.page(reloaded.stamp(), 0, 9).unwrap().items[0].dictionary_id(), Some(first));
+        let reloaded = worker
+            .query(rev(9), "i", InputMode::Auto, &layout, Eligibility::Allowed)
+            .unwrap();
+        assert_eq!(
+            reloaded.page(reloaded.stamp(), 0, 9).unwrap().items[0].dictionary_id(),
+            Some(first)
+        );
         assert!(set.reserve(reloaded.stamp(), 0).is_none());
         drop(worker);
         let registry = Registry::open(&registry_path).unwrap();
         let mut reopened = ShardWorker::open(&root, approved, registry).unwrap();
-        let again = reopened.query(rev(10), "i", InputMode::Auto, &layout, Eligibility::Allowed).unwrap();
+        let again = reopened
+            .query(rev(10), "i", InputMode::Auto, &layout, Eligibility::Allowed)
+            .unwrap();
         assert_eq!(again.stamp().generation, stamp.generation);
-        assert_eq!(again.page(again.stamp(), 0, 9).unwrap().items[0].dictionary_id(), Some(first));
+        assert_eq!(
+            again.page(again.stamp(), 0, 9).unwrap().items[0].dictionary_id(),
+            Some(first)
+        );
         drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
     }
-
 }
