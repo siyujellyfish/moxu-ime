@@ -1,8 +1,15 @@
 //! Reviewed word pronunciations joined with an independent word-frequency table.
 //! The normalized inputs are not a parser for any uninspected provider workbook.
 use crate::{invalid, unihan::dachen};
-use moxu_core::{lexicon::{Lexicon, MAX_RESOURCE_BYTES}, phonetic::pinyin_key};
-use std::{collections::{BTreeMap, BTreeSet}, fmt::Write as _, io};
+use moxu_core::{
+    lexicon::{Lexicon, MAX_RESOURCE_BYTES},
+    phonetic::pinyin_key,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+    io,
+};
 
 pub const MAX_SOURCE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_WORD_ROWS: usize = 25_000;
@@ -20,13 +27,17 @@ pub struct Stats {
 }
 
 fn lines(text: &str) -> impl Iterator<Item = &str> {
-    text.lines().filter(|line| !line.is_empty() && !line.starts_with('#'))
+    text.lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
 }
 
 fn pair(line: &str) -> io::Result<(&str, &str)> {
     let (word, value) = line.split_once('\t').ok_or_else(invalid)?;
-    if word.is_empty() || word.len() > 256 || word.chars().any(|ch| ch.is_control() || ch.is_whitespace())
-        || value.is_empty() || value.contains('\t')
+    if word.is_empty()
+        || word.len() > 256
+        || word.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        || value.is_empty()
+        || value.contains('\t')
     {
         return Err(invalid());
     }
@@ -36,7 +47,11 @@ fn pair(line: &str) -> io::Result<(&str, &str)> {
 /// Integer logarithmic weight, monotone in an observed count. This is a
 /// provisional heuristic, not a calibrated probability or TBCL level.
 fn weight(count: u64) -> u32 {
-    if count == 0 { 0 } else { 100 + 32 * count.ilog2() }
+    if count == 0 {
+        0
+    } else {
+        100 + 32 * count.ilog2()
+    }
 }
 
 /// Input A: word TAB explicitly reviewed lowercase numbered pinyin syllables
@@ -59,7 +74,10 @@ pub fn import(pronunciations: &str, frequencies: &str) -> io::Result<(String, St
             return Err(invalid());
         }
     }
-    let mut stats = Stats { frequency_rows: counts.len(), ..Stats::default() };
+    let mut stats = Stats {
+        frequency_rows: counts.len(),
+        ..Stats::default()
+    };
     let mut readings = BTreeSet::new();
     let mut words = BTreeSet::new();
     let mut rows = BTreeMap::new();
@@ -92,15 +110,23 @@ pub fn import(pronunciations: &str, frequencies: &str) -> io::Result<(String, St
         }
         // Do not silently align erhua, abbreviations or non-Han mixed readings.
         if syllables != word.chars().count()
-            || [pinyin.len(), pinyin_toned.len(), zhuyin.len(), zhuyin_toned.len()]
-                .into_iter().any(|len| len > MAX_RAW)
+            || [
+                pinyin.len(),
+                pinyin_toned.len(),
+                zhuyin.len(),
+                zhuyin_toned.len(),
+            ]
+            .into_iter()
+            .any(|len| len > MAX_RAW)
         {
             return Err(invalid());
         }
         let score = weight(counts.get(word).copied().unwrap_or(0));
         for (mode, key) in [
-            ("pinyin", pinyin), ("pinyin", pinyin_toned),
-            ("zhuyin", zhuyin), ("zhuyin", zhuyin_toned),
+            ("pinyin", pinyin),
+            ("pinyin", pinyin_toned),
+            ("zhuyin", zhuyin),
+            ("zhuyin", zhuyin_toned),
         ] {
             rows.insert((mode, key, word), score);
         }
@@ -111,7 +137,10 @@ pub fn import(pronunciations: &str, frequencies: &str) -> io::Result<(String, St
     }
     stats.pronunciations = readings.len();
     stats.words = words.len();
-    stats.words_with_frequency = words.iter().filter(|word| counts.contains_key(**word)).count();
+    stats.words_with_frequency = words
+        .iter()
+        .filter(|word| counts.contains_key(**word))
+        .count();
     stats.index_rows = rows.len();
     let mut output = String::new();
     for ((mode, key, word), score) in rows {
@@ -132,10 +161,18 @@ mod tests {
 
     #[test]
     fn reviewed_word_rows_join_counts_and_preserve_polyphony() {
-        let readings = "銀行\tyin2 hang2\n行為\txing2 wei2\n行\thang2\n行\txing2\n名字\tming2 zi4\n";
+        let readings =
+            "銀行\tyin2 hang2\n行為\txing2 wei2\n行\thang2\n行\txing2\n名字\tming2 zi4\n";
         let counts = "銀行\t128\n行為\t64\n行\t16\n";
         let (text, stats) = import(readings, counts).unwrap();
-        assert_eq!((stats.pronunciations, stats.words, stats.words_with_frequency), (5, 4, 3));
+        assert_eq!(
+            (
+                stats.pronunciations,
+                stats.words,
+                stats.words_with_frequency
+            ),
+            (5, 4, 3)
+        );
         let reversed = readings.lines().rev().collect::<Vec<_>>().join("\n");
         assert_eq!(import(&reversed, counts).unwrap(), (text.clone(), stats));
         let lex = Lexicon::from_tsv(&text).unwrap();
@@ -150,8 +187,17 @@ mod tests {
             assert_eq!(lex.lookup(mode, key, 1)[0].surface, expected);
         }
         assert_eq!(lex.lookup(Mode::Pinyin, "ming2zi4", 1)[0].score, 0);
-        assert!(lex.lookup(Mode::Pinyin, "yinhang", 1)[0].score > lex.lookup(Mode::Pinyin, "xingwei", 1)[0].score);
-        for bad in ["銀行\tyin hang", "銀行\tyin2", "銀行\tyin2  hang2", "行\txyz2", "行\txing2\n行\txing2"] {
+        assert!(
+            lex.lookup(Mode::Pinyin, "yinhang", 1)[0].score
+                > lex.lookup(Mode::Pinyin, "xingwei", 1)[0].score
+        );
+        for bad in [
+            "銀行\tyin hang",
+            "銀行\tyin2",
+            "銀行\tyin2  hang2",
+            "行\txyz2",
+            "行\txing2\n行\txing2",
+        ] {
             assert!(import(bad, counts).is_err());
         }
         assert!(import(readings, "銀行\t1\n銀行\t2").is_err());

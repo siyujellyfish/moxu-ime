@@ -234,8 +234,8 @@ impl Catalog {
 
 const MAX_CACHED_SHARDS: usize = 4;
 const MAX_REFINEMENT_LOADS: usize = 4;
-// Four resident shards, up to four extra cold loads, one symbol module.
-const MAX_QUERY_WEIGHTS: usize = 9;
+// Four resident shards, four extra cold loads, symbols and common words.
+const MAX_QUERY_WEIGHTS: usize = 10;
 
 pub type WeightProvider<'a> = dyn FnMut(NonZeroU32) -> io::Result<Option<Personalization>> + 'a;
 
@@ -267,7 +267,7 @@ impl QueryWeights<'_, '_> {
     }
 }
 
-struct Symbols {
+struct Module {
     generation: NonZeroU32,
     resource: VerifiedResource,
 }
@@ -305,7 +305,8 @@ pub struct ShardWorker {
     generation: NonZeroU32,
     registry: Registry,
     cache: VecDeque<Cached>,
-    symbols: Option<Symbols>,
+    symbols: Option<Module>,
+    words: Option<Module>,
 }
 
 impl ShardWorker {
@@ -319,6 +320,7 @@ impl ShardWorker {
             registry,
             cache: VecDeque::new(),
             symbols: None,
+            words: None,
         })
     }
 
@@ -345,11 +347,49 @@ impl ShardWorker {
         identity.extend_from_slice(&approved_catalog);
         identity.extend_from_slice(&approved_symbols);
         worker.generation = worker.registry.register(sha256(&identity)?)?;
-        worker.symbols = Some(Symbols {
+        worker.symbols = Some(Module {
             generation,
             resource,
         });
         Ok(worker)
+    }
+
+    /// Attach one independently approved, bounded phonetic word module
+    /// at service startup. Consume self so a failed load cannot be reused.
+    /// Existing character-shard and symbol identities remain unchanged.
+    pub fn with_words(mut self, root: &Path, approved_words: Digest) -> io::Result<Self> {
+        if self.words.is_some() {
+            return Err(invalid());
+        }
+        let resource = VerifiedResource::load_dir(root, approved_words)?;
+        if resource.lexicon.entries().count() == 0
+            || resource.lexicon.entries().any(|row| {
+                !matches!(row.mode, Mode::Pinyin | Mode::Zhuyin)
+                    || row.key.len() > 64
+                    || !row.key.is_ascii()
+                    || match row.mode {
+                        Mode::Pinyin => !row.key.bytes().all(|b| b.is_ascii_lowercase() || matches!(b, b'1'..=b'5')),
+                        Mode::Zhuyin => ZhuyinLayout::default().canonical(&row.key).as_deref() != Some(row.key.as_str()),
+                        _ => true,
+                    }
+            })
+            || self.catalog.shards.iter().any(|shard| shard.manifest_hash == approved_words)
+        {
+            return Err(invalid());
+        }
+        let generation = self.registry.register(approved_words)?;
+        let mut identity = b"MXU1+words-v1\0".to_vec();
+        identity.extend_from_slice(&sha256(self.catalog.encode().as_bytes())?);
+        if let Some(symbols) = &self.symbols {
+            identity.push(1);
+            identity.extend_from_slice(&symbols.resource.manifest_hash);
+        } else {
+            identity.push(0);
+        }
+        identity.extend_from_slice(&approved_words);
+        self.generation = self.registry.register(sha256(&identity)?)?;
+        self.words = Some(Module { generation, resource });
+        Ok(self)
     }
 
     pub fn generation(&self) -> NonZeroU32 {
@@ -425,35 +465,43 @@ impl ShardWorker {
         loads: &mut usize,
         weights: &mut QueryWeights<'_, '_>,
     ) -> Result<Vec<(String, u64)>, LookupFailure> {
-        let Some(index) = self.catalog.shards.iter().position(|shard| {
+        let mut postings = Vec::new();
+        if let Some(words) = &self.words {
+            if words.resource.lexicon.lookup_page(mode, key, 0, 1).total != 0 {
+                weights.ensure(words.generation).map_err(LookupFailure::Io)?;
+                postings.extend(ExactSource {
+                    generation: words.generation,
+                    lexicon: words.resource.lexicon.as_ref(),
+                    personalization: weights.get(words.generation),
+                }.beam_postings(mode, key).map_err(|_| LookupFailure::Io(invalid()))?);
+            }
+        }
+        if let Some(index) = self.catalog.shards.iter().position(|shard| {
             shard.mode == mode
                 && valid_key(mode, key)
                 && shard.first_key.as_str() <= key
                 && key <= shard.last_key.as_str()
-        }) else {
-            return Ok(Vec::new());
-        };
-        if !self.cache.iter().any(|entry| entry.index == index) {
-            if *loads == MAX_REFINEMENT_LOADS {
-                return Err(LookupFailure::Budget);
+        }) {
+            if !self.cache.iter().any(|entry| entry.index == index) {
+                if *loads == MAX_REFINEMENT_LOADS {
+                    return Err(LookupFailure::Budget);
+                }
+                *loads += 1;
             }
-            *loads += 1;
+            self.ensure(index).map_err(LookupFailure::Io)?;
+            let entry = self.cache.back().ok_or_else(|| LookupFailure::Io(invalid()))?;
+            weights.ensure(entry.generation).map_err(LookupFailure::Io)?;
+            postings.extend(ExactSource {
+                generation: entry.generation,
+                lexicon: entry.resource.lexicon.as_ref(),
+                personalization: weights.get(entry.generation),
+            }.beam_postings(mode, key).map_err(|_| LookupFailure::Io(invalid()))?);
         }
-        self.ensure(index).map_err(LookupFailure::Io)?;
-        let entry = self
-            .cache
-            .back()
-            .ok_or_else(|| LookupFailure::Io(invalid()))?;
-        weights
-            .ensure(entry.generation)
-            .map_err(LookupFailure::Io)?;
-        ExactSource {
-            generation: entry.generation,
-            lexicon: entry.resource.lexicon.as_ref(),
-            personalization: weights.get(entry.generation),
-        }
-        .beam_postings(mode, key)
-        .map_err(|_| LookupFailure::Io(invalid()))
+        postings.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut seen = BTreeSet::new();
+        postings.retain(|(word, _)| seen.insert(word.clone()));
+        postings.truncate(4);
+        Ok(postings)
     }
 
     // Load the complete Zhuyin search scope, or do not offer correction.
@@ -502,7 +550,10 @@ impl ShardWorker {
         {
             weights.ensure(entry.generation)?;
         }
-        let sources: Vec<_> = self
+        if let Some(words) = &self.words {
+            weights.ensure(words.generation)?;
+        }
+        let mut sources: Vec<_> = self
             .cache
             .iter()
             .filter(|entry| required.contains(&entry.index))
@@ -514,6 +565,13 @@ impl ShardWorker {
             .collect();
         if sources.len() != required.len() {
             return Err(invalid());
+        }
+        if let Some(words) = &self.words {
+            sources.push(ExactSource {
+                generation: words.generation,
+                lexicon: words.resource.lexicon.as_ref(),
+                personalization: weights.get(words.generation),
+            });
         }
         refine_correction(candidates, mode, layout, &sources).map_err(|_| invalid())
     }
@@ -684,7 +742,17 @@ impl ShardWorker {
         {
             weights.ensure(entry.generation)?;
         }
-        let sources: Vec<_> = self
+        let word_source = self.words.as_ref().filter(|words| {
+            eligibility == Eligibility::Allowed && exact_keys(raw, mode, layout).iter().any(|key| {
+                std::iter::once(key.key.as_str()).chain(key.fallback.as_deref()).any(|value| {
+                    words.resource.lexicon.lookup_page(key.mode, value, 0, 1).total != 0
+                })
+            })
+        });
+        if let Some(words) = word_source {
+            weights.ensure(words.generation)?;
+        }
+        let mut sources: Vec<_> = self
             .cache
             .iter()
             .filter(|entry| required.contains(&entry.index))
@@ -696,6 +764,13 @@ impl ShardWorker {
             .collect();
         if sources.len() != required.len() {
             return Err(invalid());
+        }
+        if let Some(words) = word_source {
+            sources.push(ExactSource {
+                generation: words.generation,
+                lexicon: words.resource.lexicon.as_ref(),
+                personalization: weights.get(words.generation),
+            });
         }
         query_exact(ExactQuery {
             stamp: Stamp {
@@ -1027,6 +1102,29 @@ mod tests {
             .items
             .iter()
             .all(|item| item.candidate().origin != moxu_core::input::Origin::Correction));
+        let words_path = root.join("words");
+        std::fs::create_dir(&words_path).unwrap();
+        let (rows, _) = crate::words::import("安安\tan1 an1\n", "安安\t128\n").unwrap();
+        let pack = compile_indexed(rows.as_bytes(), "1", "original-fixture", "MIT").unwrap();
+        let manifest = pack.manifest.encode();
+        let word_hash = sha256(manifest.as_bytes()).unwrap();
+        std::fs::write(words_path.join("manifest.mxr"), &manifest).unwrap();
+        std::fs::write(words_path.join("lexicon.mxd"), &pack.rows).unwrap();
+        std::fs::write(words_path.join("lexicon.mxf"), &pack.index).unwrap();
+        let original_generation = reopened.generation();
+        let mut reopened = reopened.with_words(&words_path, word_hash).unwrap();
+        assert_ne!(reopened.generation(), original_generation);
+        let exact = reopened.query(rev(18), "an1an1", InputMode::Pinyin, &layout, Eligibility::Allowed).unwrap();
+        let page = exact.page(exact.stamp(), 0, 9).unwrap();
+        assert_eq!(page.items[0].candidate().surface, "安安");
+        let word_id = page.items[0].dictionary_id().unwrap();
+        assert_ne!(word_id.generation, exact.stamp().generation);
+        let refined = reopened.query_refined(rev(19), "ananan", InputMode::Pinyin, &layout, Eligibility::Allowed, options()).unwrap();
+        assert!(refined.refinement_complete);
+        let page = refined.candidates.page(refined.candidates.stamp(), 0, 9).unwrap();
+        assert!(page.items.iter().any(|item| item.candidate().surface == "安安安"));
+        let denied = reopened.query_personalized(rev(20), "anan", InputMode::Pinyin, &layout, Eligibility::Sensitive, &mut |_| panic!("denied query consulted scores")).unwrap();
+        assert_eq!(denied.page(denied.stamp(), 0, 9).unwrap().total, 0);
         drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
     }
