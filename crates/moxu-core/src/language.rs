@@ -31,7 +31,9 @@ impl Context {
         if words.len() > 2 || !words.iter().all(|word| valid_word(word)) {
             return None;
         }
-        Some(Self { words: words.iter().map(|word| (*word).to_owned()).collect() })
+        Some(Self {
+            words: words.iter().map(|word| (*word).to_owned()).collect(),
+        })
     }
 
     fn push(&mut self, word: &str) {
@@ -42,7 +44,9 @@ impl Context {
     }
 
     fn copy(&self) -> Self {
-        Self { words: self.words.clone() }
+        Self {
+            words: self.words.clone(),
+        }
     }
 }
 
@@ -59,13 +63,23 @@ impl ContextModel {
             return Err(InvalidResource);
         }
         let mut weights = BTreeMap::new();
-        for line in text.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {
+        for line in text
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        {
             let mut fields: Vec<_> = line.split('\t').collect();
             if !(3..=4).contains(&fields.len()) {
                 return Err(InvalidResource);
             }
-            let score: u32 = fields.pop().ok_or(InvalidResource)?.parse().map_err(|_| InvalidResource)?;
-            if score > MAX_BONUS || !fields.iter().all(|word| valid_word(word)) || weights.len() >= MAX_MODEL_ROWS {
+            let score: u32 = fields
+                .pop()
+                .ok_or(InvalidResource)?
+                .parse()
+                .map_err(|_| InvalidResource)?;
+            if score > MAX_BONUS
+                || !fields.iter().all(|word| valid_word(word))
+                || weights.len() >= MAX_MODEL_ROWS
+            {
                 return Err(InvalidResource);
             }
             let words = fields.into_iter().map(str::to_owned).collect();
@@ -124,7 +138,11 @@ pub(crate) fn decode(
     let lower = raw.to_ascii_lowercase();
     let mut beams: Vec<Vec<Hypothesis>> = (0..=raw.len()).map(|_| Vec::new()).collect();
     beams[0].push(Hypothesis {
-        text: String::new(), score: 0, words: 0, mask: 0, context: context.copy(),
+        text: String::new(),
+        score: 0,
+        words: 0,
+        mask: 0,
+        context: context.copy(),
     });
     let mut expansions = 0;
     for start in 0..raw.len() {
@@ -132,24 +150,40 @@ pub(crate) fn decode(
             continue;
         }
         let parents = std::mem::take(&mut beams[start]);
-        for (end, dest) in beams.iter_mut().enumerate().take((start + MAX_SPAN).min(raw.len()) + 1).skip(start + 1) {
+        for (end, dest) in beams
+            .iter_mut()
+            .enumerate()
+            .take((start + MAX_SPAN).min(raw.len()) + 1)
+            .skip(start + 1)
+        {
             let part = &lower[start..end];
             let physical = &raw[start..end];
             let zhuyin = layout.canonical(physical);
             let mut edges = Vec::new();
             for (kind, mask, key) in [
-                (Mode::Zhuyin, 1, zhuyin.as_deref().filter(|_| mode != InputMode::Pinyin)),
+                (
+                    Mode::Zhuyin,
+                    1,
+                    zhuyin.as_deref().filter(|_| mode != InputMode::Pinyin),
+                ),
                 (Mode::Pinyin, 2, (mode != InputMode::Zhuyin).then_some(part)),
             ] {
                 let Some(key) = key else { continue };
                 let mut rows = lexicon.lookup(kind, key, MAX_POSTINGS);
                 if rows.is_empty() {
-                    let fallback = if kind == Mode::Zhuyin { toneless_dachen(key) } else { toneless_pinyin(key) };
+                    let fallback = if kind == Mode::Zhuyin {
+                        toneless_dachen(key)
+                    } else {
+                        toneless_pinyin(key)
+                    };
                     if let Some(key) = fallback {
                         rows = lexicon.lookup(kind, key, MAX_POSTINGS);
                     }
                 }
-                edges.extend(rows.into_iter().map(|row| (row.surface.as_str(), u64::from(row.score), mask)));
+                edges.extend(
+                    rows.into_iter()
+                        .map(|row| (row.surface.as_str(), u64::from(row.score), mask)),
+                );
             }
             if mode == InputMode::Auto && english.contains(part) {
                 // Conservative heuristic; not a corpus-derived English weight.
@@ -173,7 +207,13 @@ pub(crate) fn decode(
                     });
                 }
             }
-            dest.sort_unstable_by(|a,b| b.score.cmp(&a.score).then_with(|| a.words.cmp(&b.words)).then_with(|| a.text.cmp(&b.text)).then_with(|| a.mask.cmp(&b.mask)));
+            dest.sort_unstable_by(|a, b| {
+                b.score
+                    .cmp(&a.score)
+                    .then_with(|| a.words.cmp(&b.words))
+                    .then_with(|| a.text.cmp(&b.text))
+                    .then_with(|| a.mask.cmp(&b.mask))
+            });
             let mut counts = [0; 8];
             let mut seen = BTreeSet::new();
             dest.retain(|h| {
@@ -187,9 +227,21 @@ pub(crate) fn decode(
         }
     }
     let mut masks = BTreeSet::new();
-    beams.pop().unwrap_or_default().into_iter()
-        .filter(|h| h.words > 1 && h.mask & 3 != 0 && (h.mask.count_ones() > 1 || !model.is_empty()) && masks.insert(h.mask))
-        .map(|h| Decoded { text: h.text, score: h.score, mask: h.mask })
+    beams
+        .pop()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|h| {
+            h.words > 1
+                && h.mask & 3 != 0
+                && (h.mask.count_ones() > 1 || !model.is_empty())
+                && masks.insert(h.mask)
+        })
+        .map(|h| Decoded {
+            text: h.text,
+            score: h.score,
+            mask: h.mask,
+        })
         .collect()
 }
 

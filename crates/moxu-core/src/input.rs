@@ -348,7 +348,8 @@ impl Engine {
                             surface: entry.surface.clone(),
                             origin,
                             matched_key: lookup_key.to_owned(),
-                            score: u64::from(entry.score) + self.language_model.bonus(context, &entry.surface),
+                            score: u64::from(entry.score)
+                                + self.language_model.bonus(context, &entry.surface),
                             edit_cost: 0,
                         },
                         row: self.lexicon.entry_id(entry),
@@ -379,14 +380,28 @@ impl Engine {
             }
         }
         if mode == InputMode::Auto || !self.language_model.is_empty() {
-            for path in language::decode(&self.lexicon, &self.layout, &self.english, &self.language_model, context, raw, mode) {
+            for path in language::decode(
+                &self.lexicon,
+                &self.layout,
+                &self.english,
+                &self.language_model,
+                context,
+                raw,
+                mode,
+            ) {
                 let origin = match path.mask {
                     1 => Origin::Zhuyin,
                     2 => Origin::Pinyin,
                     _ => Origin::Mixed,
                 };
                 out.push(RankedCandidate {
-                    candidate: Candidate { surface: path.text, origin, matched_key: raw.to_owned(), score: path.score, edit_cost: 0 },
+                    candidate: Candidate {
+                        surface: path.text,
+                        origin,
+                        matched_key: raw.to_owned(),
+                        score: path.score,
+                        edit_cost: 0,
+                    },
                     row: None,
                 });
             }
@@ -648,10 +663,17 @@ mod tests {
         let model = ContextModel::from_tsv("光\t明\t50\n天\t雨\t10").unwrap();
         let e = Engine::new(lex, &["hello"]).with_language_model(model);
         let mixed = e.candidates("au/Hello", InputMode::Auto);
-        assert!(mixed.iter().any(|c| c.surface == "命Hello" && c.origin == Origin::Mixed));
+        assert!(mixed
+            .iter()
+            .any(|c| c.surface == "命Hello" && c.origin == Origin::Mixed));
         let both = e.candidates("au/ming", InputMode::Auto);
-        assert!(both.iter().any(|c| c.surface == "命名" && c.origin == Origin::Mixed));
-        assert!(e.candidates("au/Hello", InputMode::Zhuyin).iter().all(|c| c.origin != Origin::Mixed));
+        assert!(both
+            .iter()
+            .any(|c| c.surface == "命名" && c.origin == Origin::Mixed));
+        assert!(e
+            .candidates("au/Hello", InputMode::Zhuyin)
+            .iter()
+            .all(|c| c.origin != Origin::Mixed));
         assert_eq!(e.candidates("Hello", InputMode::Auto)[0].surface, "Hello");
         let context = Context::from_words(&["光"]).unwrap();
         let (ranked, _) = e.ranked_with_context("ming", InputMode::Pinyin, 16, &context);

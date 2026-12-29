@@ -100,15 +100,29 @@ impl VersionedEngine {
 
     /// Context may only be supplied for an explicitly eligible session.
     /// The caller must discard it on a focus or eligibility change.
-    pub fn query_with_context(&self, revision: NonZeroU64, raw: &str, mode: InputMode, context: &Context, eligibility: Eligibility) -> CandidateSet {
+    pub fn query_with_context(
+        &self,
+        revision: NonZeroU64,
+        raw: &str,
+        mode: InputMode,
+        context: &Context,
+        eligibility: Eligibility,
+    ) -> CandidateSet {
         if eligibility != Eligibility::Allowed {
             return self.finish_query(revision, Vec::new(), false);
         }
-        let (ranked, truncated) = self.engine.ranked_with_context(raw, mode, MAX_SNAPSHOT_CANDIDATES, context);
+        let (ranked, truncated) =
+            self.engine
+                .ranked_with_context(raw, mode, MAX_SNAPSHOT_CANDIDATES, context);
         self.finish_query(revision, ranked, truncated)
     }
 
-    fn finish_query(&self, revision: NonZeroU64, ranked: Vec<crate::input::RankedCandidate>, truncated: bool) -> CandidateSet {
+    fn finish_query(
+        &self,
+        revision: NonZeroU64,
+        ranked: Vec<crate::input::RankedCandidate>,
+        truncated: bool,
+    ) -> CandidateSet {
         let items = ranked
             .into_iter()
             .map(|entry| Item {
