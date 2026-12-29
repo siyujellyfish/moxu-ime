@@ -161,13 +161,29 @@ jobs:
             Expand-Archive -LiteralPath $zip -DestinationPath $tmp
             $data = Join-Path $tmp 'Unihan_Readings.txt'
             if ((Get-FileHash -LiteralPath $data -Algorithm SHA256).Hash -ne '575e69c9ad85a4737a889a4f94cbd987042a90a1a6cc16dd3f4ed995c715b17c') { throw 'data hash mismatch' }
-            cargo build -p moxu-core --example unihan_scale --release --locked
-            if ($LASTEXITCODE -ne 0) { throw 'scale build failed' }
-            $exe = (Resolve-Path 'target/release/examples/unihan_scale.exe').Path
-            $binary = Join-Path $tmp 'unihan.mxd'
-            & $exe compile $data $binary
-            if ($LASTEXITCODE -ne 0) { throw 'scale compile failed' }
-            $p = Start-Process -FilePath $exe -ArgumentList @('benchmark', ('"' + $binary + '"')) -NoNewWindow -PassThru
+            # Inspect the exact pinned source header; no automatic distribution approval.
+            Get-Content -LiteralPath $data -TotalCount 20 | ForEach-Object { Write-Output "SOURCE_HEADER: $_" }
+            cargo build -p moxu-resources --bin import_unihan --example unihan_catalog_scale --release --locked
+            if ($LASTEXITCODE -ne 0) { throw 'formal resource build failed' }
+            $stage = Join-Path $tmp 'formal'
+            $sourceHash = (Get-FileHash -LiteralPath $data -Algorithm SHA256).Hash.ToLowerInvariant()
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & target/release/import_unihan.exe $data $sourceHash 'unicode-17.0.0' 'Unicode-3.0' $stage
+            if ($LASTEXITCODE -ne 0) { throw 'formal import failed' }
+            Write-Output "formal_compile_ms=$($clock.ElapsedMilliseconds)"
+            $catalogHash = (Get-FileHash -LiteralPath (Join-Path $stage 'catalog.mxu') -Algorithm SHA256).Hash.ToLowerInvariant()
+            $rows = 0L
+            foreach ($line in (Get-Content -LiteralPath (Join-Path $stage 'catalog.mxu') | Select-Object -Skip 3)) {
+              $fields = $line.Split("`t")
+              if ($fields.Length -ne 6) { throw 'invalid catalog row' }
+              $rows += [long]$fields[4]
+              $manifest = Join-Path (Join-Path $stage $fields[0]) 'manifest.mxr'
+              if ((Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash.ToLowerInvariant() -cne $fields[5]) { throw 'manifest hash mismatch' }
+            }
+            Write-Output "independent_catalog_sha256=$catalogHash catalog_rows=$rows"
+            $exe = (Resolve-Path 'target/release/examples/unihan_catalog_scale.exe').Path
+            $registry = Join-Path $tmp 'registry'
+            $p = Start-Process -FilePath $exe -ArgumentList @(('"' + $stage + '"'), $catalogHash, $sourceHash, ('"' + $registry + '"')) -NoNewWindow -PassThru
             $peakWS = 0L
             $peakPrivate = 0L
             $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -185,7 +201,7 @@ jobs:
             $p.WaitForExit()
             if ($p.ExitCode -ne 0) { throw 'scale benchmark failed' }
             Write-Output "benchmark_peak_ws_bytes=$peakWS sampled_peak_private_bytes=$peakPrivate"
-            Write-Output 'Pinned Unihan FST scale regression: PASS'
+            Write-Output 'Pinned Unicode formal catalog scale regression: PASS'
           } finally {
             Remove-Item -LiteralPath $tmp -Recurse -Force
           }

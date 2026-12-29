@@ -1,0 +1,147 @@
+//! Explicit resource milestone only: verify actual compiled shards and
+//! measure the production-facing worker, not the historical single trie.
+use moxu_core::{
+    input::{Eligibility, InputMode},
+    lexicon::Mode,
+    phonetic::ZhuyinLayout,
+    snapshot::CandidateSet,
+};
+use moxu_resources::{
+    parse_digest,
+    unihan_catalog::{Catalog, ShardWorker},
+    Registry,
+};
+use std::{num::NonZeroU64, path::Path, time::Instant};
+
+fn contains(set: &CandidateSet, expected: &str) -> bool {
+    let mut offset = 0;
+    loop {
+        let Some(page) = set.page(set.stamp(), offset, 64) else {
+            return false;
+        };
+        if page
+            .items
+            .iter()
+            .any(|item| item.candidate().surface == expected && item.dictionary_id().is_some())
+        {
+            return true;
+        }
+        offset += page.items.len();
+        if offset >= page.total || page.items.is_empty() {
+            return false;
+        }
+    }
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() != 4 {
+        return Err("usage: unihan_catalog_scale ROOT CATALOG_SHA SOURCE_SHA NEW_REGISTRY".into());
+    }
+    let root = Path::new(&args[0]);
+    let approved = parse_digest(args[1].to_str().ok_or("catalog digest")?)?;
+    let source = parse_digest(args[2].to_str().ok_or("source digest")?)?;
+    let catalog = Catalog::load(root, approved)?;
+    if catalog.source_hash() != source {
+        return Err("source identity mismatch".into());
+    }
+    let mut rows = 0;
+    let mut bytes = 0;
+    let mut supplementary = None;
+    for shard in catalog.descriptors() {
+        let start = Instant::now();
+        let resource = catalog
+            .load_for_key(root, shard.mode, &shard.first_key)?
+            .ok_or("first key not routed")?;
+        drop(resource);
+        let dir = root.join(&shard.id);
+        let size = std::fs::metadata(dir.join("lexicon.mxd"))?.len()
+            + std::fs::metadata(dir.join("lexicon.mxf"))?.len();
+        bytes += size;
+        rows += shard.rows;
+        println!(
+            "verified_shard={} rows={} binary_bytes={} validation_us={}",
+            shard.id,
+            shard.rows,
+            size,
+            start.elapsed().as_micros()
+        );
+        if supplementary.is_none() && shard.mode == Mode::Pinyin {
+            let tsv = std::fs::read_to_string(dir.join("source.tsv"))?;
+            for line in tsv.lines() {
+                let mut fields = line.split('\t');
+                let _ = fields.next();
+                let key = fields.next().ok_or("key")?;
+                let surface = fields.next().ok_or("surface")?;
+                if surface.chars().any(|ch| u32::from(ch) > 0xffff) {
+                    supplementary = Some((key.to_owned(), surface.to_owned()));
+                    break;
+                }
+            }
+        }
+    }
+    println!(
+        "verified_shards={} verified_rows={rows} binary_bytes={bytes}",
+        catalog.descriptors().len()
+    );
+    let registry = Registry::provision(Path::new(&args[3]))?;
+    let mut worker = ShardWorker::open(root, approved, registry)?;
+    let layout = ZhuyinLayout::default();
+    let mut revision = 0u64;
+    let mut query = |key: &str, mode| {
+        revision += 1;
+        worker.query(
+            NonZeroU64::new(revision).expect("positive revision"),
+            key,
+            mode,
+            &layout,
+            Eligibility::Allowed,
+        )
+    };
+    let cases = [
+        ("ming4", InputMode::Pinyin, "命"),
+        ("au/4", InputMode::Zhuyin, "命"),
+        ("jin1", InputMode::Pinyin, "今"),
+        ("rup ", InputMode::Zhuyin, "今"),
+        ("nv3", InputMode::Pinyin, "女"),
+        ("sm3", InputMode::Zhuyin, "女"),
+    ];
+    let start = Instant::now();
+    let first = query(cases[0].0, cases[0].1)?;
+    let cold_us = start.elapsed().as_micros();
+    if !contains(&first, cases[0].2) {
+        return Err("first lookup mismatch".into());
+    }
+    for (key, mode, expected) in cases {
+        if !contains(&query(key, mode)?, expected) {
+            return Err(format!("missing character {expected} for {key:?}").into());
+        }
+    }
+    let (key, surface) = supplementary.ok_or("no supplementary-plane row")?;
+    if !contains(&query(&key, InputMode::Pinyin)?, &surface)
+        || surface.encode_utf16().count() != 2
+    {
+        return Err("supplementary lookup mismatch".into());
+    }
+    let mut durations = Vec::with_capacity(600);
+    for _ in 0..100 {
+        for (key, mode, expected) in cases {
+            let start = Instant::now();
+            let set = query(key, mode)?;
+            durations.push(start.elapsed().as_nanos());
+            if !contains(&set, expected) {
+                return Err("repeated lookup mismatch".into());
+            }
+        }
+    }
+    durations.sort_unstable();
+    println!(
+        "first_query_us={cold_us} repeated_queries={} p50_ns={} p95_ns={} p99_ns={} supplementary_lookup=PASS",
+        durations.len(),
+        durations[299],
+        durations[569],
+        durations[593]
+    );
+    println!("Formal Unicode shard worker scale regression: PASS");
+    Ok(())
+}

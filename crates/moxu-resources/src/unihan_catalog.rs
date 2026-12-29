@@ -174,6 +174,11 @@ impl Catalog {
         Self::parse(approved_hash, &bytes)
     }
 
+    /// Read-only verified catalog inventory for resource validation.
+    pub fn descriptors(&self) -> &[Descriptor] {
+        &self.shards
+    }
+
     pub fn source_hash(&self) -> Digest {
         self.source_hash
     }
