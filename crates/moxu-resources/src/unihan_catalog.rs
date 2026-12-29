@@ -360,6 +360,43 @@ impl ShardWorker {
         self.cache.len()
     }
 
+    /// Optional service-start preloading, never called on a TSF key callback.
+    /// Load a whole mode only when it fits the existing cache count bound.
+    /// False leaves the cache untouched; an I/O error must prevent readiness.
+    /// Does not read input, learning scores or host/session information.
+    pub fn preload(&mut self, mode: InputMode) -> io::Result<bool> {
+        let required: Vec<_> = self
+            .catalog
+            .shards
+            .iter()
+            .enumerate()
+            .filter_map(|(index, shard)| {
+                let selected = match mode {
+                    InputMode::Auto => true,
+                    InputMode::Pinyin => shard.mode == Mode::Pinyin,
+                    InputMode::Zhuyin => shard.mode == Mode::Zhuyin,
+                    InputMode::English => false,
+                };
+                selected.then_some(index)
+            })
+            .collect();
+        if required.len() > MAX_CACHED_SHARDS {
+            return Ok(false);
+        }
+        let hits: Vec<_> = required
+            .iter()
+            .copied()
+            .filter(|index| self.cache.iter().any(|entry| entry.index == *index))
+            .collect();
+        for index in hits {
+            self.ensure(index)?;
+        }
+        for index in required {
+            self.ensure(index)?;
+        }
+        Ok(true)
+    }
+
     fn ensure(&mut self, index: usize) -> io::Result<()> {
         if let Some(position) = self.cache.iter().position(|entry| entry.index == index) {
             let entry = self.cache.remove(position).ok_or_else(invalid)?;
@@ -837,6 +874,15 @@ mod tests {
         drop(worker);
         let registry = Registry::open(&registry_path).unwrap();
         let mut reopened = ShardWorker::open(&root, approved, registry).unwrap();
+        assert!(!reopened.preload(InputMode::Auto).unwrap());
+        assert!(!reopened.preload(InputMode::Pinyin).unwrap());
+        assert_eq!(reopened.cached_shards(), 0);
+        assert!(reopened.preload(InputMode::English).unwrap());
+        assert_eq!(reopened.cached_shards(), 0);
+        assert!(reopened.preload(InputMode::Zhuyin).unwrap());
+        assert_eq!(reopened.cached_shards(), 2);
+        assert!(reopened.preload(InputMode::Zhuyin).unwrap());
+        assert_eq!(reopened.cached_shards(), 2);
         let again = reopened
             .query(rev(10), "i", InputMode::Auto, &layout, Eligibility::Allowed)
             .unwrap();

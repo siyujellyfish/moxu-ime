@@ -141,6 +141,32 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         durations[569],
         durations[593]
     );
+    // Reopen cold parsed cache with the same durable generation ledger.
+    drop(worker);
+    let registry = Registry::open(Path::new(&args[3]))?;
+    let mut worker = ShardWorker::open(root, approved, registry)?;
+    let start = Instant::now();
+    let loaded = worker.preload(InputMode::Auto)?;
+    let preload_us = start.elapsed().as_micros();
+    if !loaded || worker.cached_shards() != catalog.descriptors().len() {
+        return Err("pinned catalog no longer fits preload capacity".into());
+    }
+    let start = Instant::now();
+    let warmed = worker.query(
+        NonZeroU64::new(1).expect("positive revision"),
+        cases[0].0,
+        cases[0].1,
+        &layout,
+        Eligibility::Allowed,
+    )?;
+    let preloaded_query_us = start.elapsed().as_micros();
+    if !contains(&warmed, cases[0].2) || warmed.stamp().generation != first.stamp().generation {
+        return Err("preloaded result or generation mismatch".into());
+    }
+    println!(
+        "preload_us={preload_us} preloaded_shards={} preloaded_first_query_us={preloaded_query_us}",
+        worker.cached_shards()
+    );
     println!("Formal Unicode shard worker scale regression: PASS");
     Ok(())
 }
