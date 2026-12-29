@@ -150,6 +150,7 @@ fn benchmark(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     let lex = Lexicon::from_binary(&binary)?;
     drop(binary);
     println!("load_us={}", start.elapsed().as_micros());
+    println!("fst_index={:?}", lex.index_stats());
     let mut groups = BTreeMap::<String, usize>::new();
     for e in lex.entries() {
         *groups.entry(e.key.clone()).or_default() += 1;

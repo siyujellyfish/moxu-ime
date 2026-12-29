@@ -86,7 +86,9 @@ impl Index {
             let begin = postings.len();
             postings.extend(start..end);
             postings[begin..].sort_unstable_by(|&a, &b| {
-                entries[b].score.cmp(&entries[a].score)
+                entries[b]
+                    .score
+                    .cmp(&entries[a].score)
                     .then_with(|| entries[a].surface.cmp(&entries[b].surface))
             });
             groups.push(begin..postings.len());
@@ -103,8 +105,11 @@ impl Index {
         let mut states: Vec<State> = Vec::new();
         let mut arcs = Vec::new();
         for (id, node) in trie.into_iter().enumerate().rev() {
-            let edges: Vec<_> = node.edges.into_iter()
-                .map(|(byte, target)| (byte, mapping[target])).collect();
+            let edges: Vec<_> = node
+                .edges
+                .into_iter()
+                .map(|(byte, target)| (byte, mapping[target]))
+                .collect();
             let signature = (node.terminal, edges);
             if let Some(&state) = intern.get(&signature) {
                 mapping[id] = state;
@@ -113,14 +118,25 @@ impl Index {
             let start = arcs.len();
             let mut count = usize::from(node.terminal);
             for &(byte, target) in &signature.1 {
-                arcs.push(Arc { byte, target, skip: count });
-                count = count.checked_add(states[target].count).ok_or(InvalidResource)?;
+                arcs.push(Arc {
+                    byte,
+                    target,
+                    skip: count,
+                });
+                count = count
+                    .checked_add(states[target].count)
+                    .ok_or(InvalidResource)?;
                 if count > groups.len() {
                     return Err(InvalidResource);
                 }
             }
             let state = states.len();
-            states.push(State { start, len: arcs.len() - start, count, terminal: node.terminal });
+            states.push(State {
+                start,
+                len: arcs.len() - start,
+                count,
+                terminal: node.terminal,
+            });
             intern.insert(signature, state);
             mapping[id] = state;
         }
@@ -128,18 +144,34 @@ impl Index {
         if states[root].count != groups.len() {
             return Err(InvalidResource);
         }
-        Ok(Self { root, states, arcs, groups, postings, trie_nodes })
+        Ok(Self {
+            root,
+            states,
+            arcs,
+            groups,
+            postings,
+            trie_nodes,
+        })
     }
 
     pub(crate) fn step(&self, cursor: Cursor, byte: u8) -> Option<Cursor> {
         let state = self.states[cursor.state];
         let edges = &self.arcs[state.start..state.start + state.len];
         let edge = &edges[edges.binary_search_by_key(&byte, |arc| arc.byte).ok()?];
-        Some(Cursor { state: edge.target, rank: cursor.rank + edge.skip })
+        Some(Cursor {
+            state: edge.target,
+            rank: cursor.rank + edge.skip,
+        })
     }
 
     pub(crate) fn mode(&self, mode: Mode) -> Option<Cursor> {
-        self.step(Cursor { state: self.root, rank: 0 }, mode as u8)
+        self.step(
+            Cursor {
+                state: self.root,
+                rank: 0,
+            },
+            mode as u8,
+        )
     }
 
     pub(crate) fn find(&self, mode: Mode, key: &str) -> Option<Cursor> {

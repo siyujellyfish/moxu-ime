@@ -241,7 +241,9 @@ impl Lexicon {
         let Some(node) = self.node_for(mode, key) else {
             return Vec::new();
         };
-        self.index.exact(node).iter()
+        self.index
+            .exact(node)
+            .iter()
             .take(limit.min(MAX_RESULTS))
             .map(|&id| &self.entries[id])
             .collect()
@@ -382,9 +384,16 @@ mod tests {
         assert_eq!(stats.postings, 7);
         for mode in [Mode::Zhuyin, Mode::Pinyin, Mode::Translation, Mode::Symbol] {
             for key in ["a", "ab", "c", "cb", "cd", "x", "星", "星星"] {
-                let mut expected: Vec<_> = d.entries().filter(|e| e.mode == mode && e.key.starts_with(key)).collect();
-                expected.sort_unstable_by(|a, b| b.score.cmp(&a.score)
-                    .then_with(|| a.surface.cmp(&b.surface)).then_with(|| a.key.cmp(&b.key)));
+                let mut expected: Vec<_> = d
+                    .entries()
+                    .filter(|e| e.mode == mode && e.key.starts_with(key))
+                    .collect();
+                expected.sort_unstable_by(|a, b| {
+                    b.score
+                        .cmp(&a.score)
+                        .then_with(|| a.surface.cmp(&b.surface))
+                        .then_with(|| a.key.cmp(&b.key))
+                });
                 assert_eq!(d.prefix(mode, key, 64), expected);
                 expected.retain(|e| e.key == key);
                 assert_eq!(d.lookup(mode, key, 64), expected);
@@ -394,8 +403,10 @@ mod tests {
         assert_eq!(d.best_path(Mode::Pinyin, "abcb").unwrap().text, "甲丙");
         let rebuilt = Lexicon::from_binary(&d.to_binary()).unwrap();
         assert_eq!(rebuilt.index_stats(), stats);
-        assert_eq!(rebuilt.entry_id(rebuilt.lookup(Mode::Pinyin, "cb", 1)[0]),
-            d.entry_id(d.lookup(Mode::Pinyin, "cb", 1)[0]));
+        assert_eq!(
+            rebuilt.entry_id(rebuilt.lookup(Mode::Pinyin, "cb", 1)[0]),
+            d.entry_id(d.lookup(Mode::Pinyin, "cb", 1)[0])
+        );
         let empty = Lexicon::from_tsv("").unwrap();
         assert_eq!(empty.index_stats().groups, 0);
         assert!(empty.lookup(Mode::Pinyin, "a", 1).is_empty());
