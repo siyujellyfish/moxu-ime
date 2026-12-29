@@ -246,7 +246,10 @@ impl QueryWeights<'_, '_> {
                 return Err(invalid());
             }
             let weights = (self.provider)(generation)?;
-            if weights.as_ref().is_some_and(|value| value.generation() != generation) {
+            if weights
+                .as_ref()
+                .is_some_and(|value| value.generation() != generation)
+            {
                 return Err(invalid());
             }
             self.values.insert(generation, weights);
@@ -317,12 +320,19 @@ impl ShardWorker {
     /// Bind an independently approved symbol-only module into the catalog
     /// identity. Changing either approved digest invalidates old stamps.
     pub fn open_with_symbols(
-        root: &Path, approved_catalog: Digest, registry: Registry,
-        symbol_root: &Path, approved_symbols: Digest,
+        root: &Path,
+        approved_catalog: Digest,
+        registry: Registry,
+        symbol_root: &Path,
+        approved_symbols: Digest,
     ) -> io::Result<Self> {
         let mut worker = Self::open(root, approved_catalog, registry)?;
         let resource = VerifiedResource::load_dir(symbol_root, approved_symbols)?;
-        if resource.lexicon.entries().any(|row| row.mode != Mode::Symbol) {
+        if resource
+            .lexicon
+            .entries()
+            .any(|row| row.mode != Mode::Symbol)
+        {
             return Err(invalid());
         }
         let generation = worker.registry.register(approved_symbols)?;
@@ -330,7 +340,10 @@ impl ShardWorker {
         identity.extend_from_slice(&approved_catalog);
         identity.extend_from_slice(&approved_symbols);
         worker.generation = worker.registry.register(sha256(&identity)?)?;
-        worker.symbols = Some(Symbols { generation, resource });
+        worker.symbols = Some(Symbols {
+            generation,
+            resource,
+        });
         Ok(worker)
     }
 
@@ -389,12 +402,16 @@ impl ShardWorker {
             .cache
             .back()
             .ok_or_else(|| LookupFailure::Io(invalid()))?;
-        weights.ensure(entry.generation).map_err(LookupFailure::Io)?;
+        weights
+            .ensure(entry.generation)
+            .map_err(LookupFailure::Io)?;
         ExactSource {
             generation: entry.generation,
             lexicon: entry.resource.lexicon.as_ref(),
             personalization: weights.get(entry.generation),
-        }.beam_postings(mode, key).map_err(|_| LookupFailure::Io(invalid()))
+        }
+        .beam_postings(mode, key)
+        .map_err(|_| LookupFailure::Io(invalid()))
     }
 
     /// Worker-side bounded refinement across shards. Cold loads are capped
@@ -410,7 +427,11 @@ impl ShardWorker {
         options: WorkerRefinement<'_>,
     ) -> io::Result<RefinedSnapshot> {
         self.query_refined_personalized(
-            revision, raw, mode, layout, eligibility,
+            revision,
+            raw,
+            mode,
+            layout,
+            eligibility,
             (options, &mut |_| Ok(None)),
         )
     }
@@ -427,8 +448,12 @@ impl ShardWorker {
         eligibility: Eligibility,
         (options, provider): (WorkerRefinement<'_>, &mut WeightProvider<'_>),
     ) -> io::Result<RefinedSnapshot> {
-        let mut weights = QueryWeights { provider, values: BTreeMap::new() };
-        let mut candidates = self.query_weighted(revision, raw, mode, layout, eligibility, &mut weights)?;
+        let mut weights = QueryWeights {
+            provider,
+            values: BTreeMap::new(),
+        };
+        let mut candidates =
+            self.query_weighted(revision, raw, mode, layout, eligibility, &mut weights)?;
         let mut loads = 0;
         let completed = refine_exact(
             &mut candidates,
@@ -446,17 +471,24 @@ impl ShardWorker {
             Err(LookupFailure::Budget) => false,
             Err(LookupFailure::Io(error)) => return Err(error),
         };
-        if refinement_complete && eligibility == Eligibility::Allowed && mode != InputMode::English {
+        if refinement_complete && eligibility == Eligibility::Allowed && mode != InputMode::English
+        {
             if let Some(symbols) = &self.symbols {
                 // Do not consult learning for an empty/literal-only query.
-                let page = candidates.page(candidates.stamp(), 0, 2).ok_or_else(invalid)?;
+                let page = candidates
+                    .page(candidates.stamp(), 0, 2)
+                    .ok_or_else(invalid)?;
                 if page.total > 1 {
                     weights.ensure(symbols.generation)?;
-                    expand_related_symbols(&mut candidates, ExactSource {
-                        generation: symbols.generation,
-                        lexicon: symbols.resource.lexicon.as_ref(),
-                        personalization: weights.get(symbols.generation),
-                    }).map_err(|_| invalid())?;
+                    expand_related_symbols(
+                        &mut candidates,
+                        ExactSource {
+                            generation: symbols.generation,
+                            lexicon: symbols.resource.lexicon.as_ref(),
+                            personalization: weights.get(symbols.generation),
+                        },
+                    )
+                    .map_err(|_| invalid())?;
                 }
             }
         }
@@ -490,7 +522,10 @@ impl ShardWorker {
         eligibility: Eligibility,
         provider: &mut WeightProvider<'_>,
     ) -> io::Result<CandidateSet> {
-        let mut weights = QueryWeights { provider, values: BTreeMap::new() };
+        let mut weights = QueryWeights {
+            provider,
+            values: BTreeMap::new(),
+        };
         self.query_weighted(revision, raw, mode, layout, eligibility, &mut weights)
     }
 
@@ -534,7 +569,11 @@ impl ShardWorker {
         for &index in &required {
             self.ensure(index)?;
         }
-        for entry in self.cache.iter().filter(|entry| required.contains(&entry.index)) {
+        for entry in self
+            .cache
+            .iter()
+            .filter(|entry| required.contains(&entry.index))
+        {
             weights.ensure(entry.generation)?;
         }
         let sources: Vec<_> = self

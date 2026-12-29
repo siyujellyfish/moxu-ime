@@ -257,28 +257,46 @@ pub struct ExactSource<'a> {
 
 impl ExactSource<'_> {
     fn validate(&self) -> Result<(), InvalidResource> {
-        if self.personalization.is_some_and(|weights| weights.generation != self.generation) {
+        if self
+            .personalization
+            .is_some_and(|weights| weights.generation != self.generation)
+        {
             return Err(InvalidResource);
         }
         Ok(())
     }
 
     fn boost(&self, row: u32) -> u64 {
-        u64::from(self.personalization.and_then(|weights| weights.boosts.get(&row)).copied().unwrap_or(0))
+        u64::from(
+            self.personalization
+                .and_then(|weights| weights.boosts.get(&row))
+                .copied()
+                .unwrap_or(0),
+        )
     }
 
     /// Bounded ranked postings for the shared beam. Personalization can
     /// promote any row inside the existing per-key snapshot search limit.
-    pub fn beam_postings(&self, mode: Mode, key: &str) -> Result<Vec<(String, u64)>, InvalidResource> {
+    pub fn beam_postings(
+        &self,
+        mode: Mode,
+        key: &str,
+    ) -> Result<Vec<(String, u64)>, InvalidResource> {
         self.validate()?;
         if self.personalization.is_none() {
-            return Ok(self.lexicon.lookup(mode, key, 4).into_iter()
-                .map(|row| (row.surface.clone(), u64::from(row.score))).collect());
+            return Ok(self
+                .lexicon
+                .lookup(mode, key, 4)
+                .into_iter()
+                .map(|row| (row.surface.clone(), u64::from(row.score)))
+                .collect());
         }
         let mut rows = Vec::new();
         let mut offset = 0;
         loop {
-            let page = self.lexicon.lookup_page(mode, key, offset, MAX_SNAPSHOT_CANDIDATES - offset);
+            let page =
+                self.lexicon
+                    .lookup_page(mode, key, offset, MAX_SNAPSHOT_CANDIDATES - offset);
             for row in page.entries {
                 let id = self.lexicon.entry_id(row).ok_or(InvalidResource)?;
                 rows.push((row.surface.as_str(), u64::from(row.score) + self.boost(id)));
@@ -289,7 +307,11 @@ impl ExactSource<'_> {
             }
         }
         rows.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-        Ok(rows.into_iter().take(4).map(|(word, score)| (word.to_owned(), score)).collect())
+        Ok(rows
+            .into_iter()
+            .take(4)
+            .map(|(word, score)| (word.to_owned(), score))
+            .collect())
     }
 }
 
@@ -505,11 +527,19 @@ pub fn refine_exact<E>(
 /// distinct keywords and four ranked symbols per keyword. Preserve literal
 /// position and exact row identities; the resource owner binds the stamp
 /// to the symbol module as well as the phonetic catalog.
-pub fn expand_related_symbols(set: &mut CandidateSet, source: ExactSource<'_>) -> Result<(), InvalidResource> {
+pub fn expand_related_symbols(
+    set: &mut CandidateSet,
+    source: ExactSource<'_>,
+) -> Result<(), InvalidResource> {
     source.validate()?;
     let mut keywords = BTreeSet::new();
     let mut related = Vec::new();
-    for parent in set.items.iter().filter(|item| matches!(item.candidate.origin, Origin::Zhuyin | Origin::Pinyin | Origin::Mixed)) {
+    for parent in set.items.iter().filter(|item| {
+        matches!(
+            item.candidate.origin,
+            Origin::Zhuyin | Origin::Pinyin | Origin::Mixed
+        )
+    }) {
         if !keywords.insert(parent.candidate.surface.as_str()) {
             continue;
         }
@@ -521,17 +551,28 @@ pub fn expand_related_symbols(set: &mut CandidateSet, source: ExactSource<'_>) -
         let mut candidates = Vec::new();
         let mut offset = 0;
         loop {
-            let page = source.lexicon.lookup_page(Mode::Symbol, &parent.candidate.surface, offset, MAX_SNAPSHOT_CANDIDATES - offset);
+            let page = source.lexicon.lookup_page(
+                Mode::Symbol,
+                &parent.candidate.surface,
+                offset,
+                MAX_SNAPSHOT_CANDIDATES - offset,
+            );
             for row in page.entries {
-                let id = NonZeroU32::new(source.lexicon.entry_id(row).ok_or(InvalidResource)?).ok_or(InvalidResource)?;
+                let id = NonZeroU32::new(source.lexicon.entry_id(row).ok_or(InvalidResource)?)
+                    .ok_or(InvalidResource)?;
                 candidates.push(Item {
                     candidate: Candidate {
-                        surface: row.surface.clone(), origin: Origin::Symbol,
+                        surface: row.surface.clone(),
+                        origin: Origin::Symbol,
                         matched_key: parent.candidate.matched_key.clone(),
-                        score: u64::from(row.score).min(parent.candidate.score) + source.boost(id.get()),
+                        score: u64::from(row.score).min(parent.candidate.score)
+                            + source.boost(id.get()),
                         edit_cost: 0,
                     },
-                    dictionary_id: Some(DictionaryId { generation: source.generation, row: id }),
+                    dictionary_id: Some(DictionaryId {
+                        generation: source.generation,
+                        row: id,
+                    }),
                 });
             }
             match page.next_offset {
@@ -539,25 +580,38 @@ pub fn expand_related_symbols(set: &mut CandidateSet, source: ExactSource<'_>) -
                 _ => break,
             }
         }
-        candidates.sort_unstable_by(|a,b| b.candidate.score.cmp(&a.candidate.score)
-            .then_with(|| a.candidate.surface.cmp(&b.candidate.surface)));
+        candidates.sort_unstable_by(|a, b| {
+            b.candidate
+                .score
+                .cmp(&a.candidate.score)
+                .then_with(|| a.candidate.surface.cmp(&b.candidate.surface))
+        });
         related.extend(candidates.into_iter().take(4));
     }
     if related.is_empty() {
         return Ok(());
     }
-    let Some(position) = set.items.iter().position(|item| item.candidate.origin == Origin::Literal) else {
+    let Some(position) = set
+        .items
+        .iter()
+        .position(|item| item.candidate.origin == Origin::Literal)
+    else {
         return Err(InvalidResource);
     };
     let literal = set.items.remove(position);
     let literal_first = position == 0;
     set.items.extend(related);
     // Stable sort preserves existing real-row tie ordering.
-    set.items.sort_by(|a,b| b.candidate.score.cmp(&a.candidate.score)
-        .then_with(|| a.candidate.origin.cmp(&b.candidate.origin))
-        .then_with(|| a.candidate.surface.cmp(&b.candidate.surface)));
+    set.items.sort_by(|a, b| {
+        b.candidate
+            .score
+            .cmp(&a.candidate.score)
+            .then_with(|| a.candidate.origin.cmp(&b.candidate.origin))
+            .then_with(|| a.candidate.surface.cmp(&b.candidate.surface))
+    });
     let mut seen = BTreeSet::from([literal.candidate.surface.clone()]);
-    set.items.retain(|item| seen.insert(item.candidate.surface.clone()));
+    set.items
+        .retain(|item| seen.insert(item.candidate.surface.clone()));
     set.truncated |= set.items.len() >= MAX_SNAPSHOT_CANDIDATES;
     set.items.truncate(MAX_SNAPSHOT_CANDIDATES - 1);
     if literal_first {
