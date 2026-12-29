@@ -42,70 +42,17 @@ route() {
 # Windows checkout may convert the single record to CRLF. Strip only
 # the line-ending CR; reject additional records or invalid fields.
 parse_baseline() {
-  local file="$1" line
+  local file="$1" line cr pattern
   local -a records=()
   base=""
   risk=interface
   [ -f "$file" ] || return 1
   mapfile -t records < "$file" || return 1
   [ "${#records[@]}" -eq 1 ] || return 1
-  line="${records[0]%
-  reset; route crates/moxu-core/src/input.rs
-  test "$core/$resources/$learning/$host/$service/$ui/$translation/$full" = true/false/false/false/false/false/false/false
-  route crates/moxu-resources/src/lib.rs
-  test "$core/$resources/$full" = true/true/false
-  reset; risk=interface; route crates/moxu-core/src/input.rs
-  test "$core/$learning/$host/$service/$resources" = true/true/true/true/false
-  reset; risk=internal; route crates/moxu-core/src/snapshot.rs
-  test "$core/$resources/$learning/$host/$service/$full" = true/true/true/true/true/false
-  reset; route spikes/settings/src/lib.rs
-  test "$ui/$core/$host" = true/false/false
-  reset; route docs/phase3/checkpoints/p3-core.md
-  test "$core/$full" = false/false
-  route .github/workflows/extended.yml
-  test "$full/$translation/$ui" = true/true/true
-  reset; route unknown/new.rs
-  test "$full/$core/$resources" = true/true/true
-  echo 'Zone routing representative cases: PASS'
-}
-self_test
-if [ "${1:-}" = --self-test ]; then exit 0; fi
-reset
-head="$(git rev-parse HEAD)"
-base=""
-risk=interface
-if [ "${REQUESTED_SCOPE:-full}" != auto ]; then
-  echo 'Full milestone validation requested'
-  all
-elif ! parse_baseline docs/phase3/validation-base.txt; then
-  echo 'Missing or malformed verified baseline record: full fallback'
-  all
-elif ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-  echo 'Verified baseline object unavailable: full fallback'
-  all
-elif ! git merge-base --is-ancestor "$base" "$head"; then
-  echo 'Verified baseline is not an ancestor: full fallback'
-  all
-else
-  diff_file="$(mktemp)"
-  trap 'rm -f "$diff_file"' EXIT
-  if git diff --name-only --no-renames -z "$base" "$head" > "$diff_file"; then
-    while IFS= read -r -d '' path; do
-      route "$path"
-    done < "$diff_file"
-  else
-    echo 'Unable to determine cumulative changes: full fallback'
-    all
-  fi
-fi
-if [ "${RESOURCE_SCALE:-false}" = true ]; then core=true; resources=true; fi
-echo "Validation scope: head=$head baseline=$base risk=$risk"
-for zone in full core resources learning host service ui translation; do
-  echo "$zone=${!zone}"
-  echo "$zone=${!zone}" >> "$GITHUB_OUTPUT"
-done
-\r'}"
-  if [[ "$line" =~ ^([0-9a-f]{40}|[0-9a-f]{64})\ (internal|interface)$ ]]; then
+  cr="$(printf '\r')"
+  line="${records[0]%"$cr"}"
+  pattern='^([0-9a-f]{40}|[0-9a-f]{64}) (internal|interface)$'
+  if [[ "$line" =~ $pattern ]]; then
     base="${BASH_REMATCH[1]}"
     risk="${BASH_REMATCH[2]}"
     return 0
@@ -150,19 +97,17 @@ reset
 head="$(git rev-parse HEAD)"
 base=""
 risk=interface
-extra=""
-if [ -f docs/phase3/validation-base.txt ]; then
-  read -r base risk extra < docs/phase3/validation-base.txt || true
-fi
 if [ "${REQUESTED_SCOPE:-full}" != auto ]; then
   echo 'Full milestone validation requested'
   all
-elif [[ ! "$base" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
-     [[ "$risk" != internal && "$risk" != interface ]] ||
-     [ -n "$extra" ] ||
-     ! git cat-file -e "$base^{commit}" 2>/dev/null ||
-     ! git merge-base --is-ancestor "$base" "$head"; then
-  echo 'Missing/invalid/non-ancestor verified baseline: full fallback'
+elif ! parse_baseline docs/phase3/validation-base.txt; then
+  echo 'Missing or malformed verified baseline record: full fallback'
+  all
+elif ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+  echo 'Verified baseline object unavailable: full fallback'
+  all
+elif ! git merge-base --is-ancestor "$base" "$head"; then
+  echo 'Verified baseline is not an ancestor: full fallback'
   all
 else
   diff_file="$(mktemp)"
