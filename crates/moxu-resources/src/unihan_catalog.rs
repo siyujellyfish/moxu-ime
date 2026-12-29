@@ -7,8 +7,8 @@ use moxu_core::{
     lexicon::Mode,
     phonetic::{parse_dachen, pinyin_key, ZhuyinLayout},
     snapshot::{
-        exact_keys, expand_related_symbols, needs_correction, query_exact, refine_correction, refine_exact, CandidateSet, ExactQuery,
-        ExactSource, Personalization, Refinement, Stamp,
+        exact_keys, expand_related_symbols, needs_correction, query_exact, refine_correction,
+        refine_exact, CandidateSet, ExactQuery, ExactSource, Personalization, Refinement, Stamp,
     },
 };
 use std::{
@@ -427,13 +427,19 @@ impl ShardWorker {
         if !needs_correction(candidates, mode, layout) {
             return Ok(true);
         }
-        let required: Vec<_> = self.catalog.shards.iter().enumerate()
+        let required: Vec<_> = self
+            .catalog
+            .shards
+            .iter()
+            .enumerate()
             .filter_map(|(index, shard)| (shard.mode == Mode::Zhuyin).then_some(index))
             .collect();
         if required.len() > MAX_CACHED_SHARDS {
             return Ok(false);
         }
-        let hits: Vec<_> = required.iter().copied()
+        let hits: Vec<_> = required
+            .iter()
+            .copied()
             .filter(|index| self.cache.iter().any(|entry| entry.index == *index))
             .collect();
         let misses = required.len() - hits.len();
@@ -447,16 +453,23 @@ impl ShardWorker {
         for &index in &required {
             self.ensure(index)?;
         }
-        for entry in self.cache.iter().filter(|entry| required.contains(&entry.index)) {
+        for entry in self
+            .cache
+            .iter()
+            .filter(|entry| required.contains(&entry.index))
+        {
             weights.ensure(entry.generation)?;
         }
-        let sources: Vec<_> = self.cache.iter()
+        let sources: Vec<_> = self
+            .cache
+            .iter()
             .filter(|entry| required.contains(&entry.index))
             .map(|entry| ExactSource {
                 generation: entry.generation,
                 lexicon: entry.resource.lexicon.as_ref(),
                 personalization: weights.get(entry.generation),
-            }).collect();
+            })
+            .collect();
         if sources.len() != required.len() {
             return Err(invalid());
         }
@@ -521,7 +534,8 @@ impl ShardWorker {
             Err(LookupFailure::Io(error)) => return Err(error),
         };
         if refinement_complete && eligibility == Eligibility::Allowed {
-            refinement_complete = self.correct(&mut candidates, mode, layout, &mut loads, &mut weights)?;
+            refinement_complete =
+                self.correct(&mut candidates, mode, layout, &mut loads, &mut weights)?;
         }
         if refinement_complete && eligibility == Eligibility::Allowed && mode != InputMode::English
         {
@@ -889,12 +903,24 @@ mod tests {
                 .total,
             0
         );
-        let typo = reopened.query_refined(rev(14), "ripu", InputMode::Zhuyin, &layout, Eligibility::Allowed, options()).unwrap();
+        let typo = reopened
+            .query_refined(
+                rev(14),
+                "ripu",
+                InputMode::Zhuyin,
+                &layout,
+                Eligibility::Allowed,
+                options(),
+            )
+            .unwrap();
         assert!(typo.refinement_complete);
         let page = typo.candidates.page(typo.candidates.stamp(), 0, 9).unwrap();
         let correction = &page.items[0];
         assert_eq!(correction.candidate().surface, "今");
-        assert_eq!(correction.candidate().origin, moxu_core::input::Origin::Correction);
+        assert_eq!(
+            correction.candidate().origin,
+            moxu_core::input::Origin::Correction
+        );
         assert_eq!(correction.candidate().edit_cost, 3);
         assert_eq!(correction.candidate().matched_key, "rup");
         let id = correction.dictionary_id().unwrap();
@@ -904,16 +930,52 @@ mod tests {
         let q = keys.iter().position(|&key| key == b'q').unwrap();
         keys.swap(r, q);
         let custom = ZhuyinLayout::from_keys(std::str::from_utf8(&keys).unwrap()).unwrap();
-        let typo = reopened.query_refined(rev(15), "qipu", InputMode::Zhuyin, &custom, Eligibility::Allowed, options()).unwrap();
+        let typo = reopened
+            .query_refined(
+                rev(15),
+                "qipu",
+                InputMode::Zhuyin,
+                &custom,
+                Eligibility::Allowed,
+                options(),
+            )
+            .unwrap();
         let page = typo.candidates.page(typo.candidates.stamp(), 0, 9).unwrap();
         assert_eq!(page.items[0].dictionary_id(), Some(id));
         assert_eq!(page.items[0].candidate().surface, "今");
-        let exact = reopened.query_refined(rev(16), "qup", InputMode::Zhuyin, &custom, Eligibility::Allowed, options()).unwrap();
-        let page = exact.candidates.page(exact.candidates.stamp(), 0, 9).unwrap();
-        assert_eq!(page.items[0].candidate().origin, moxu_core::input::Origin::Zhuyin);
-        let auto = reopened.query_refined(rev(17), "qipu", InputMode::Auto, &custom, Eligibility::Allowed, options()).unwrap();
+        let exact = reopened
+            .query_refined(
+                rev(16),
+                "qup",
+                InputMode::Zhuyin,
+                &custom,
+                Eligibility::Allowed,
+                options(),
+            )
+            .unwrap();
+        let page = exact
+            .candidates
+            .page(exact.candidates.stamp(), 0, 9)
+            .unwrap();
+        assert_eq!(
+            page.items[0].candidate().origin,
+            moxu_core::input::Origin::Zhuyin
+        );
+        let auto = reopened
+            .query_refined(
+                rev(17),
+                "qipu",
+                InputMode::Auto,
+                &custom,
+                Eligibility::Allowed,
+                options(),
+            )
+            .unwrap();
         let page = auto.candidates.page(auto.candidates.stamp(), 0, 9).unwrap();
-        assert!(page.items.iter().all(|item| item.candidate().origin != moxu_core::input::Origin::Correction));
+        assert!(page
+            .items
+            .iter()
+            .all(|item| item.candidate().origin != moxu_core::input::Origin::Correction));
         drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
     }

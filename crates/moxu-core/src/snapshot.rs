@@ -1,7 +1,10 @@
 //! Stable, UI-independent candidate snapshots over one immutable resource.
 //! The service must bind generation to a verified manifest and never reuse it.
 use crate::{
-    input::{correction_eligible, Candidate, CorrectionIndex, Eligibility, Engine, InputMode, Origin, MAX_SNAPSHOT_CANDIDATES},
+    input::{
+        correction_eligible, Candidate, CorrectionIndex, Eligibility, Engine, InputMode, Origin,
+        MAX_SNAPSHOT_CANDIDATES,
+    },
     language::{self, Context, ContextModel},
     lexicon::{InvalidResource, Lexicon, Mode},
     phonetic::{toneless_dachen, toneless_pinyin, ZhuyinLayout},
@@ -673,21 +676,33 @@ pub fn refine_correction(
                     .ok_or(InvalidResource)?;
                 items.push(Item {
                     candidate: Candidate {
-                        surface: row.surface.clone(), origin: Origin::Correction,
-                        matched_key: key.to_owned(), score: u64::from(row.score) + source.boost(id.get()),
+                        surface: row.surface.clone(),
+                        origin: Origin::Correction,
+                        matched_key: key.to_owned(),
+                        score: u64::from(row.score) + source.boost(id.get()),
                         edit_cost: cost,
                     },
-                    dictionary_id: Some(DictionaryId { generation: source.generation, row: id }),
+                    dictionary_id: Some(DictionaryId {
+                        generation: source.generation,
+                        row: id,
+                    }),
                 });
             }
         }
     }
-    items.sort_unstable_by(|a,b| a.candidate.edit_cost.cmp(&b.candidate.edit_cost)
-        .then_with(|| b.candidate.score.cmp(&a.candidate.score))
-        .then_with(|| a.candidate.surface.cmp(&b.candidate.surface))
-        .then_with(|| a.candidate.matched_key.cmp(&b.candidate.matched_key))
-        .then_with(|| a.dictionary_id.map(|id| (id.generation,id.row))
-            .cmp(&b.dictionary_id.map(|id| (id.generation,id.row)))));
+    items.sort_unstable_by(|a, b| {
+        a.candidate
+            .edit_cost
+            .cmp(&b.candidate.edit_cost)
+            .then_with(|| b.candidate.score.cmp(&a.candidate.score))
+            .then_with(|| a.candidate.surface.cmp(&b.candidate.surface))
+            .then_with(|| a.candidate.matched_key.cmp(&b.candidate.matched_key))
+            .then_with(|| {
+                a.dictionary_id
+                    .map(|id| (id.generation, id.row))
+                    .cmp(&b.dictionary_id.map(|id| (id.generation, id.row)))
+            })
+    });
     let mut seen = BTreeSet::from([set.items[0].candidate.surface.clone()]);
     items.retain(|item| seen.insert(item.candidate.surface.clone()));
     truncated |= items.len() >= MAX_SNAPSHOT_CANDIDATES;

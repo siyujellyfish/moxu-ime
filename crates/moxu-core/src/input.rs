@@ -129,7 +129,9 @@ fn distance(a: &str, b: &str) -> u16 {
 pub(crate) fn correction_eligible(raw: &str, layout: &ZhuyinLayout) -> bool {
     (2..=MAX_CORRECTION_KEY).contains(&raw.len())
         && raw.is_ascii()
-        && layout.canonical(raw).is_some_and(|key| parse_dachen(&key).is_none())
+        && layout
+            .canonical(raw)
+            .is_some_and(|key| parse_dachen(&key).is_none())
 }
 
 pub(crate) struct CorrectionIndex {
