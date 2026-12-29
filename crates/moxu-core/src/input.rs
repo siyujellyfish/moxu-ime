@@ -453,7 +453,9 @@ impl Engine {
                     }
                     // Personalization never outranks a lower physical edit cost.
                     out.sort_unstable_by(|a, b| {
-                        a.candidate.edit_cost.cmp(&b.candidate.edit_cost)
+                        a.candidate
+                            .edit_cost
+                            .cmp(&b.candidate.edit_cost)
                             .then_with(|| b.candidate.score.cmp(&a.candidate.score))
                             .then_with(|| a.candidate.surface.cmp(&b.candidate.surface))
                             .then_with(|| a.candidate.matched_key.cmp(&b.candidate.matched_key))

@@ -25,9 +25,15 @@ impl Scores {
         if generation.get() != self.generation || day != self.day {
             return Err(Error::Invalid);
         }
-        let rows = self.values.iter().map(|(&row, &boost)| {
-            NonZeroU32::new(row).map(|row| (row, boost)).ok_or(Error::Invalid)
-        }).collect::<Result<Vec<_>>>()?;
+        let rows = self
+            .values
+            .iter()
+            .map(|(&row, &boost)| {
+                NonZeroU32::new(row)
+                    .map(|row| (row, boost))
+                    .ok_or(Error::Invalid)
+            })
+            .collect::<Result<Vec<_>>>()?;
         Personalization::new(generation, rows).map_err(|_| Error::Invalid)
     }
 }
@@ -78,7 +84,10 @@ impl Learning {
         self.record(
             true,
             Context::Allowed,
-            CandidateId { generation: id.generation.get(), id: id.row.get() },
+            CandidateId {
+                generation: id.generation.get(),
+                id: id.row.get(),
+            },
             current.day.max(initial.day),
         )
     }
