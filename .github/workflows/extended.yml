@@ -3,6 +3,12 @@ on:
   schedule:
     - cron: '17 3 * * 1'
   workflow_dispatch:
+    inputs:
+      scope:
+        description: 'Full milestone or cumulative zone selection'
+        type: choice
+        options: [full, auto]
+        default: full
   push:
     branches: ['work/p3-*']
     paths: ['docs/phase3/checkpoints/**']
@@ -44,6 +50,13 @@ jobs:
             git cat-file -e "$BASE^{commit}"
             git -c user.name=CI -c user.email=ci@example.invalid merge --no-edit --no-ff "$BASE"
           fi
+      - name: Classify cumulative validation scope
+        id: zones
+        shell: bash
+        env:
+          REQUESTED_SCOPE: ${{ github.event_name == 'push' && 'auto' || inputs.scope || 'full' }}
+          RESOURCE_SCALE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[resource-scale]') }}
+        run: bash tools/ci/classify-zones.sh
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: |
@@ -51,7 +64,29 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-rust-1.85.1-${{ hashFiles('**/Cargo.lock') }}
-      - run: cargo fmt --all -- --check
+      - if: steps.zones.outputs.full == 'true'
+        run: cargo fmt --all -- --check
+      - if: steps.zones.outputs.full == 'true'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - if: steps.zones.outputs.full == 'true'
+        run: cargo test --workspace --locked
+      - if: steps.zones.outputs.full == 'true'
+        run: cargo test --workspace --release --locked
+      - if: steps.zones.outputs.full == 'true'
+        run: cargo doc --workspace --no-deps --locked
+      - name: Validate selected zones
+        shell: pwsh
+        env:
+          FULL: ${{ steps.zones.outputs.full }}
+          CORE: ${{ steps.zones.outputs.core }}
+          RESOURCES: ${{ steps.zones.outputs.resources }}
+          LEARNING: ${{ steps.zones.outputs.learning }}
+          HOST_ZONE: ${{ steps.zones.outputs.host }}
+          SERVICE: ${{ steps.zones.outputs.service }}
+          UI: ${{ steps.zones.outputs.ui }}
+          TRANSLATION: ${{ steps.zones.outputs.translation }}
+        run: |
+          ./tools/ci/zone-validation.ps1 -Full:($env:FULL -eq 'true') -Core:($env:CORE -eq 'true') -Resources:($env:RESOURCES -eq 'true') -Learning:($env:LEARNING -eq 'true') -HostZone:($env:HOST_ZONE -eq 'true') -Service:($env:SERVICE -eq 'true') -UI:($env:UI -eq 'true') -Translation:($env:TRANSLATION -eq 'true')
       - name: Report canonical formatting on checkpoint failure
         if: failure() && github.event_name == 'push'
         shell: bash
@@ -63,13 +98,8 @@ jobs:
             printf '\nFMT_FILE_END\n'
           done
           exit 1
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
-      - run: cargo test --workspace --release --locked
-      - run: cargo doc --workspace --no-deps --locked
-      - name: IPC compatibility after core changes
-        run: cargo test --manifest-path spikes/ipc/Cargo.toml --locked
       - name: Offline resource compiler reproducibility
+        if: steps.zones.outputs.resources == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'

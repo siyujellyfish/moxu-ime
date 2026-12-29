@@ -26,3 +26,6 @@ CI 必須驗證事件指定的精確 head/base；不得以最新分支內容替�
 - 不因每個子功能建立專用 workflow；先集中本批實質變更再觸發預驗證。歷史 Phase 2 branch-only workflow 保留證據，不作為 Phase 3 新分支命名規則；共用流程調整納入既有批次而非另開 PR。
 - 取消過時 CI、避免空 commit、無變更重跑及高頻輪詢。每個實質檢查點集中讀取分支/PR/CI 狀態；只下載新增或失敗的必要日誌。基礎設施重試沿用 V1.2。
 - 若 main Integration 失敗，先修復或回滾，暫停相依批次；不得為省 PR 而降低必要測試。不得擅改保護、權限或發布。
+
+## V1.4 分區預驗證（2026-12-29 已確認）
+依 [分區驗證](phase3/test-zones.md) 在現有 Extended 以累積差異選區，日常不重複執行全 Workspace Debug/Release。原 pr-gate、main Integration、Windows Only、風險與階段結案門檻不變。未知或無法確定影響範圍時執行完整驗證；不為節流刪除必要安全案例。

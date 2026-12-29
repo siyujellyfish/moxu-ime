@@ -163,16 +163,18 @@ impl CorrectionIndex {
         })
     }
 
-    fn suggest(&self, raw: &str, lexicon: &Lexicon) -> Vec<RankedCandidate> {
-        if raw.len() < 2
-            || raw.len() > MAX_CORRECTION_KEY
-            || !raw.is_ascii()
-            || parse_dachen(raw).is_some()
-        {
+    fn suggest(&self, raw: &str, layout: &ZhuyinLayout, lexicon: &Lexicon) -> Vec<RankedCandidate> {
+        if raw.len() < 2 || raw.len() > MAX_CORRECTION_KEY || !raw.is_ascii() {
+            return vec![];
+        }
+        let Some(canonical) = layout.canonical(raw) else {
+            return vec![];
+        };
+        if parse_dachen(&canonical).is_some() {
             return vec![];
         }
         let mut ids = BTreeSet::new();
-        for sig in signatures(raw) {
+        for sig in signatures(&canonical) {
             if let Some(found) = self.signatures.get(&sig) {
                 for &id in found {
                     ids.insert(id);
@@ -186,7 +188,10 @@ impl CorrectionIndex {
         let mut candidates = Vec::new();
         for id in ids {
             let key = &self.keys[id];
-            let cost = distance(raw, key);
+            let Some(physical) = layout.physical_key_sequence(key) else {
+                continue;
+            };
+            let cost = distance(raw, &physical);
             if cost == 0 || cost > 3 {
                 continue;
             }
@@ -418,10 +423,10 @@ impl Engine {
                 .then_with(|| a.row.cmp(&b.row))
         });
         // Never correct in Auto/Pinyin/English mode, or overwrite a valid exact path.
-        // Physical-neighbor costs are only valid for the standard layout.
-        if out.is_empty() && mode == InputMode::Zhuyin && self.layout.is_standard() {
+        // The canonical index is layout independent; score physical edit distance.
+        if out.is_empty() && mode == InputMode::Zhuyin {
             if let Some(index) = &self.corrections {
-                out = index.suggest(&normalized, &self.lexicon);
+                out = index.suggest(&normalized, &self.layout, &self.lexicon);
             }
         }
         // Related symbols are ordinary ranked candidates, not reserved UI slots.
@@ -692,6 +697,20 @@ mod tests {
         assert_eq!(suggestions[0].origin, Origin::Correction);
         assert_eq!(suggestions[0].edit_cost, 3);
         assert_eq!(suggestions.last().unwrap().surface, "ripu");
+        // Swap canonical r and q; the actual physical typo is qipu.
+        let mut keys = crate::phonetic::LAYOUT_KEYS.as_bytes().to_vec();
+        let r = keys.iter().position(|&key| key == b'r').unwrap();
+        let q = keys.iter().position(|&key| key == b'q').unwrap();
+        keys.swap(r, q);
+        let custom = engine().with_layout(
+            ZhuyinLayout::from_keys(std::str::from_utf8(&keys).unwrap()).unwrap(),
+        );
+        let suggested = custom.candidates("qipu", InputMode::Zhuyin);
+        assert_eq!(suggested[0].surface, "今");
+        assert_eq!(suggested[0].matched_key, "rup");
+        assert_eq!(suggested[0].edit_cost, distance("qipu", "qup"));
+        assert_eq!(suggested.last().unwrap().surface, "qipu");
+        assert_eq!(custom.candidates("qup", InputMode::Zhuyin)[0].origin, Origin::Zhuyin);
         assert_eq!(e.candidates("ripu", InputMode::Auto)[0].surface, "ripu");
         assert_eq!(
             e.candidates("rup", InputMode::Zhuyin)[0].origin,

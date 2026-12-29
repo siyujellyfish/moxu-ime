@@ -43,6 +43,24 @@ impl ZhuyinLayout {
         self.physical == LAYOUT_KEYS
     }
 
+    /// Translate canonical dictionary keys back to actual layout keys.
+    /// Deletion signatures use canonical keys, but edit costs use physical keys.
+    pub(crate) fn physical_key_sequence(&self, canonical: &str) -> Option<String> {
+        if !canonical.is_ascii() || canonical.len() > 64 {
+            return None;
+        }
+        let mut out = String::with_capacity(canonical.len());
+        for key in canonical.bytes() {
+            if key == b' ' {
+                out.push(' ');
+                continue;
+            }
+            let offset = LAYOUT_KEYS.bytes().position(|b| b == key)?;
+            out.push(char::from(self.physical.as_bytes()[offset]));
+        }
+        Some(out)
+    }
+
     /// Canonical dictionary keys; preserve raw input separately in the caller.
     pub fn canonical(&self, raw: &str) -> Option<String> {
         if !raw.is_ascii() || raw.len() > 64 {
