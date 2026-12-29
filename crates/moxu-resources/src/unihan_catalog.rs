@@ -1,14 +1,18 @@
 //! Verified Unicode character shard catalog. Exact-key routing only;
-//! caller loads on a resource worker and owns caching/session invalidation.
-use crate::{hex, invalid, parse_digest, sha256, Digest, VerifiedResource};
+//! worker owns bounded immutable caching; caller owns session invalidation.
+use crate::{hex, invalid, parse_digest, sha256, Digest, Registry, VerifiedResource};
 use moxu_core::{
+    input::{Eligibility, InputMode},
     lexicon::Mode,
-    phonetic::{parse_dachen, pinyin_key},
+    phonetic::{parse_dachen, pinyin_key, ZhuyinLayout},
+    snapshot::{exact_keys, query_exact, CandidateSet, ExactQuery, ExactSource, Stamp},
 };
 use std::{
+    collections::{BTreeSet, VecDeque},
     fs::OpenOptions,
     io::{self, Read},
-    path::Path,
+    num::{NonZeroU32, NonZeroU64},
+    path::{Path, PathBuf},
 };
 
 const MAX_CATALOG_BYTES: usize = 64 * 1024;
@@ -193,12 +197,16 @@ impl Catalog {
         let Some(shard) = self.route(mode, key) else {
             return Ok(None);
         };
+        Self::load_descriptor(root, shard).map(Some)
+    }
+
+    fn load_descriptor(root: &Path, shard: &Descriptor) -> io::Result<VerifiedResource> {
         let resource = VerifiedResource::load_dir(&root.join(&shard.id), shard.manifest_hash)?;
         let mut count = 0;
         let mut first = None;
         let mut last = None;
         for entry in resource.lexicon.entries() {
-            if entry.mode != mode {
+            if entry.mode != shard.mode {
                 return Err(invalid());
             }
             first.get_or_insert(entry.key.as_str());
@@ -211,16 +219,125 @@ impl Catalog {
         {
             return Err(invalid());
         }
-        Ok(Some(resource))
+        Ok(resource)
+    }
+}
+
+const MAX_CACHED_SHARDS: usize = 4;
+
+struct Cached {
+    index: usize,
+    resource: VerifiedResource,
+    generation: NonZeroU32,
+}
+
+/// Dedicated resource worker, not a TSF callback API. Owns one approved
+/// catalog and one exclusively opened registry; cache uses LRU and retains
+/// immutable verified bytes in parsed form. Reopen to change approved catalog.
+/// Four shards is a count bound, not a measured RAM budget.
+pub struct ShardWorker {
+    root: PathBuf,
+    catalog: Catalog,
+    generation: NonZeroU32,
+    registry: Registry,
+    cache: VecDeque<Cached>,
+}
+
+impl ShardWorker {
+    pub fn open(root: &Path, approved_catalog: Digest, mut registry: Registry) -> io::Result<Self> {
+        let catalog = Catalog::load(root, approved_catalog)?;
+        let generation = registry.register(approved_catalog)?;
+        Ok(Self {
+            root: root.to_owned(), catalog, generation, registry,
+            cache: VecDeque::new(),
+        })
+    }
+
+    pub fn generation(&self) -> NonZeroU32 {
+        self.generation
+    }
+
+    pub fn cached_shards(&self) -> usize {
+        self.cache.len()
+    }
+
+    fn ensure(&mut self, index: usize) -> io::Result<()> {
+        if let Some(position) = self.cache.iter().position(|entry| entry.index == index) {
+            let entry = self.cache.remove(position).ok_or_else(invalid)?;
+            self.cache.push_back(entry);
+            return Ok(());
+        }
+        let descriptor = self.catalog.shards.get(index).ok_or_else(invalid)?;
+        // Evict before reading another shard to maintain the retained count.
+        if self.cache.len() == MAX_CACHED_SHARDS {
+            self.cache.pop_front();
+        }
+        let resource = Catalog::load_descriptor(&self.root, descriptor)?;
+        let generation = self.registry.register(descriptor.manifest_hash)?;
+        self.cache.push_back(Cached { index, resource, generation });
+        Ok(())
+    }
+
+    /// Exact-only catalog query, with global tone fallback and candidate
+    /// identity. No file I/O for denied input or cache hits. Caller owns
+    /// monotonically increasing revision and any host receipt. Full DAG,
+    /// context, related symbols and worker-side learning are future integration.
+    pub fn query(
+        &mut self,
+        revision: NonZeroU64,
+        raw: &str,
+        mode: InputMode,
+        layout: &ZhuyinLayout,
+        eligibility: Eligibility,
+    ) -> io::Result<CandidateSet> {
+        let mut required = BTreeSet::new();
+        if eligibility == Eligibility::Allowed {
+            for key in exact_keys(raw, mode, layout) {
+                for value in std::iter::once(key.key.as_str()).chain(key.fallback.as_deref()) {
+                    if let Some(index) = self.catalog.shards.iter().position(|shard| {
+                        shard.mode == key.mode && valid_key(key.mode, value)
+                            && shard.first_key.as_str() <= value && value <= shard.last_key.as_str()
+                    }) {
+                        required.insert(index);
+                    }
+                }
+            }
+        }
+        if required.len() > MAX_CACHED_SHARDS {
+            return Err(invalid());
+        }
+        // Touch all required hits first so loading missing shards cannot
+        // evict a required source that has not been touched yet.
+        let hits: Vec<_> = required.iter().copied()
+            .filter(|index| self.cache.iter().any(|entry| entry.index == *index))
+            .collect();
+        for index in hits {
+            self.ensure(index)?;
+        }
+        for &index in &required {
+            self.ensure(index)?;
+        }
+        let sources: Vec<_> = self.cache.iter()
+            .filter(|entry| required.contains(&entry.index))
+            .map(|entry| ExactSource {
+                generation: entry.generation,
+                lexicon: entry.resource.lexicon.as_ref(),
+                personalization: None,
+            }).collect();
+        if sources.len() != required.len() {
+            return Err(invalid());
+        }
+        query_exact(ExactQuery {
+            stamp: Stamp { generation: self.generation, revision },
+            raw, mode, layout, eligibility, sources: &sources,
+        }).map_err(|_| invalid())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{compile_indexed, Registry};
-    use moxu_core::input::InputMode;
-    use std::num::NonZeroU64;
+    use crate::compile_indexed;
 
     #[test]
     fn approved_catalog_routes_and_checks_loaded_shard() {
@@ -277,4 +394,74 @@ mod tests {
         drop(registry);
         std::fs::remove_dir_all(root).unwrap();
     }
+
+    #[test]
+    fn worker_merges_modes_and_reloads_evicted_shard() {
+        use std::fmt::Write as _;
+        let root = std::env::temp_dir().join(format!("moxu-shard-worker-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let mut text = format!("MXU1\nsource_sha256={}\nshards=6\n", hex(&[9; 32]));
+        for (index, (mode, key, surface, score)) in [
+            ("pinyin", "a", "阿", 1),
+            ("pinyin", "ai", "愛", 1),
+            ("pinyin", "an", "安", 1),
+            ("pinyin", "ang", "昂", 1),
+            ("pinyin", "i", "\u{20001}", 20),
+            ("zhuyin", "i", "喔", 10),
+        ].into_iter().enumerate() {
+            let id = format!("{mode}-{index:04}");
+            let dir = root.join(&id);
+            std::fs::create_dir(&dir).unwrap();
+            let tsv = format!("{mode}\t{key}\t{surface}\t{score}\n");
+            let pack = compile_indexed(tsv.as_bytes(), "1", "original-fixture", "MIT").unwrap();
+            let manifest = pack.manifest.encode();
+            std::fs::write(dir.join("manifest.mxr"), &manifest).unwrap();
+            std::fs::write(dir.join("lexicon.mxd"), &pack.rows).unwrap();
+            std::fs::write(dir.join("lexicon.mxf"), &pack.index).unwrap();
+            writeln!(&mut text, "{id}\t{mode}\t{key}\t{key}\t1\t{}", hex(&sha256(manifest.as_bytes()).unwrap())).unwrap();
+        }
+        std::fs::write(root.join("catalog.mxu"), &text).unwrap();
+        let approved = sha256(text.as_bytes()).unwrap();
+        let registry_path = root.join("registry");
+        let registry = Registry::provision(&registry_path).unwrap();
+        let mut worker = ShardWorker::open(&root, approved, registry).unwrap();
+        let layout = ZhuyinLayout::default();
+        let rev = |value| NonZeroU64::new(value).unwrap();
+        let denied = worker.query(rev(1), "i", InputMode::Auto, &layout, Eligibility::Unknown).unwrap();
+        assert_eq!(denied.page(denied.stamp(), 0, 9).unwrap().total, 0);
+        assert_eq!(worker.cached_shards(), 0);
+        let set = worker.query(rev(2), "i", InputMode::Auto, &layout, Eligibility::Allowed).unwrap();
+        let stamp = set.stamp();
+        let page = set.page(stamp, 0, 9).unwrap();
+        assert_eq!(page.items.iter().map(|item| item.candidate().surface.as_str()).collect::<Vec<_>>(), ["\u{20001}", "喔", "i"]);
+        let first = page.items[0].dictionary_id().unwrap();
+        let second = page.items[1].dictionary_id().unwrap();
+        assert_eq!(first.row, second.row);
+        assert_ne!(first.generation, second.generation);
+        assert_ne!(first.generation, stamp.generation);
+        assert_eq!(worker.cached_shards(), 2);
+        let path = root.join("pinyin-0004/lexicon.mxf");
+        let original = std::fs::read(&path).unwrap();
+        std::fs::write(&path, b"corrupt").unwrap();
+        let hit = worker.query(rev(3), "i", InputMode::Auto, &layout, Eligibility::Allowed).unwrap();
+        assert_eq!(hit.page(hit.stamp(), 0, 9).unwrap().items[0].dictionary_id(), Some(first));
+        for (index, key) in ["a", "ai", "an", "ang"].into_iter().enumerate() {
+            worker.query(rev(index as u64 + 4), key, InputMode::Pinyin, &layout, Eligibility::Allowed).unwrap();
+            assert!(worker.cached_shards() <= MAX_CACHED_SHARDS);
+        }
+        assert!(worker.query(rev(8), "i", InputMode::Auto, &layout, Eligibility::Allowed).is_err());
+        std::fs::write(&path, original).unwrap();
+        let reloaded = worker.query(rev(9), "i", InputMode::Auto, &layout, Eligibility::Allowed).unwrap();
+        assert_eq!(reloaded.page(reloaded.stamp(), 0, 9).unwrap().items[0].dictionary_id(), Some(first));
+        assert!(set.reserve(reloaded.stamp(), 0).is_none());
+        drop(worker);
+        let registry = Registry::open(&registry_path).unwrap();
+        let mut reopened = ShardWorker::open(&root, approved, registry).unwrap();
+        let again = reopened.query(rev(10), "i", InputMode::Auto, &layout, Eligibility::Allowed).unwrap();
+        assert_eq!(again.stamp().generation, stamp.generation);
+        assert_eq!(again.page(again.stamp(), 0, 9).unwrap().items[0].dictionary_id(), Some(first));
+        drop(reopened);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
 }
