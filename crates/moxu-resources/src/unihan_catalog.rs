@@ -368,12 +368,22 @@ impl ShardWorker {
                     || row.key.len() > 64
                     || !row.key.is_ascii()
                     || match row.mode {
-                        Mode::Pinyin => !row.key.bytes().all(|b| b.is_ascii_lowercase() || matches!(b, b'1'..=b'5')),
-                        Mode::Zhuyin => ZhuyinLayout::default().canonical(&row.key).as_deref() != Some(row.key.as_str()),
+                        Mode::Pinyin => !row
+                            .key
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || matches!(b, b'1'..=b'5')),
+                        Mode::Zhuyin => {
+                            ZhuyinLayout::default().canonical(&row.key).as_deref()
+                                != Some(row.key.as_str())
+                        }
                         _ => true,
                     }
             })
-            || self.catalog.shards.iter().any(|shard| shard.manifest_hash == approved_words)
+            || self
+                .catalog
+                .shards
+                .iter()
+                .any(|shard| shard.manifest_hash == approved_words)
         {
             return Err(invalid());
         }
@@ -388,7 +398,10 @@ impl ShardWorker {
         }
         identity.extend_from_slice(&approved_words);
         self.generation = self.registry.register(sha256(&identity)?)?;
-        self.words = Some(Module { generation, resource });
+        self.words = Some(Module {
+            generation,
+            resource,
+        });
         Ok(self)
     }
 
@@ -468,12 +481,18 @@ impl ShardWorker {
         let mut postings = Vec::new();
         if let Some(words) = &self.words {
             if words.resource.lexicon.lookup_page(mode, key, 0, 1).total != 0 {
-                weights.ensure(words.generation).map_err(LookupFailure::Io)?;
-                postings.extend(ExactSource {
-                    generation: words.generation,
-                    lexicon: words.resource.lexicon.as_ref(),
-                    personalization: weights.get(words.generation),
-                }.beam_postings(mode, key).map_err(|_| LookupFailure::Io(invalid()))?);
+                weights
+                    .ensure(words.generation)
+                    .map_err(LookupFailure::Io)?;
+                postings.extend(
+                    ExactSource {
+                        generation: words.generation,
+                        lexicon: words.resource.lexicon.as_ref(),
+                        personalization: weights.get(words.generation),
+                    }
+                    .beam_postings(mode, key)
+                    .map_err(|_| LookupFailure::Io(invalid()))?,
+                );
             }
         }
         if let Some(index) = self.catalog.shards.iter().position(|shard| {
@@ -489,13 +508,22 @@ impl ShardWorker {
                 *loads += 1;
             }
             self.ensure(index).map_err(LookupFailure::Io)?;
-            let entry = self.cache.back().ok_or_else(|| LookupFailure::Io(invalid()))?;
-            weights.ensure(entry.generation).map_err(LookupFailure::Io)?;
-            postings.extend(ExactSource {
-                generation: entry.generation,
-                lexicon: entry.resource.lexicon.as_ref(),
-                personalization: weights.get(entry.generation),
-            }.beam_postings(mode, key).map_err(|_| LookupFailure::Io(invalid()))?);
+            let entry = self
+                .cache
+                .back()
+                .ok_or_else(|| LookupFailure::Io(invalid()))?;
+            weights
+                .ensure(entry.generation)
+                .map_err(LookupFailure::Io)?;
+            postings.extend(
+                ExactSource {
+                    generation: entry.generation,
+                    lexicon: entry.resource.lexicon.as_ref(),
+                    personalization: weights.get(entry.generation),
+                }
+                .beam_postings(mode, key)
+                .map_err(|_| LookupFailure::Io(invalid()))?,
+            );
         }
         postings.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         let mut seen = BTreeSet::new();
@@ -743,11 +771,19 @@ impl ShardWorker {
             weights.ensure(entry.generation)?;
         }
         let word_source = self.words.as_ref().filter(|words| {
-            eligibility == Eligibility::Allowed && exact_keys(raw, mode, layout).iter().any(|key| {
-                std::iter::once(key.key.as_str()).chain(key.fallback.as_deref()).any(|value| {
-                    words.resource.lexicon.lookup_page(key.mode, value, 0, 1).total != 0
+            eligibility == Eligibility::Allowed
+                && exact_keys(raw, mode, layout).iter().any(|key| {
+                    std::iter::once(key.key.as_str())
+                        .chain(key.fallback.as_deref())
+                        .any(|value| {
+                            words
+                                .resource
+                                .lexicon
+                                .lookup_page(key.mode, value, 0, 1)
+                                .total
+                                != 0
+                        })
                 })
-            })
         });
         if let Some(words) = word_source {
             weights.ensure(words.generation)?;
@@ -1114,16 +1150,48 @@ mod tests {
         let original_generation = reopened.generation();
         let mut reopened = reopened.with_words(&words_path, word_hash).unwrap();
         assert_ne!(reopened.generation(), original_generation);
-        let exact = reopened.query(rev(18), "an1an1", InputMode::Pinyin, &layout, Eligibility::Allowed).unwrap();
+        let exact = reopened
+            .query(
+                rev(18),
+                "an1an1",
+                InputMode::Pinyin,
+                &layout,
+                Eligibility::Allowed,
+            )
+            .unwrap();
         let page = exact.page(exact.stamp(), 0, 9).unwrap();
         assert_eq!(page.items[0].candidate().surface, "安安");
         let word_id = page.items[0].dictionary_id().unwrap();
         assert_ne!(word_id.generation, exact.stamp().generation);
-        let refined = reopened.query_refined(rev(19), "ananan", InputMode::Pinyin, &layout, Eligibility::Allowed, options()).unwrap();
+        let refined = reopened
+            .query_refined(
+                rev(19),
+                "ananan",
+                InputMode::Pinyin,
+                &layout,
+                Eligibility::Allowed,
+                options(),
+            )
+            .unwrap();
         assert!(refined.refinement_complete);
-        let page = refined.candidates.page(refined.candidates.stamp(), 0, 9).unwrap();
-        assert!(page.items.iter().any(|item| item.candidate().surface == "安安安"));
-        let denied = reopened.query_personalized(rev(20), "anan", InputMode::Pinyin, &layout, Eligibility::Sensitive, &mut |_| panic!("denied query consulted scores")).unwrap();
+        let page = refined
+            .candidates
+            .page(refined.candidates.stamp(), 0, 9)
+            .unwrap();
+        assert!(page
+            .items
+            .iter()
+            .any(|item| item.candidate().surface == "安安安"));
+        let denied = reopened
+            .query_personalized(
+                rev(20),
+                "anan",
+                InputMode::Pinyin,
+                &layout,
+                Eligibility::Sensitive,
+                &mut |_| panic!("denied query consulted scores"),
+            )
+            .unwrap();
         assert_eq!(denied.page(denied.stamp(), 0, 9).unwrap().total, 0);
         drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
