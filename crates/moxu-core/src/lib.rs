@@ -3,6 +3,7 @@
 
 mod fst;
 pub mod input;
+pub mod language;
 pub mod lexicon;
 pub mod phonetic;
 pub mod snapshot;

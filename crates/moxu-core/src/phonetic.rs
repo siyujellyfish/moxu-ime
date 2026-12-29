@@ -15,7 +15,9 @@ pub struct ZhuyinLayout {
 
 impl Default for ZhuyinLayout {
     fn default() -> Self {
-        Self { physical: LAYOUT_KEYS.to_owned() }
+        Self {
+            physical: LAYOUT_KEYS.to_owned(),
+        }
     }
 }
 
@@ -52,7 +54,10 @@ impl ZhuyinLayout {
                 out.push(' ');
                 continue;
             }
-            let offset = self.physical.bytes().position(|b| b == key.to_ascii_lowercase())?;
+            let offset = self
+                .physical
+                .bytes()
+                .position(|b| b == key.to_ascii_lowercase())?;
             out.push(char::from(LAYOUT_KEYS.as_bytes()[offset]));
         }
         Some(out)
@@ -68,7 +73,9 @@ pub(crate) fn toneless_dachen(raw: &str) -> Option<&str> {
 
 pub(crate) fn toneless_pinyin(raw: &str) -> Option<&str> {
     let key = pinyin_key(raw)?;
-    key.as_bytes().last().is_some_and(|b| matches!(b, b'1'..=b'5'))
+    key.as_bytes()
+        .last()
+        .is_some_and(|b| matches!(b, b'1'..=b'5'))
         .then(|| &raw[..raw.len() - 1])
 }
 

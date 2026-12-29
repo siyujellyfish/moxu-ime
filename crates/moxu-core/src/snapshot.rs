@@ -1,7 +1,8 @@
 //! Stable, UI-independent candidate snapshots over one immutable resource.
 //! The service must bind generation to a verified manifest and never reuse it.
 use crate::{
-    input::{Candidate, Engine, InputMode, MAX_SNAPSHOT_CANDIDATES},
+    input::{Candidate, Eligibility, Engine, InputMode, MAX_SNAPSHOT_CANDIDATES},
+    language::{Context, ContextModel},
     lexicon::{InvalidResource, Lexicon},
 };
 use std::{
@@ -81,6 +82,11 @@ impl VersionedEngine {
         self
     }
 
+    pub fn with_language_model(mut self, model: ContextModel) -> Self {
+        self.engine = self.engine.with_language_model(model);
+        self
+    }
+
     pub fn generation(&self) -> NonZeroU32 {
         self.generation
     }
@@ -89,6 +95,20 @@ impl VersionedEngine {
     /// This API has no host writes, database I/O or automatic commit.
     pub fn query(&self, revision: NonZeroU64, raw: &str, mode: InputMode) -> CandidateSet {
         let (ranked, truncated) = self.engine.ranked(raw, mode, MAX_SNAPSHOT_CANDIDATES);
+        self.finish_query(revision, ranked, truncated)
+    }
+
+    /// Context may only be supplied for an explicitly eligible session.
+    /// The caller must discard it on a focus or eligibility change.
+    pub fn query_with_context(&self, revision: NonZeroU64, raw: &str, mode: InputMode, context: &Context, eligibility: Eligibility) -> CandidateSet {
+        if eligibility != Eligibility::Allowed {
+            return self.finish_query(revision, Vec::new(), false);
+        }
+        let (ranked, truncated) = self.engine.ranked_with_context(raw, mode, MAX_SNAPSHOT_CANDIDATES, context);
+        self.finish_query(revision, ranked, truncated)
+    }
+
+    fn finish_query(&self, revision: NonZeroU64, ranked: Vec<crate::input::RankedCandidate>, truncated: bool) -> CandidateSet {
         let items = ranked
             .into_iter()
             .map(|entry| Item {

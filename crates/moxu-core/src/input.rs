@@ -1,6 +1,7 @@
 //! Candidate arbitration and bounded typo suggestions.
 //! No host writes, no learning, no networking, no automatic correction commits.
 use crate::{
+    language::{self, Context, ContextModel},
     lexicon::{InvalidResource, Lexicon, Mode},
     phonetic::{parse_dachen, toneless_dachen, toneless_pinyin, ZhuyinLayout},
 };
@@ -34,6 +35,7 @@ pub enum Origin {
     Literal,
     Correction,
     Symbol,
+    Mixed,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -218,6 +220,7 @@ pub struct Engine {
     corrections: Option<CorrectionIndex>,
     english: BTreeSet<String>,
     layout: ZhuyinLayout,
+    language_model: ContextModel,
 }
 
 impl Engine {
@@ -244,12 +247,19 @@ impl Engine {
             corrections,
             english,
             layout: ZhuyinLayout::default(),
+            language_model: ContextModel::default(),
         }
     }
 
     /// Replace the layout between sessions. Caller invalidates old revisions.
     pub fn with_layout(mut self, layout: ZhuyinLayout) -> Self {
         self.layout = layout;
+        self
+    }
+
+    /// Install an approved immutable language model between sessions.
+    pub fn with_language_model(mut self, model: ContextModel) -> Self {
+        self.language_model = model;
         self
     }
 
@@ -269,6 +279,16 @@ impl Engine {
         raw: &str,
         mode: InputMode,
         limit: usize,
+    ) -> (Vec<RankedCandidate>, bool) {
+        self.ranked_with_context(raw, mode, limit, &Context::default())
+    }
+
+    pub(crate) fn ranked_with_context(
+        &self,
+        raw: &str,
+        mode: InputMode,
+        limit: usize,
+        context: &Context,
     ) -> (Vec<RankedCandidate>, bool) {
         debug_assert!((1..=MAX_SNAPSHOT_CANDIDATES).contains(&limit));
         if raw.is_empty()
@@ -303,7 +323,10 @@ impl Engine {
                 continue;
             }
             let key = match lookup {
-                Mode::Zhuyin => match zhuyin.as_deref() { Some(key) => key, None => continue },
+                Mode::Zhuyin => match zhuyin.as_deref() {
+                    Some(key) => key,
+                    None => continue,
+                },
                 _ => normalized.as_str(),
             };
             let fallback = match lookup {
@@ -325,7 +348,7 @@ impl Engine {
                             surface: entry.surface.clone(),
                             origin,
                             matched_key: lookup_key.to_owned(),
-                            score: u64::from(entry.score),
+                            score: u64::from(entry.score) + self.language_model.bonus(context, &entry.surface),
                             edit_cost: 0,
                         },
                         row: self.lexicon.entry_id(entry),
@@ -355,6 +378,19 @@ impl Engine {
                 }
             }
         }
+        if mode == InputMode::Auto || !self.language_model.is_empty() {
+            for path in language::decode(&self.lexicon, &self.layout, &self.english, &self.language_model, context, raw, mode) {
+                let origin = match path.mask {
+                    1 => Origin::Zhuyin,
+                    2 => Origin::Pinyin,
+                    _ => Origin::Mixed,
+                };
+                out.push(RankedCandidate {
+                    candidate: Candidate { surface: path.text, origin, matched_key: raw.to_owned(), score: path.score, edit_cost: 0 },
+                    row: None,
+                });
+            }
+        }
         out.sort_unstable_by(|a, b| {
             let (a_value, b_value) = (&a.candidate, &b.candidate);
             b_value
@@ -377,14 +413,25 @@ impl Engine {
         // Search at most 16 high-ranked text keywords; do not expand corrections.
         let mut related = Vec::new();
         let mut keywords = BTreeSet::new();
-        for parent in out.iter().filter(|p| matches!(p.candidate.origin, Origin::Zhuyin | Origin::Pinyin)).take(16) {
-            if !keywords.insert(parent.candidate.surface.as_str()) { continue; }
-            for entry in self.lexicon.lookup(Mode::Symbol, &parent.candidate.surface, 4) {
+        for parent in out
+            .iter()
+            .filter(|p| matches!(p.candidate.origin, Origin::Zhuyin | Origin::Pinyin))
+            .take(16)
+        {
+            if !keywords.insert(parent.candidate.surface.as_str()) {
+                continue;
+            }
+            for entry in self
+                .lexicon
+                .lookup(Mode::Symbol, &parent.candidate.surface, 4)
+            {
                 related.push(RankedCandidate {
                     candidate: Candidate {
-                        surface: entry.surface.clone(), origin: Origin::Symbol,
+                        surface: entry.surface.clone(),
+                        origin: Origin::Symbol,
                         matched_key: parent.candidate.matched_key.clone(),
-                        score: u64::from(entry.score).min(parent.candidate.score), edit_cost: 0,
+                        score: u64::from(entry.score).min(parent.candidate.score),
+                        edit_cost: 0,
                     },
                     row: self.lexicon.entry_id(entry),
                 });
@@ -392,11 +439,15 @@ impl Engine {
         }
         if !related.is_empty() {
             out.extend(related);
-            out.sort_unstable_by(|a,b| b.candidate.score.cmp(&a.candidate.score)
-                .then_with(|| a.candidate.origin.cmp(&b.candidate.origin))
-                .then_with(|| a.candidate.surface.cmp(&b.candidate.surface))
-                .then_with(|| b.row.is_some().cmp(&a.row.is_some()))
-                .then_with(|| a.row.cmp(&b.row)));
+            out.sort_unstable_by(|a, b| {
+                b.candidate
+                    .score
+                    .cmp(&a.candidate.score)
+                    .then_with(|| a.candidate.origin.cmp(&b.candidate.origin))
+                    .then_with(|| a.candidate.surface.cmp(&b.candidate.surface))
+                    .then_with(|| b.row.is_some().cmp(&a.row.is_some()))
+                    .then_with(|| a.row.cmp(&b.row))
+            });
         }
         let mut seen = BTreeSet::new();
         seen.insert(raw.to_owned());
@@ -563,12 +614,16 @@ mod tests {
         assert_eq!(e.candidates("au/4", InputMode::Zhuyin)[0].surface, "命");
         let mut keys = crate::phonetic::LAYOUT_KEYS.as_bytes().to_vec();
         keys.swap(0, 1);
-        let e = e.with_layout(ZhuyinLayout::from_keys(std::str::from_utf8(&keys).unwrap()).unwrap());
+        let e =
+            e.with_layout(ZhuyinLayout::from_keys(std::str::from_utf8(&keys).unwrap()).unwrap());
         let custom = e.candidates("1u/", InputMode::Zhuyin);
         assert_eq!(custom[0].surface, "平");
         assert_eq!(custom[0].matched_key, "qu/");
         assert_eq!(custom.last().unwrap().surface, "1u/");
-        assert!(e.candidates("ripu", InputMode::Zhuyin).iter().all(|c| c.origin != Origin::Correction));
+        assert!(e
+            .candidates("ripu", InputMode::Zhuyin)
+            .iter()
+            .all(|c| c.origin != Origin::Correction));
     }
 
     #[test]
@@ -585,6 +640,25 @@ mod tests {
         }
         assert!(!items.iter().any(|c| c.candidate.surface == "★"));
         assert_eq!(e.candidates("zan", InputMode::English).len(), 1);
+    }
+
+    #[test]
+    fn mixed_path_preserves_english_case_and_context_changes_rank() {
+        let lex = Lexicon::from_tsv("zhuyin\tau/\t命\t100\npinyin\tming\t名\t100\npinyin\tming\t明\t90\npinyin\ttian\t天\t100\npinyin\tyu\t雨\t100").unwrap();
+        let model = ContextModel::from_tsv("光\t明\t50\n天\t雨\t10").unwrap();
+        let e = Engine::new(lex, &["hello"]).with_language_model(model);
+        let mixed = e.candidates("au/Hello", InputMode::Auto);
+        assert!(mixed.iter().any(|c| c.surface == "命Hello" && c.origin == Origin::Mixed));
+        let both = e.candidates("au/ming", InputMode::Auto);
+        assert!(both.iter().any(|c| c.surface == "命名" && c.origin == Origin::Mixed));
+        assert!(e.candidates("au/Hello", InputMode::Zhuyin).iter().all(|c| c.origin != Origin::Mixed));
+        assert_eq!(e.candidates("Hello", InputMode::Auto)[0].surface, "Hello");
+        let context = Context::from_words(&["光"]).unwrap();
+        let (ranked, _) = e.ranked_with_context("ming", InputMode::Pinyin, 16, &context);
+        assert_eq!(ranked[0].candidate.surface, "明");
+        assert!(ranked[0].row.is_some());
+        assert_eq!(e.candidates("ming", InputMode::Pinyin)[0].surface, "名");
+        assert_eq!(e.candidates("tianyu", InputMode::Pinyin)[0].surface, "天雨");
     }
 
     #[test]
