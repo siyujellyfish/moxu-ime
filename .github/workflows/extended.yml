@@ -205,3 +205,8 @@ jobs:
           } finally {
             Remove-Item -LiteralPath $tmp -Recurse -Force
           }
+
+      - name: NAER public word-source inspection (explicit opt-in)
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[word-source]')
+        shell: pwsh
+        run: ./tools/ci/inspect-naer.ps1
