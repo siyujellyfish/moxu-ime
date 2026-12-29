@@ -1,8 +1,76 @@
-//! Initial standard Dachen mapping and structural syllable validation.
-//! A full phonotactic dictionary and custom layouts remain separate work.
+//! Standard and custom Zhuyin layout mapping and structural syllable validation.
+//! Lexicon membership remains the authority for Mandarin combinations.
 
 const KEYS: &str = "1qaz2wsxedcrfv5tgbyhnujm8ik,9ol.0p;/-";
 const SYMBOLS: &str = "ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙㄧㄨㄩㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦ";
+
+/// Physical keys in canonical Dachen symbol order, followed by tones 2–5.
+/// First-tone space stays fixed; layout changes never rewrite stored resources.
+pub const LAYOUT_KEYS: &str = "1qaz2wsxedcrfv5tgbyhnujm8ik,9ol.0p;/-6347";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZhuyinLayout {
+    physical: String,
+}
+
+impl Default for ZhuyinLayout {
+    fn default() -> Self {
+        Self { physical: LAYOUT_KEYS.to_owned() }
+    }
+}
+
+impl ZhuyinLayout {
+    /// A one-to-one mapping for all 37 symbols and four tone keys.
+    /// Restrict to printable ASCII, excluding reserved first-tone space.
+    pub fn from_keys(keys: &str) -> Option<Self> {
+        if keys.len() != LAYOUT_KEYS.len() {
+            return None;
+        }
+        let mut seen = [false; 128];
+        let physical = keys.to_ascii_lowercase();
+        for b in physical.bytes() {
+            if !b.is_ascii_graphic() || seen[usize::from(b)] {
+                return None;
+            }
+            seen[usize::from(b)] = true;
+        }
+        Some(Self { physical })
+    }
+
+    pub fn is_standard(&self) -> bool {
+        self.physical == LAYOUT_KEYS
+    }
+
+    /// Canonical dictionary keys; preserve raw input separately in the caller.
+    pub fn canonical(&self, raw: &str) -> Option<String> {
+        if !raw.is_ascii() || raw.len() > 64 {
+            return None;
+        }
+        let mut out = String::with_capacity(raw.len());
+        for key in raw.bytes() {
+            if key == b' ' {
+                out.push(' ');
+                continue;
+            }
+            let offset = self.physical.bytes().position(|b| b == key.to_ascii_lowercase())?;
+            out.push(char::from(LAYOUT_KEYS.as_bytes()[offset]));
+        }
+        Some(out)
+    }
+}
+
+/// For resources without explicit tones, offer a fallback only after the
+/// exact toned lookup misses. This is not a phonetic tone equivalence.
+pub(crate) fn toneless_dachen(raw: &str) -> Option<&str> {
+    let (_, tone) = parse_dachen(raw)?;
+    (tone != Tone::Unspecified).then(|| &raw[..raw.len() - 1])
+}
+
+pub(crate) fn toneless_pinyin(raw: &str) -> Option<&str> {
+    let key = pinyin_key(raw)?;
+    key.as_bytes().last().is_some_and(|b| matches!(b, b'1'..=b'5'))
+        .then(|| &raw[..raw.len() - 1])
+}
 
 /// Convert one physical standard-layout key to a Zhuyin symbol or tone.
 /// Space is first-tone termination, not a visible syllable symbol.
@@ -110,6 +178,22 @@ mod tests {
         assert_eq!(t, Tone::Fourth);
         assert_eq!(parse_dachen("rup ").unwrap().1, Tone::First);
         assert_eq!(parse_dachen("b").unwrap().0.initial, Some('ㄖ'));
+    }
+
+    #[test]
+    fn custom_layout_and_tone_fallbacks() {
+        let mut keys = LAYOUT_KEYS.as_bytes().to_vec();
+        keys.swap(0, 1);
+        let custom = ZhuyinLayout::from_keys(std::str::from_utf8(&keys).unwrap()).unwrap();
+        assert_eq!(custom.canonical("1u/4").as_deref(), Some("qu/4"));
+        assert_eq!(custom.canonical("Q").as_deref(), Some("1"));
+        assert!(custom.canonical("🙂").is_none());
+        assert!(ZhuyinLayout::from_keys(&"a".repeat(LAYOUT_KEYS.len())).is_none());
+        assert_eq!(toneless_dachen("au/4"), Some("au/"));
+        assert_eq!(toneless_dachen("rup "), Some("rup"));
+        assert_eq!(toneless_dachen("au/44"), None);
+        assert_eq!(toneless_pinyin("ming4"), Some("ming"));
+        assert_eq!(toneless_pinyin("ming44"), None);
     }
 
     #[test]

@@ -75,6 +75,12 @@ impl VersionedEngine {
         }
     }
 
+    /// Layout settings are session-scoped; invalidate previous snapshots on change.
+    pub fn with_layout(mut self, layout: crate::phonetic::ZhuyinLayout) -> Self {
+        self.engine = self.engine.with_layout(layout);
+        self
+    }
+
     pub fn generation(&self) -> NonZeroU32 {
         self.generation
     }

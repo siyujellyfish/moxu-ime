@@ -109,6 +109,7 @@ fn origin_byte(origin: Origin) -> u8 {
         Origin::Pinyin => 2,
         Origin::Literal => 3,
         Origin::Correction => 4,
+        Origin::Symbol => 5,
     }
 }
 fn origin_from(n: u8) -> io::Result<Origin> {
@@ -117,6 +118,7 @@ fn origin_from(n: u8) -> io::Result<Origin> {
         2 => Ok(Origin::Pinyin),
         3 => Ok(Origin::Literal),
         4 => Ok(Origin::Correction),
+        5 => Ok(Origin::Symbol),
         _ => Err(invalid()),
     }
 }

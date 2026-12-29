@@ -2,7 +2,7 @@
 //! No host writes, no learning, no networking, no automatic correction commits.
 use crate::{
     lexicon::{InvalidResource, Lexicon, Mode},
-    phonetic::parse_dachen,
+    phonetic::{parse_dachen, toneless_dachen, toneless_pinyin, ZhuyinLayout},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -33,6 +33,7 @@ pub enum Origin {
     Pinyin,
     Literal,
     Correction,
+    Symbol,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -216,6 +217,7 @@ pub struct Engine {
     lexicon: Arc<Lexicon>,
     corrections: Option<CorrectionIndex>,
     english: BTreeSet<String>,
+    layout: ZhuyinLayout,
 }
 
 impl Engine {
@@ -241,7 +243,14 @@ impl Engine {
             lexicon,
             corrections,
             english,
+            layout: ZhuyinLayout::default(),
         }
+    }
+
+    /// Replace the layout between sessions. Caller invalidates old revisions.
+    pub fn with_layout(mut self, layout: ZhuyinLayout) -> Self {
+        self.layout = layout;
+        self
     }
 
     /// Compatibility view for existing Phase 2 adapters.
@@ -283,6 +292,7 @@ impl Engine {
             return (vec![literal], false);
         }
         let normalized = raw.to_ascii_lowercase();
+        let zhuyin = self.layout.canonical(raw);
         let mut out = Vec::new();
         let mut truncated = false;
         for (lookup, origin, enabled) in [
@@ -292,17 +302,29 @@ impl Engine {
             if !enabled {
                 continue;
             }
+            let key = match lookup {
+                Mode::Zhuyin => match zhuyin.as_deref() { Some(key) => key, None => continue },
+                _ => normalized.as_str(),
+            };
+            let fallback = match lookup {
+                Mode::Zhuyin => toneless_dachen(key),
+                Mode::Pinyin => toneless_pinyin(key),
+                _ => None,
+            };
+            // Do not let neutral-weight toneless rows override an explicit tone.
+            let exact = self.lexicon.lookup_page(lookup, key, 0, 1).total != 0;
+            let lookup_key = if exact { key } else { fallback.unwrap_or(key) };
             let mut offset = 0;
             loop {
                 let page = self
                     .lexicon
-                    .lookup_page(lookup, &normalized, offset, limit - offset);
+                    .lookup_page(lookup, lookup_key, offset, limit - offset);
                 for entry in page.entries {
                     out.push(RankedCandidate {
                         candidate: Candidate {
                             surface: entry.surface.clone(),
                             origin,
-                            matched_key: normalized.clone(),
+                            matched_key: lookup_key.to_owned(),
                             score: u64::from(entry.score),
                             edit_cost: 0,
                         },
@@ -318,13 +340,13 @@ impl Engine {
                     None => break,
                 }
             }
-            if let Some(path) = self.lexicon.best_path(lookup, &normalized) {
+            if let Some(path) = self.lexicon.best_path(lookup, key) {
                 if path.words > 1 {
                     out.push(RankedCandidate {
                         candidate: Candidate {
                             surface: path.text,
                             origin,
-                            matched_key: normalized.clone(),
+                            matched_key: key.to_owned(),
                             score: path.score,
                             edit_cost: 0,
                         },
@@ -345,10 +367,36 @@ impl Engine {
                 .then_with(|| a.row.cmp(&b.row))
         });
         // Never correct in Auto/Pinyin/English mode, or overwrite a valid exact path.
-        if out.is_empty() && mode == InputMode::Zhuyin {
+        // Physical-neighbor costs are only valid for the standard layout.
+        if out.is_empty() && mode == InputMode::Zhuyin && self.layout.is_standard() {
             if let Some(index) = &self.corrections {
                 out = index.suggest(&normalized, &self.lexicon);
             }
+        }
+        // Related symbols are ordinary ranked candidates, not reserved UI slots.
+        // Search at most 16 high-ranked text keywords; do not expand corrections.
+        let mut related = Vec::new();
+        let mut keywords = BTreeSet::new();
+        for parent in out.iter().filter(|p| matches!(p.candidate.origin, Origin::Zhuyin | Origin::Pinyin)).take(16) {
+            if !keywords.insert(parent.candidate.surface.as_str()) { continue; }
+            for entry in self.lexicon.lookup(Mode::Symbol, &parent.candidate.surface, 4) {
+                related.push(RankedCandidate {
+                    candidate: Candidate {
+                        surface: entry.surface.clone(), origin: Origin::Symbol,
+                        matched_key: parent.candidate.matched_key.clone(),
+                        score: u64::from(entry.score).min(parent.candidate.score), edit_cost: 0,
+                    },
+                    row: self.lexicon.entry_id(entry),
+                });
+            }
+        }
+        if !related.is_empty() {
+            out.extend(related);
+            out.sort_unstable_by(|a,b| b.candidate.score.cmp(&a.candidate.score)
+                .then_with(|| a.candidate.origin.cmp(&b.candidate.origin))
+                .then_with(|| a.candidate.surface.cmp(&b.candidate.surface))
+                .then_with(|| b.row.is_some().cmp(&a.row.is_some()))
+                .then_with(|| a.row.cmp(&b.row)));
         }
         let mut seen = BTreeSet::new();
         seen.insert(raw.to_owned());
@@ -501,6 +549,42 @@ mod tests {
         );
         assert_eq!(e.candidates("au/", InputMode::English)[0].surface, "au/");
         assert!(e.candidates("x\n", InputMode::Auto).is_empty());
+    }
+
+    #[test]
+    fn toned_and_custom_input_preserves_literal_and_exact_priority() {
+        let lex = Lexicon::from_tsv("pinyin\tming\t明\t900\npinyin\tming4\t命\t100\nzhuyin\tau/\t命\t100\nzhuyin\tqu/\t平\t100").unwrap();
+        let e = Engine::new(lex, &[]);
+        assert_eq!(e.candidates("MING4", InputMode::Pinyin)[0].surface, "命");
+        let fallback = e.candidates("ming2", InputMode::Pinyin);
+        assert_eq!(fallback[0].surface, "明");
+        assert_eq!(fallback[0].matched_key, "ming");
+        assert_eq!(fallback.last().unwrap().surface, "ming2");
+        assert_eq!(e.candidates("au/4", InputMode::Zhuyin)[0].surface, "命");
+        let mut keys = crate::phonetic::LAYOUT_KEYS.as_bytes().to_vec();
+        keys.swap(0, 1);
+        let e = e.with_layout(ZhuyinLayout::from_keys(std::str::from_utf8(&keys).unwrap()).unwrap());
+        let custom = e.candidates("1u/", InputMode::Zhuyin);
+        assert_eq!(custom[0].surface, "平");
+        assert_eq!(custom[0].matched_key, "qu/");
+        assert_eq!(custom.last().unwrap().surface, "1u/");
+        assert!(e.candidates("ripu", InputMode::Zhuyin).iter().all(|c| c.origin != Origin::Correction));
+    }
+
+    #[test]
+    fn related_symbol_candidates_are_ranked_and_keep_unicode_sequence() {
+        let lex = Lexicon::from_tsv("pinyin\tzan\t讚\t100\npinyin\tzan\t贊\t90\nsymbol\t讚\t👍\t100\nsymbol\t讚\t👩‍💻\t80\nsymbol\t星星\t★\t100").unwrap();
+        let e = Engine::new(lex, &[]);
+        let (items, _) = e.ranked("zan", InputMode::Pinyin, 16);
+        assert_eq!(items[0].candidate.surface, "讚");
+        for word in ["👍", "👩‍💻"] {
+            let item = items.iter().find(|c| c.candidate.surface == word).unwrap();
+            assert_eq!(item.candidate.origin, Origin::Symbol);
+            assert_eq!(item.candidate.matched_key, "zan");
+            assert!(item.row.is_some());
+        }
+        assert!(!items.iter().any(|c| c.candidate.surface == "★"));
+        assert_eq!(e.candidates("zan", InputMode::English).len(), 1);
     }
 
     #[test]

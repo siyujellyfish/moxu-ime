@@ -67,6 +67,8 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo test --workspace --release --locked
       - run: cargo doc --workspace --no-deps --locked
+      - name: IPC compatibility after core changes
+        run: cargo test --manifest-path spikes/ipc/Cargo.toml --locked
       - name: Offline resource compiler reproducibility
         shell: pwsh
         run: |
