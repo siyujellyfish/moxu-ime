@@ -396,18 +396,32 @@ pub fn refine_exact<E>(
     options: Refinement<'_>,
     lookup: impl FnMut(Mode, &str) -> Result<Vec<(String, u64)>, E>,
 ) -> Result<bool, E> {
-    let Some(literal) = set.items.last().filter(|item| item.candidate.origin == Origin::Literal) else {
+    let Some(literal) = set
+        .items
+        .last()
+        .filter(|item| item.candidate.origin == Origin::Literal)
+    else {
         return Ok(true);
     };
     let raw = literal.candidate.surface.clone();
     let Some(paths) = language::decode_with(
-        lookup, options.layout, options.english, options.model,
-        options.context, &raw, options.mode,
-    )? else {
+        lookup,
+        options.layout,
+        options.english,
+        options.model,
+        options.context,
+        &raw,
+        options.mode,
+    )?
+    else {
         return Ok(false);
     };
     // Keep the existing exact identity for an equivalent generated surface.
-    let mut seen: BTreeSet<_> = set.items.iter().map(|item| item.candidate.surface.clone()).collect();
+    let mut seen: BTreeSet<_> = set
+        .items
+        .iter()
+        .map(|item| item.candidate.surface.clone())
+        .collect();
     let literal = set.items.pop().expect("literal checked above");
     for path in paths {
         if seen.insert(path.text.clone()) {
@@ -419,14 +433,18 @@ pub fn refine_exact<E>(
                         2 => Origin::Pinyin,
                         _ => Origin::Mixed,
                     },
-                    matched_key: raw.clone(), score: path.score, edit_cost: 0,
+                    matched_key: raw.clone(),
+                    score: path.score,
+                    edit_cost: 0,
                 },
                 dictionary_id: None,
             });
         }
     }
     set.items.sort_by(|a, b| {
-        b.candidate.score.cmp(&a.candidate.score)
+        b.candidate
+            .score
+            .cmp(&a.candidate.score)
             .then_with(|| a.candidate.origin.cmp(&b.candidate.origin))
             .then_with(|| a.candidate.surface.cmp(&b.candidate.surface))
     });

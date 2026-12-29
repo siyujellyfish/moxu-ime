@@ -134,12 +134,25 @@ pub(crate) fn decode(
 ) -> Vec<Decoded> {
     let decoded = decode_with(
         |kind, key| {
-            Ok::<_, std::convert::Infallible>(lexicon.lookup(kind, key, MAX_POSTINGS)
-                .into_iter().map(|row| (row.surface.clone(), u64::from(row.score))).collect())
+            Ok::<_, std::convert::Infallible>(
+                lexicon
+                    .lookup(kind, key, MAX_POSTINGS)
+                    .into_iter()
+                    .map(|row| (row.surface.clone(), u64::from(row.score)))
+                    .collect(),
+            )
         },
-        layout, english, model, context, raw, mode,
-    ).unwrap_or_else(|never| match never {});
-    decoded.unwrap_or_default().into_iter()
+        layout,
+        english,
+        model,
+        context,
+        raw,
+        mode,
+    )
+    .unwrap_or_else(|never| match never {});
+    decoded
+        .unwrap_or_default()
+        .into_iter()
         .filter(|path| path.mask.count_ones() > 1 || !model.is_empty())
         .collect()
 }
@@ -204,8 +217,11 @@ pub(crate) fn decode_with<E>(
                         rows = lookup(kind, key)?;
                     }
                 }
-                edges.extend(rows.into_iter().take(MAX_POSTINGS)
-                    .map(|(word, score)| (word, score, mask)));
+                edges.extend(
+                    rows.into_iter()
+                        .take(MAX_POSTINGS)
+                        .map(|(word, score)| (word, score, mask)),
+                );
             }
             if mode == InputMode::Auto && english.contains(part) {
                 // Conservative heuristic; not a corpus-derived English weight.
@@ -249,21 +265,19 @@ pub(crate) fn decode_with<E>(
         }
     }
     let mut masks = BTreeSet::new();
-    Ok(Some(beams
-        .pop()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|h| {
-            h.words > 1
-                && h.mask & 3 != 0
-                && masks.insert(h.mask)
-        })
-        .map(|h| Decoded {
-            text: h.text,
-            score: h.score,
-            mask: h.mask,
-        })
-        .collect()))
+    Ok(Some(
+        beams
+            .pop()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|h| h.words > 1 && h.mask & 3 != 0 && masks.insert(h.mask))
+            .map(|h| Decoded {
+                text: h.text,
+                score: h.score,
+                mask: h.mask,
+            })
+            .collect(),
+    ))
 }
 
 #[cfg(test)]
