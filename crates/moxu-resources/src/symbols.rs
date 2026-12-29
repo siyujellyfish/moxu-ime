@@ -15,9 +15,7 @@ const MAX_SCALARS: usize = 32;
 fn sequence(text: &str) -> io::Result<String> {
     let mut result = String::new();
     for (index, token) in text.split_ascii_whitespace().enumerate() {
-        if index >= MAX_SCALARS
-            || token.len() > 6
-            || !token.bytes().all(|b| b.is_ascii_hexdigit())
+        if index >= MAX_SCALARS || token.len() > 6 || !token.bytes().all(|b| b.is_ascii_hexdigit())
         {
             return Err(invalid());
         }
@@ -153,7 +151,8 @@ mod tests {
         let reversed = aliases.lines().rev().collect::<Vec<_>>().join("\n");
         assert_eq!(output, import(emoji, symbols, &reversed).unwrap());
         let lexicon = Lexicon::from_tsv(&output).unwrap();
-        for (key, expected) in [("星星", "★"), ("愛心", "❤️"), ("工程師", "👩‍💻")] {
+        for (key, expected) in [("星星", "★"), ("愛心", "❤️"), ("工程師", "👩‍💻")]
+        {
             assert_eq!(lexicon.lookup(Mode::Symbol, key, 1)[0].surface, expected);
         }
         for bad in [

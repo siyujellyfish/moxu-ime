@@ -20,7 +20,9 @@ fn read(path: &std::ffi::OsStr) -> Result<String, Box<dyn std::error::Error>> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() != 4 {
-        return Err("usage: import_symbols emoji-test.txt symbols.txt aliases.tsv new-output.tsv".into());
+        return Err(
+            "usage: import_symbols emoji-test.txt symbols.txt aliases.tsv new-output.tsv".into(),
+        );
     }
     let emoji = read(&args[0])?;
     let allowed = read(&args[1])?;
