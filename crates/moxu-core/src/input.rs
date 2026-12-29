@@ -702,15 +702,17 @@ mod tests {
         let r = keys.iter().position(|&key| key == b'r').unwrap();
         let q = keys.iter().position(|&key| key == b'q').unwrap();
         keys.swap(r, q);
-        let custom = engine().with_layout(
-            ZhuyinLayout::from_keys(std::str::from_utf8(&keys).unwrap()).unwrap(),
-        );
+        let custom = engine()
+            .with_layout(ZhuyinLayout::from_keys(std::str::from_utf8(&keys).unwrap()).unwrap());
         let suggested = custom.candidates("qipu", InputMode::Zhuyin);
         assert_eq!(suggested[0].surface, "今");
         assert_eq!(suggested[0].matched_key, "rup");
         assert_eq!(suggested[0].edit_cost, distance("qipu", "qup"));
         assert_eq!(suggested.last().unwrap().surface, "qipu");
-        assert_eq!(custom.candidates("qup", InputMode::Zhuyin)[0].origin, Origin::Zhuyin);
+        assert_eq!(
+            custom.candidates("qup", InputMode::Zhuyin)[0].origin,
+            Origin::Zhuyin
+        );
         assert_eq!(e.candidates("ripu", InputMode::Auto)[0].surface, "ripu");
         assert_eq!(
             e.candidates("rup", InputMode::Zhuyin)[0].origin,
