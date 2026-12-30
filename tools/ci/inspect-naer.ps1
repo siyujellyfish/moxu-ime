@@ -243,12 +243,16 @@ try {
     if ($process.ExitCode -ne 0) { throw 'Combined worker acceptance failed' }
     Write-Output "COMBINED_MEMORY sampled_peak_ws_bytes=$peakWS sampled_peak_private_bytes=$peakPrivate"
     if ($env:CONTEXT_SOURCE -eq 'true') {
-        # First observation of a weekly-changing public corpus. The observed
-        # hashes bind this development run only; they are NOT release approval.
+        # Pin the source observed in successful development run 52718770443.
+        # A weekly update must be reviewed explicitly, never silently adopted.
+        # These pins are reproducibility controls, NOT release approval.
         $archivePath = Join-Path $root 'cmn_sentences_detailed.tsv.bz2'
         Get-PublicWorkbook 'https://downloads.tatoeba.org/exports/per_language/cmn/cmn_sentences_detailed.tsv.bz2' $archivePath
         $compressedHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
         Write-Output "CONTEXT_ARCHIVE bytes=$((Get-Item -LiteralPath $archivePath).Length) sha256=$compressedHash"
+        if ($compressedHash -cne '75c63bf363f524c806fb4a62f25f7764fba047140cb52f8d4a54ed3443111ca3') {
+            throw 'Pinned Tatoeba archive changed or is unavailable; review source version before updating the pin'
+        }
         # 7-Zip is already installed on the Windows hosted runner. Stream
         # stdout directly as bytes, never extract archive-supplied paths.
         $seven = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
@@ -283,7 +287,10 @@ try {
             $deadline.Dispose()
         }
         $corpusHash = (Get-FileHash -LiteralPath $corpus -Algorithm SHA256).Hash.ToLowerInvariant()
-        Write-Output "CONTEXT_SOURCE bytes=$total sha256=$corpusHash license=CC-BY-2.0-FR approval=development-observation-only"
+        Write-Output "CONTEXT_SOURCE bytes=$total sha256=$corpusHash license=CC-BY-2.0-FR approval=development-only"
+        if ($corpusHash -cne '9c0c52aa84bd664e40840fe969e1a5c43cba6ac60a781623a63af562e54dd458') {
+            throw 'Pinned Tatoeba expanded source changed'
+        }
         $prepared = Join-Path $root 'prepared'
         cargo run --locked --release -p moxu-resources --bin prepare_corpus -- $corpus $corpusHash $pack $manifestHash $prepared
         if ($LASTEXITCODE -ne 0) { throw 'Corpus preparation failed' }
@@ -298,7 +305,7 @@ try {
         $evaluationRegistry = Join-Path $root 'context-registry'
         cargo run --locked --release -p moxu-resources --example context_holdout -- $catalog $catalogHash $pack $manifestHash $tsv $held $heldHash $contextTable $modelHash $evaluationRegistry
         if ($LASTEXITCODE -ne 0) { throw 'Context holdout evaluation failed' }
-        Write-Output 'CONTEXT_MILESTONE: PASS (measurement only; source pin, attribution and language-quality review remain open)'
+        Write-Output 'CONTEXT_MILESTONE: PASS (measurement only; source preservation, attribution and language-quality review remain open)'
     }
 
 
