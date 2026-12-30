@@ -19,3 +19,5 @@ The new WorkerBundle / PinnedResource API accepts caller-selected paths and inde
 - Preserve original quality and architecture gates. Real corpus 今 rank41 and 天雨路滑 absent; product K accuracy not met. Persistent zero-copy mmap is not delivered; optional mapped-copy had no measured gain. Win11 host acceptance and actual commit-to-learning belong to P3.2. No change to these requirements.
 
 Integration is not release approval or P3.1 closure.
+
+52755858266 passed exact 44974dd: complete synthetic bundle startup, stable generations, real row identity within fixture, rejected invalid pins and preload refusal. No actual four-source combined run or release approval.
