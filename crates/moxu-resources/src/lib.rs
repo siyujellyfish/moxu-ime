@@ -5,6 +5,7 @@
 #![deny(unsafe_code)]
 
 pub mod context;
+pub mod corpus;
 pub mod naer;
 pub mod symbols;
 pub mod unihan;
