@@ -5,7 +5,10 @@ use moxu_core::{
     input::{Eligibility, InputMode},
     phonetic::ZhuyinLayout,
 };
-use moxu_ui_spike::{navigation::{Hints, Key, View}, Orientation};
+use moxu_ui_spike::{
+    navigation::{Hints, Key, View},
+    Orientation,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -191,9 +194,15 @@ impl EffectiveHints {
         let mut movement = Vec::new();
         for (enabled, label) in [
             (self.left, "←"),
-            (self.right && (view.expanded || view.orientation == Orientation::Horizontal), "→"),
+            (
+                self.right && (view.expanded || view.orientation == Orientation::Horizontal),
+                "→",
+            ),
             (self.up, "↑"),
-            (self.down && (view.expanded || view.orientation == Orientation::Vertical), "↓"),
+            (
+                self.down && (view.expanded || view.orientation == Orientation::Vertical),
+                "↓",
+            ),
         ] {
             if enabled {
                 movement.push(label);
@@ -231,7 +240,11 @@ impl EffectiveHints {
             _ => {}
         }
         if level == HintLevel::Full && self.escape {
-            second.push(if view.expanded { "Esc 收合".into() } else { "Esc 取消".into() });
+            second.push(if view.expanded {
+                "Esc 收合".into()
+            } else {
+                "Esc 取消".into()
+            });
         }
         [first.join(" · "), second.join(" · ")]
             .into_iter()

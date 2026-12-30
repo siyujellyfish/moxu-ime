@@ -182,7 +182,15 @@ impl Model {
         {
             return Err(fail());
         }
-        Self::build(stamp, total, surfaces, view.orientation, Some(view), digits, footer)
+        Self::build(
+            stamp,
+            total,
+            surfaces,
+            view.orientation,
+            Some(view),
+            digits,
+            footer,
+        )
     }
 
     fn build(
@@ -227,7 +235,9 @@ impl Model {
             .map(|(i, s)| {
                 let number =
                     view.map_or(Some((i + 1) as u8), |v| v.number(stamp.offset + i as u32));
-                number.filter(|&n| n <= digits).map_or_else(|| format!("  {s}"), |n| format!("{n} {s}"))
+                number
+                    .filter(|&n| n <= digits)
+                    .map_or_else(|| format!("  {s}"), |n| format!("{n} {s}"))
             })
             .collect::<Vec<_>>();
         let mut text = format!("{header}\n");
@@ -283,7 +293,11 @@ impl Model {
     }
 
     fn footer_dip(&self) -> i32 {
-        if self.footer.is_empty() { 0 } else { 48 }
+        if self.footer.is_empty() {
+            0
+        } else {
+            48
+        }
     }
 
     fn candidate_area(&self, mut client: RECT, header: i32) -> Option<RECT> {
@@ -303,7 +317,13 @@ impl Model {
 
     fn hit_test(&self, client: RECT, point: POINT, header: i32) -> Option<u32> {
         if !self.view.is_some_and(|view| view.expanded) {
-            return hit_test_candidate(self.candidate_area(client, header)?, point, self.orientation, self.count, header);
+            return hit_test_candidate(
+                self.candidate_area(client, header)?,
+                point,
+                self.orientation,
+                self.count,
+                header,
+            );
         }
         (0..self.count).find(|&index| {
             self.cell(client, header, index).is_some_and(|cell| {
@@ -396,7 +416,13 @@ unsafe fn draw_gdi(
                 bottom: top + header_height,
             };
             let mut text: Vec<u16> = line.encode_utf16().collect();
-            if DrawTextW(dc, &mut text, &mut rect, DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER) <= 0 {
+            if DrawTextW(
+                dc,
+                &mut text,
+                &mut rect,
+                DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER,
+            ) <= 0
+            {
                 ok = false;
             }
         }
@@ -751,7 +777,11 @@ impl Popup {
                 Orientation::Vertical => (420, 40 + 24 * model.count as i32),
             }
         };
-        let width_dip = if model.footer.is_empty() { width_dip } else { width_dip.max(420) };
+        let width_dip = if model.footer.is_empty() {
+            width_dip
+        } else {
+            width_dip.max(420)
+        };
         let width = scale_dip(width_dip, dpi).ok_or_else(fail)?;
         let height = scale_dip(height_dip + model.footer_dip(), dpi).ok_or_else(fail)?;
         let gap = scale_dip(8, dpi).ok_or_else(fail)?;
@@ -1279,7 +1309,9 @@ mod tests {
         assert_eq!(cell.top, 54);
         assert_eq!(model.hit_test(client, POINT { x: 201, y: 55 }, 24), Some(8));
         assert!(Model::from_view(Stamp { offset: 1, ..stamp }, 20, &surfaces, active).is_err());
-        let hinted = Model::from_view_with_hints(stamp, 20, &surfaces, active, 0, "←→ 移動\nEsc 收合").unwrap();
+        let hinted =
+            Model::from_view_with_hints(stamp, 20, &surfaces, active, 0, "←→ 移動\nEsc 收合")
+                .unwrap();
         assert_eq!(hinted.items[8], "  候選8");
         assert_eq!(hinted.hint_text(), "←→ 移動\nEsc 收合");
         assert_eq!(hinted.hit_test(client, POINT { x: 201, y: 220 }, 24), None);

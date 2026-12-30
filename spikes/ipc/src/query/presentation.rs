@@ -134,7 +134,12 @@ impl Presenter {
             .map(|row| row.candidate.surface.clone())
             .collect();
         moxu_ui_spike::Model::from_view_with_hints(
-            stamp, self.total, &surfaces, view, hints.digits, &hints.label(view, level),
+            stamp,
+            self.total,
+            &surfaces,
+            view,
+            hints.digits,
+            &hints.label(view, level),
         )
         .map(Some)
         .map_err(|_| invalid())
