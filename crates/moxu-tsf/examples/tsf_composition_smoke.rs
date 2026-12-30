@@ -1379,12 +1379,12 @@ mod probe {
             Ok(done.get())
         };
         let queue = |intent: Intent, selection_id: u64| -> Result<HostEdit> {
-            let action = prepare(intent).ok_or_else(|| fail(E_UNEXPECTED))?;
             let deadline = if intent.stamp.request_id == 5 && bridge_scope.get().is_some() {
                 bridge_deadline.get().ok_or_else(|| fail(E_UNEXPECTED))?
             } else {
                 std::time::Instant::now() + std::time::Duration::from_secs(3)
             };
+            let action = prepare(intent).ok_or_else(|| fail(E_UNEXPECTED))?;
             HostEdit::request(context, tid, selection_id, deadline, action)
         };
         let (stamp, index) = show(&mut popup, 1, None)?;
