@@ -125,9 +125,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let lexicon = Lexicon::from_tsv(std::str::from_utf8(&word_tsv)?)?;
     let mut keys = BTreeMap::<&str, BTreeSet<&str>>::new();
-    for row in lexicon.entries().filter(|row| {
-        row.mode == Mode::Pinyin && row.key.bytes().all(|b| b.is_ascii_lowercase())
-    }) {
+    for row in lexicon
+        .entries()
+        .filter(|row| row.mode == Mode::Pinyin && row.key.bytes().all(|b| b.is_ascii_lowercase()))
+    {
         keys.entry(&row.surface).or_default().insert(&row.key);
     }
     let holdout = bounded(Path::new(&args[5]), MAX_SOURCE_BYTES)?;
