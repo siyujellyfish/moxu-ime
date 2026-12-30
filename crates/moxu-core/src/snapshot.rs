@@ -545,7 +545,8 @@ pub fn refine_exact_with_word_cost<E>(
                 .then_with(|| a.candidate.surface.cmp(&b.candidate.surface))
         });
     } else {
-        set.items.sort_by_key(|item| std::cmp::Reverse(item.candidate.score));
+        set.items
+            .sort_by_key(|item| std::cmp::Reverse(item.candidate.score));
     }
     set.truncated |= set.items.len() >= MAX_SNAPSHOT_CANDIDATES;
     set.items.truncate(MAX_SNAPSHOT_CANDIDATES - 1);
@@ -646,7 +647,8 @@ pub fn expand_related_symbols_preserving_rank(
     let literal_first = position == 0;
     set.items.extend(related);
     if preserve_rank {
-        set.items.sort_by_key(|item| std::cmp::Reverse(item.candidate.score));
+        set.items
+            .sort_by_key(|item| std::cmp::Reverse(item.candidate.score));
     } else {
         set.items.sort_by(|a, b| {
             b.candidate

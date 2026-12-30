@@ -506,7 +506,15 @@ impl ShardWorker {
         loads: &mut usize,
         weights: &mut QueryWeights<'_, '_>,
     ) -> Result<Vec<(String, u64)>, LookupFailure> {
-        let limit = if self.words.as_ref().is_some_and(|words| words.word_cost != 0) { 8 } else { 4 };
+        let limit = if self
+            .words
+            .as_ref()
+            .is_some_and(|words| words.word_cost != 0)
+        {
+            8
+        } else {
+            4
+        };
         let mut postings = Vec::new();
         if let Some(words) = &self.words {
             if words.resource.lexicon.lookup_page(mode, key, 0, 1).total != 0 {

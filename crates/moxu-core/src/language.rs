@@ -188,7 +188,11 @@ pub(crate) fn decode_with<E>(
     // just for their number. Keep the legacy additive policy at cost zero.
     let net = |h: &Hypothesis| i128::from(h.score) - i128::from(word_cost) * h.words as i128;
     let beam_width = if word_cost == 0 { BEAM } else { REFINED_BEAM };
-    let posting_limit = if word_cost == 0 { MAX_POSTINGS } else { MAX_REFINED_POSTINGS };
+    let posting_limit = if word_cost == 0 {
+        MAX_POSTINGS
+    } else {
+        MAX_REFINED_POSTINGS
+    };
     let mut expansions = 0;
     for start in 0..raw.len() {
         if beams[start].is_empty() {
@@ -267,7 +271,11 @@ pub(crate) fn decode_with<E>(
                 // A different sentence prefix can share the last two
                 // words. Retain those alternatives in the bounded resource
                 // beam; legacy decoding keeps its original state pruning.
-                let prefix = if word_cost == 0 { String::new() } else { h.text.clone() };
+                let prefix = if word_cost == 0 {
+                    String::new()
+                } else {
+                    h.text.clone()
+                };
                 if *count == beam_width || !seen.insert((h.mask, h.context.words.clone(), prefix)) {
                     return false;
                 }
@@ -362,7 +370,9 @@ mod tests {
             &Context::default(),
             "abc",
             (InputMode::Pinyin, 1028),
-        ).unwrap().unwrap();
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(alternatives.len(), 2);
         assert_eq!(alternatives[0].text, "乙中文");
         assert_eq!(alternatives[1].text, "甲中文");
