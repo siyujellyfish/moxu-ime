@@ -114,7 +114,8 @@ impl Resources {
         let header: Vec<u16> = model.header.encode_utf16().collect();
         let header_px = scale_dip(model.header_dip(), self.dpi).ok_or_else(fail)?;
         self.target.BeginDraw();
-        self.target.Clear(Some(&color(self.appearance.palette().paper)));
+        self.target
+            .Clear(Some(&color(self.appearance.palette().paper)));
         self.target.DrawText(
             &header,
             &self.format,
@@ -141,7 +142,11 @@ impl Resources {
                 &text,
                 &self.format,
                 &rect,
-                if selected == Some(index as u32) { &self.selection_ink } else { &self.brush },
+                if selected == Some(index as u32) {
+                    &self.selection_ink
+                } else {
+                    &self.brush
+                },
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
                 DWRITE_MEASURING_MODE_NATURAL,
             );
@@ -221,7 +226,11 @@ impl Renderer {
                 continue;
             }
             if self.resources.as_ref().is_none_or(|res| {
-                res.backend != backend || res.size != size || res.hwnd != hwnd || res.dpi != dpi || res.appearance != model.appearance
+                res.backend != backend
+                    || res.size != size
+                    || res.hwnd != hwnd
+                    || res.dpi != dpi
+                    || res.appearance != model.appearance
             }) {
                 self.resources = None;
                 self.resources = Resources::new(hwnd, size, backend, dpi, model.appearance).ok();

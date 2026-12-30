@@ -403,8 +403,19 @@ unsafe fn draw_gdi(
     let paper = CreateSolidBrush(colorref(palette.paper));
     let highlight = CreateSolidBrush(colorref(palette.selection));
     let font = CreateFontW(
-        -font_height, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET,
-        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, 0,
+        -font_height,
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS,
+        DEFAULT_QUALITY,
+        0,
         w!("Microsoft JhengHei"),
     );
     let saved = SaveDC(dc);
@@ -413,7 +424,8 @@ unsafe fn draw_gdi(
     let mut ready = usable;
     if usable {
         old_font = SelectObject(dc, HGDIOBJ(font.0));
-        ready = !old_font.is_invalid() && old_font.0 as isize != -1
+        ready = !old_font.is_invalid()
+            && old_font.0 as isize != -1
             && FillRect(dc, &client, paper) != 0;
     }
     if !ready {
@@ -575,7 +587,8 @@ unsafe extern "system" fn window_proc(
             let index = if let Some(model) = model {
                 if GetClientRect(hwnd, &mut client).is_ok() {
                     let dpi = GetDpiForWindow(hwnd);
-                    scale_dip(model.header_dip(), dpi).and_then(|header| model.hit_test(client, point, header))
+                    scale_dip(model.header_dip(), dpi)
+                        .and_then(|header| model.hit_test(client, point, header))
                 } else {
                     None
                 }
@@ -614,7 +627,8 @@ unsafe extern "system" fn window_proc(
             let released = if let Some(model) = model {
                 if GetClientRect(hwnd, &mut client).is_ok() {
                     let dpi = GetDpiForWindow(hwnd);
-                    scale_dip(model.header_dip(), dpi).and_then(|header| model.hit_test(client, point, header))
+                    scale_dip(model.header_dip(), dpi)
+                        .and_then(|header| model.hit_test(client, point, header))
                 } else {
                     None
                 }
@@ -852,8 +866,13 @@ impl Popup {
             )
         } else {
             match model.orientation {
-                Orientation::Horizontal => (640, model.header_dip() + 3 * model.appearance.row_dip()),
-                Orientation::Vertical => (420, model.header_dip() + 16 + model.appearance.row_dip() * model.count as i32),
+                Orientation::Horizontal => {
+                    (640, model.header_dip() + 3 * model.appearance.row_dip())
+                }
+                Orientation::Vertical => (
+                    420,
+                    model.header_dip() + 16 + model.appearance.row_dip() * model.count as i32,
+                ),
             }
         };
         let width_dip = if model.footer.is_empty() {
@@ -1399,7 +1418,10 @@ mod tests {
         assert!(Model::from_view_with_hints(stamp, 20, &surfaces, active, 10, "").is_err());
         let dark = Palette::DARK.with_accent(Rgb::parse_hex("#F0F0F0").unwrap());
         assert_eq!(dark.selection_ink, Rgb(0, 0, 0));
-        assert_eq!(Palette::LIGHT.with_accent(Rgb(0, 0, 0)).selection_ink, Rgb(255, 255, 255));
+        assert_eq!(
+            Palette::LIGHT.with_accent(Rgb(0, 0, 0)).selection_ink,
+            Rgb(255, 255, 255)
+        );
         assert!(Rgb::parse_hex("#12345G").is_none());
         assert!(Appearance::new(37, false, dark).is_none());
         let compact = Appearance::new(24, true, dark).unwrap();
