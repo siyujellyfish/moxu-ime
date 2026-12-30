@@ -294,7 +294,12 @@ impl VerifiedResource {
         rows: &[u8],
         index: &[u8],
     ) -> io::Result<Self> {
-        Self::verify_inner(approved_manifest, manifest, rows, Some(Cow::Borrowed(index)))
+        Self::verify_inner(
+            approved_manifest,
+            manifest,
+            rows,
+            Some(Cow::Borrowed(index)),
+        )
     }
 
     fn verify_inner(

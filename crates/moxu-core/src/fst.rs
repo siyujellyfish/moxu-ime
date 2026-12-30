@@ -410,7 +410,11 @@ impl Index {
             }
             next = group.end;
         }
-        if next != posting_count || index.postings(0..posting_count).any(|id| id >= entries.len()) {
+        if next != posting_count
+            || index
+                .postings(0..posting_count)
+                .any(|id| id >= entries.len())
+        {
             return Err(InvalidResource);
         }
         let mut start = 0;
