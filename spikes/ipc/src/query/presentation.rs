@@ -1,6 +1,6 @@
 //! Bind validated P2/S2 windows to A/C/D navigation without host I/O.
 use super::{
-    invalid,
+    invalid, key_policy,
     snapshot_page::{Request, Row, Scope, Window},
 };
 use crate::Frame;
@@ -209,6 +209,31 @@ impl Presenter {
                 Ok(Event::Cancel)
             }
         }
+    }
+
+    /// Evaluate raw-key intent without mutation. The real host must first
+    /// translate the keyboard event and validate its focus/privacy lease.
+    pub fn route_key(
+        &self,
+        token: Presentation,
+        context: key_policy::Context<'_>,
+        press: key_policy::Press,
+    ) -> key_policy::Route {
+        if token != self.nav.view().token || (!self.nav.ready() && self.window.is_none()) {
+            return key_policy::Route::Host;
+        }
+        key_policy::route(context, self.nav.hints(), press)
+    }
+
+    pub fn effective_hints(
+        &self,
+        token: Presentation,
+        context: key_policy::Context<'_>,
+    ) -> key_policy::EffectiveHints {
+        if token != self.nav.view().token || (!self.nav.ready() && self.window.is_none()) {
+            return key_policy::EffectiveHints::default();
+        }
+        key_policy::effective(context, self.nav.hints())
     }
 
     pub fn key(&mut self, token: Presentation, key: Key) -> io::Result<Event> {
