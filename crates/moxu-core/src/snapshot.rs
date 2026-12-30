@@ -635,10 +635,61 @@ pub fn needs_correction(set: &CandidateSet, mode: InputMode, layout: &ZhuyinLayo
         && correction_eligible(&set.items[0].candidate.surface, layout)
 }
 
-/// Use a single bounded deletion index over all supplied verified Zhuyin
-/// dictionaries. False means the search exceeded its safety bound; leave the
-/// original snapshot intact. Caller must supply every relevant module or
-/// skip correction rather than publish a partial search.
+/// Reusable correction index for one complete, immutable dictionary scope.
+/// Retains only dictionary keys and generation IDs, not input or user weights.
+/// Verified resource owners must never reuse a generation for different rows.
+pub struct CorrectionPlan {
+    generations: BTreeSet<NonZeroU32>,
+    index: CorrectionIndex,
+}
+
+fn correction_generations(
+    sources: &[ExactSource<'_>],
+) -> Result<BTreeSet<NonZeroU32>, InvalidResource> {
+    let mut generations = BTreeSet::new();
+    for source in sources {
+        source.validate()?;
+        if !generations.insert(source.generation) {
+            return Err(InvalidResource);
+        }
+    }
+    Ok(generations)
+}
+
+impl CorrectionPlan {
+    /// None means the complete scope exceeded the index budget.
+    pub fn build(sources: &[ExactSource<'_>]) -> Result<Option<Self>, InvalidResource> {
+        if sources.len() > 8 {
+            return Ok(None);
+        }
+        let generations = correction_generations(sources)?;
+        let Ok(index) = CorrectionIndex::build_many(sources.iter().map(|source| source.lexicon))
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self { generations, index }))
+    }
+
+    /// Query-time layout and personalization remain independent of the
+    /// cached keys. Reject a different generation set before publishing.
+    pub fn refine(
+        &self,
+        set: &mut CandidateSet,
+        mode: InputMode,
+        layout: &ZhuyinLayout,
+        sources: &[ExactSource<'_>],
+    ) -> Result<bool, InvalidResource> {
+        if !needs_correction(set, mode, layout) {
+            return Ok(true);
+        }
+        if sources.len() > 8 || correction_generations(sources)? != self.generations {
+            return Err(InvalidResource);
+        }
+        apply_correction(&self.index, set, layout, sources)
+    }
+}
+
+/// Compatibility entrypoint for callers without a persistent resource scope.
 pub fn refine_correction(
     set: &mut CandidateSet,
     mode: InputMode,
@@ -648,20 +699,19 @@ pub fn refine_correction(
     if !needs_correction(set, mode, layout) {
         return Ok(true);
     }
-    if sources.len() > 8 {
-        return Ok(false);
-    }
-    let mut generations = BTreeSet::new();
-    for source in sources {
-        source.validate()?;
-        if !generations.insert(source.generation) {
-            return Err(InvalidResource);
-        }
-    }
-    let raw = set.items[0].candidate.surface.to_ascii_lowercase();
-    let Ok(index) = CorrectionIndex::build_many(sources.iter().map(|source| source.lexicon)) else {
+    let Some(plan) = CorrectionPlan::build(sources)? else {
         return Ok(false);
     };
+    plan.refine(set, mode, layout, sources)
+}
+
+fn apply_correction(
+    index: &CorrectionIndex,
+    set: &mut CandidateSet,
+    layout: &ZhuyinLayout,
+    sources: &[ExactSource<'_>],
+) -> Result<bool, InvalidResource> {
+    let raw = set.items[0].candidate.surface.to_ascii_lowercase();
     let Some(keys) = index.matching_keys(&raw, layout) else {
         return Ok(false);
     };

@@ -7,8 +7,8 @@ use moxu_core::{
     lexicon::Mode,
     phonetic::{parse_dachen, pinyin_key, ZhuyinLayout},
     snapshot::{
-        exact_keys, expand_related_symbols, needs_correction, query_exact, refine_correction,
-        refine_exact, CandidateSet, ExactQuery, ExactSource, Personalization, Refinement, Stamp,
+        exact_keys, expand_related_symbols, needs_correction, query_exact, refine_exact,
+        CandidateSet, CorrectionPlan, ExactQuery, ExactSource, Personalization, Refinement, Stamp,
     },
 };
 use std::{
@@ -295,6 +295,12 @@ struct Cached {
     generation: NonZeroU32,
 }
 
+enum CorrectionCache {
+    Unbuilt,
+    Unsupported,
+    Ready(CorrectionPlan),
+}
+
 /// Dedicated resource worker, not a TSF callback API. Owns one approved
 /// catalog and one exclusively opened registry; cache uses LRU and retains
 /// immutable verified bytes in parsed form. Reopen to change approved catalog.
@@ -307,6 +313,7 @@ pub struct ShardWorker {
     cache: VecDeque<Cached>,
     symbols: Option<Module>,
     words: Option<Module>,
+    correction: CorrectionCache,
 }
 
 impl ShardWorker {
@@ -321,6 +328,7 @@ impl ShardWorker {
             cache: VecDeque::new(),
             symbols: None,
             words: None,
+            correction: CorrectionCache::Unbuilt,
         })
     }
 
@@ -402,6 +410,7 @@ impl ShardWorker {
             generation,
             resource,
         });
+        self.correction = CorrectionCache::Unbuilt;
         Ok(self)
     }
 
@@ -601,7 +610,19 @@ impl ShardWorker {
                 personalization: weights.get(words.generation),
             });
         }
-        refine_correction(candidates, mode, layout, &sources).map_err(|_| invalid())
+        if matches!(self.correction, CorrectionCache::Unbuilt) {
+            self.correction = match CorrectionPlan::build(&sources).map_err(|_| invalid())? {
+                Some(plan) => CorrectionCache::Ready(plan),
+                None => CorrectionCache::Unsupported,
+            };
+        }
+        match &self.correction {
+            CorrectionCache::Ready(plan) => plan
+                .refine(candidates, mode, layout, &sources)
+                .map_err(|_| invalid()),
+            CorrectionCache::Unsupported => Ok(false),
+            CorrectionCache::Unbuilt => Err(invalid()),
+        }
     }
 
     /// Worker-side bounded refinement across shards. Cold loads are capped
@@ -1065,6 +1086,7 @@ mod tests {
                 .total,
             0
         );
+        assert!(matches!(reopened.correction, CorrectionCache::Unbuilt));
         let typo = reopened
             .query_refined(
                 rev(14),
@@ -1076,6 +1098,7 @@ mod tests {
             )
             .unwrap();
         assert!(typo.refinement_complete);
+        assert!(matches!(reopened.correction, CorrectionCache::Ready(_)));
         let page = typo.candidates.page(typo.candidates.stamp(), 0, 9).unwrap();
         let correction = &page.items[0];
         assert_eq!(correction.candidate().surface, "今");
@@ -1105,6 +1128,7 @@ mod tests {
         let page = typo.candidates.page(typo.candidates.stamp(), 0, 9).unwrap();
         assert_eq!(page.items[0].dictionary_id(), Some(id));
         assert_eq!(page.items[0].candidate().surface, "今");
+        assert!(matches!(reopened.correction, CorrectionCache::Ready(_)));
         let exact = reopened
             .query_refined(
                 rev(16),
@@ -1150,6 +1174,7 @@ mod tests {
         let original_generation = reopened.generation();
         let mut reopened = reopened.with_words(&words_path, word_hash).unwrap();
         assert_ne!(reopened.generation(), original_generation);
+        assert!(matches!(reopened.correction, CorrectionCache::Unbuilt));
         let exact = reopened
             .query(
                 rev(18),
@@ -1193,6 +1218,21 @@ mod tests {
             )
             .unwrap();
         assert_eq!(denied.page(denied.stamp(), 0, 9).unwrap().total, 0);
+        assert!(matches!(reopened.correction, CorrectionCache::Unbuilt));
+        let typo = reopened
+            .query_refined(
+                rev(21),
+                "ripu",
+                InputMode::Zhuyin,
+                &layout,
+                Eligibility::Allowed,
+                options(),
+            )
+            .unwrap();
+        assert!(typo.refinement_complete);
+        assert!(matches!(reopened.correction, CorrectionCache::Ready(_)));
+        let page = typo.candidates.page(typo.candidates.stamp(), 0, 9).unwrap();
+        assert_eq!(page.items[0].dictionary_id(), Some(id));
         drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
     }

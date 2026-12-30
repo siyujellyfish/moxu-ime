@@ -10,8 +10,9 @@ This is an implementation handoff, not P3.1 closure or permission to activate TS
 | 52626680728 | Common-word adapter and worker integration, T01–T05, synthetic word fixtures |
 | 52627904750 (0b3a4e5) | Full Windows regression and actual NAER workbook identity/schema inspection; last verified baseline |
 | 52638938200 (7d69bf1) | All regular Windows gates passed; pinned NAER source hashes matched, raw frequency header check failed before compilation |
+| 52639737367 (37f4f85) | Full Windows gates and actual pinned NAER normalization, compilation, load and six lookups passed |
 
-Windows runner evidence is not a real Win11 desktop result or a production language quality metric. Two earlier NAER attempts stopped at formatting. The subsequent run passed the regular regression but failed the frequency header comparison; compilation/actual word pack acceptance remain open.
+Windows runner evidence is not a real Win11 desktop result or a production language quality metric. Two earlier NAER attempts stopped at formatting. The subsequent run passed the regular regression but failed the frequency header comparison; compilation/actual word pack acceptance later passed in 52639737367.
 
 ## Service contract
 - Construct `ShardWorker::open` or `open_with_symbols` with independently approved digests and exclusive Registry; optionally attach approved common words with `with_words` before exposing readiness. Catalog/word/symbol combinations bind the snapshot generation; per-module dictionary IDs have their own generations.
@@ -22,7 +23,7 @@ Windows runner evidence is not a real Win11 desktop result or a production langu
 - Current host branch d63ba54e remains unsynchronized with this core work; integrate after approved P3.1 merge, do not activate the passive sink on the basis of these worker tests.
 
 ## Remaining acceptance and release constraints
-- Pinned NAER workbook compilation, accepted/excluded reading counts and real pack lookups must pass. Official download page https://coct.naer.edu.tw/page.jsp?ID=41 explicitly labels TBCL 2026 and general frequency table CC BY (checked 2026-12-30), but does not state an exact license version in that notice. Preserve names, exact file hashes, attribution and transformation provenance. Do not mislabel data MIT, ship unreviewed derived packs or import the CC BY ND reference guides.
+- Pinned NAER workbook compilation and six real pack lookups passed in 52639737367 at 37f4f85: 12,699 of 13,290 records accepted; 591 unsupported, 12,615 accepted words have frequency. Real combined catalog/word-worker scenarios remain to be measured. Official download page https://coct.naer.edu.tw/page.jsp?ID=41 explicitly labels TBCL 2026 and general frequency table CC BY (checked 2026-12-30), but does not state an exact license version in that notice. Preserve names, exact file hashes, attribution and transformation provenance. Do not mislabel data MIT, ship unreviewed derived packs or import the CC BY ND reference guides.
 - Original baseline scenarios must distinguish synthetic fixtures from real corpus ranking. Unihan coverage is not word accuracy. Actual CLDR alias data approval, calibrated frequency/accuracy, installer notices and target hardware remain open as appropriate to controlling gates.
 - Safe owned validated FST loader remains current. mmap/zero-copy is not delivered; explicit mapped backing, Windows fault isolation and memory measurement remain open. No weakened integrity checks or latency goal; no claim of P3.1 closure.
 - Full batch Gate and synchronization with main remain necessary. This handoff has no checkpoint trigger and does not advance the verified SHA or start a redundant CI job.
