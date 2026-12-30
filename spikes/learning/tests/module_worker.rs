@@ -6,7 +6,10 @@ use moxu_core::{
     phonetic::ZhuyinLayout,
 };
 use moxu_ipc_spike::{
-    query::{snapshot_page::{Request, Scope}, snapshot_service::{Begin, Choice, Session}},
+    query::{
+        snapshot_page::{Request, Scope},
+        snapshot_service::{Begin, Choice, Session},
+    },
     selection::{Ack, Outcome, Receipt},
 };
 use moxu_learning_spike::{
@@ -76,34 +79,79 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     let mut target = None;
     let mut service = Session::new(1, worker.generation()).unwrap();
     for rev in 1..=2 {
-        let stamp = moxu_core::snapshot::Stamp { generation: worker.generation(), revision: revision(rev) };
-        let scope = Scope { session: 1, stamp, presentation: rev };
-        let begin = Begin { scope, mode: InputMode::Auto, raw: "i".into() };
+        let stamp = moxu_core::snapshot::Stamp {
+            generation: worker.generation(),
+            revision: revision(rev),
+        };
+        let scope = Scope {
+            session: 1,
+            stamp,
+            presentation: rev,
+        };
+        let begin = Begin {
+            scope,
+            mode: InputMode::Auto,
+            raw: "i".into(),
+        };
         let id = (rev - 1) * 4 + 1;
-        let response = service.dispatch(&begin.encode(id).unwrap(), Eligibility::Allowed, |query| {
-            Ok(worker.query_refined(
-                query.scope.stamp.revision,
-                &query.raw,
-                query.mode,
-                &layout,
-                Eligibility::Allowed,
-                options(),
-            )?.candidates)
-        }).unwrap();
+        let response = service
+            .dispatch(&begin.encode(id).unwrap(), Eligibility::Allowed, |query| {
+                Ok(worker
+                    .query_refined(
+                        query.scope.stamp.revision,
+                        &query.raw,
+                        query.mode,
+                        &layout,
+                        Eligibility::Allowed,
+                        options(),
+                    )?
+                    .candidates)
+            })
+            .unwrap();
         let meta = begin.accept(&response, id).unwrap();
-        let request = Request { scope, offset: 0, limit: 9 };
-        let response = service.dispatch(&request.encode(id + 1).unwrap(), Eligibility::Allowed, |_| panic!("paging must not query worker")).unwrap();
-        let page = moxu_ipc_spike::query::snapshot_page::accept(&response, id + 1, request).unwrap();
+        let request = Request {
+            scope,
+            offset: 0,
+            limit: 9,
+        };
+        let response = service
+            .dispatch(
+                &request.encode(id + 1).unwrap(),
+                Eligibility::Allowed,
+                |_| panic!("paging must not query worker"),
+            )
+            .unwrap();
+        let page =
+            moxu_ipc_spike::query::snapshot_page::accept(&response, id + 1, request).unwrap();
         assert_eq!(meta.total, page.total);
         assert_eq!(page.rows[0].candidate.surface, "一");
-        let index = page.rows.iter().position(|item| item.candidate.surface == "喔").unwrap();
+        let index = page
+            .rows
+            .iter()
+            .position(|item| item.candidate.surface == "喔")
+            .unwrap();
         target = page.rows[index].dictionary_id;
-        let symbol = page.rows.iter().find(|item| item.candidate.origin == Origin::Symbol).unwrap();
+        let symbol = page
+            .rows
+            .iter()
+            .find(|item| item.candidate.origin == Origin::Symbol)
+            .unwrap();
         assert_eq!(symbol.candidate.surface, "👩‍💻");
-        assert_ne!(symbol.dictionary_id.unwrap().generation, target.unwrap().generation);
-        let choice = Choice { scope, index: index as u32 };
-        let (response, event) = service.control(&choice.encode(id + 2).unwrap(), Eligibility::Allowed).unwrap();
-        assert_eq!(Receipt::accept(&response, id + 2, id + 2).unwrap(), Receipt::Reserved);
+        assert_ne!(
+            symbol.dictionary_id.unwrap().generation,
+            target.unwrap().generation
+        );
+        let choice = Choice {
+            scope,
+            index: index as u32,
+        };
+        let (response, event) = service
+            .control(&choice.encode(id + 2).unwrap(), Eligibility::Allowed)
+            .unwrap();
+        assert_eq!(
+            Receipt::accept(&response, id + 2, id + 2).unwrap(),
+            Receipt::Reserved
+        );
         assert!(event.is_none());
         let policy = CommitPolicy {
             stamp,
@@ -112,13 +160,28 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
             day: 100,
         };
         // Synthetic Applied report: actual TSF edit still belongs to M6.
-        let ack = Ack { selection_id: id + 2, outcome: Outcome::Applied };
-        let (response, event) = service.control(&ack.encode(id + 3).unwrap(), Eligibility::Allowed).unwrap();
-        assert_eq!(Receipt::accept(&response, id + 3, id + 2).unwrap(), Receipt::Recorded);
+        let ack = Ack {
+            selection_id: id + 2,
+            outcome: Outcome::Applied,
+        };
+        let (response, event) = service
+            .control(&ack.encode(id + 3).unwrap(), Eligibility::Allowed)
+            .unwrap();
+        assert_eq!(
+            Receipt::accept(&response, id + 3, id + 2).unwrap(),
+            Receipt::Recorded
+        );
         let confirmed = event.unwrap();
         assert_eq!(confirmed.outcome, Outcome::Applied);
         assert_eq!(confirmed.reservation.item().dictionary_id(), target);
-        assert!(db.confirm_reservation(confirmed.reservation, policy, policy, CommitOutcome::Applied).unwrap());
+        assert!(db
+            .confirm_reservation(
+                confirmed.reservation,
+                policy,
+                policy,
+                CommitOutcome::Applied
+            )
+            .unwrap());
     }
     let mut clock = 100;
     let mut calls = BTreeMap::new();

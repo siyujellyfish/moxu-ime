@@ -582,7 +582,11 @@ mod transport {
                     let snapshot = settings.snapshot().map_err(|_| "fixture snapshot")?;
                     let set = engine.query(NonZeroU64::new(3).unwrap(), "ming", InputMode::Pinyin);
                     let begin = snapshot_service::Begin {
-                        scope: snapshot_page::Scope { session, stamp: set.stamp(), presentation: 1 },
+                        scope: snapshot_page::Scope {
+                            session,
+                            stamp: set.stamp(),
+                            presentation: 1,
+                        },
                         mode: InputMode::Pinyin,
                         raw: "ming".into(),
                     };
@@ -684,25 +688,52 @@ mod transport {
                         stamp: set.stamp(),
                         presentation: active.token.version,
                     };
-                    let request = snapshot_page::Request { scope, offset: selection.absolute_index, limit: 1 };
+                    let request = snapshot_page::Request {
+                        scope,
+                        offset: selection.absolute_index,
+                        limit: 1,
+                    };
                     request.encode(wire_id)?.write_to(&mut file)?;
-                    let offered = snapshot_page::accept(&Frame::read_from(&mut file)?, wire_id, request)?;
+                    let offered =
+                        snapshot_page::accept(&Frame::read_from(&mut file)?, wire_id, request)?;
                     assert_eq!(offered.rows.as_slice(), &[row]);
                     wire_id += 1;
-                    let choice = snapshot_service::Choice { scope, index: selection.absolute_index };
+                    let choice = snapshot_service::Choice {
+                        scope,
+                        index: selection.absolute_index,
+                    };
                     choice.encode(wire_id)?.write_to(&mut file)?;
-                    assert_eq!(selection::Receipt::accept(&Frame::read_from(&mut file)?, wire_id, wire_id)?, selection::Receipt::Reserved);
-                    let ack = selection::Ack { selection_id: wire_id, outcome: selection::Outcome::NotApplied };
+                    assert_eq!(
+                        selection::Receipt::accept(
+                            &Frame::read_from(&mut file)?,
+                            wire_id,
+                            wire_id
+                        )?,
+                        selection::Receipt::Reserved
+                    );
+                    let ack = selection::Ack {
+                        selection_id: wire_id,
+                        outcome: selection::Outcome::NotApplied,
+                    };
                     wire_id += 1;
                     ack.encode(wire_id)?.write_to(&mut file)?;
-                    assert_eq!(selection::Receipt::accept(&Frame::read_from(&mut file)?, wire_id, ack.selection_id)?, selection::Receipt::Recorded);
+                    assert_eq!(
+                        selection::Receipt::accept(
+                            &Frame::read_from(&mut file)?,
+                            wire_id,
+                            ack.selection_id
+                        )?,
+                        selection::Receipt::Recorded
+                    );
                     wire_id += 1;
                     assert!(ui.model(popup_id)?.is_none());
                     assert!(popup.take_mouse_intent(stamp).is_none());
                     popup_id += 1;
                 }
                 println!("D expanded Presenter -> HWND automatic/GDI, configured light/dark font/density, nonselectable hint footer, stale column click, drag rejection and exact final row: PASS");
-                println!("Q2/P2/C2/A1 over authenticated named pipe, NotApplied fixture receipt: PASS");
+                println!(
+                    "Q2/P2/C2/A1 over authenticated named pipe, NotApplied fixture receipt: PASS"
+                );
                 println!("804 distinct exact candidates across 51 pipe pages: PASS");
                 println!("51 native HWND candidate updates, cell hit-testing, no activation, stale and single-use mouse selection: PASS");
             }
@@ -1002,8 +1033,11 @@ mod transport {
                         let request = Frame::read_from(&mut pipe)?;
                         assert_eq!(request.request_id, expected_id);
                         expected_id += 1;
-                        let response = if request.payload.starts_with(b"C2") || request.payload.starts_with(b"A1") {
-                            let (response, event) = service.control(&request, Eligibility::Allowed)?;
+                        let response = if request.payload.starts_with(b"C2")
+                            || request.payload.starts_with(b"A1")
+                        {
+                            let (response, event) =
+                                service.control(&request, Eligibility::Allowed)?;
                             if let Some(event) = event {
                                 assert_eq!(event.outcome, selection::Outcome::NotApplied);
                                 assert_eq!(event.reservation.item().candidate().surface, "ming");
@@ -1013,7 +1047,13 @@ mod transport {
                             response
                         } else {
                             service.dispatch(&request, Eligibility::Allowed, |begin| {
-                                Ok(engine.query(begin.scope.stamp.revision, &begin.raw, begin.mode))
+                                Ok(
+                                    engine.query(
+                                        begin.scope.stamp.revision,
+                                        &begin.raw,
+                                        begin.mode,
+                                    ),
+                                )
                             })?
                         };
                         if let Some(deadline) = service.pending_deadline() {
