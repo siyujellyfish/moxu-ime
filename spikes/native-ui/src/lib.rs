@@ -980,7 +980,6 @@ mod tests {
         assert!(Model::new(s, 34, &["a\n".into()], Orientation::Horizontal).is_err());
         assert!(Model::new(s, 34, &[], Orientation::Horizontal).is_err());
 
-
         use navigation::{Action, Key, Navigation, Presentation};
         let token = Presentation {
             session: 1,
@@ -1000,65 +999,101 @@ mod tests {
         let current = nav.view();
         assert_eq!(current.selected, 1);
         assert_eq!(nav.key(token, Key::Confirm), Action::Ignored);
-        assert!(matches!(nav.key(current.token, Key::PageDown), Action::Load(_)));
+        assert!(matches!(
+            nav.key(current.token, Key::PageDown),
+            Action::Load(_)
+        ));
         let page = nav.view();
         assert_eq!((page.offset, page.selected), (9, 10));
         assert!(!nav.publish(first));
         assert!(nav.publish(page));
         assert!(matches!(nav.key(page.token, Key::Down), Action::Load(_)));
         let expanded = nav.view();
-        assert_eq!((expanded.offset, expanded.count, expanded.columns), (9, 23, 3));
+        assert_eq!(
+            (expanded.offset, expanded.count, expanded.columns),
+            (9, 23, 3)
+        );
         assert_eq!(expanded.selected, 10);
         assert!(nav.publish(expanded));
         assert_eq!(expanded.number(10), Some(2));
         assert_eq!(expanded.number(19), None);
-        assert!(matches!(nav.key(expanded.token, Key::Right), Action::Changed(_)));
+        assert!(matches!(
+            nav.key(expanded.token, Key::Right),
+            Action::Changed(_)
+        ));
         let second = nav.view();
         assert_eq!(second.selected, 19);
         assert_eq!(second.number(10), None);
         assert_eq!(second.number(19), Some(2));
         // A mouse press cannot survive a presentation change.
         assert!(nav.mouse_down(second.token, 19));
-        assert!(matches!(nav.key(second.token, Key::Down), Action::Changed(_)));
+        assert!(matches!(
+            nav.key(second.token, Key::Down),
+            Action::Changed(_)
+        ));
         let third = nav.view();
         assert_eq!(nav.mouse_up(second.token, 19), Action::Ignored);
         assert!(matches!(nav.key(third.token, Key::PageUp), Action::Load(_)));
         let prefix = nav.view();
         assert_eq!((prefix.offset, prefix.count), (0, 9));
         assert!(nav.publish(prefix));
-        assert!(matches!(nav.key(prefix.token, Key::PageDown), Action::Load(_)));
+        assert!(matches!(
+            nav.key(prefix.token, Key::PageDown),
+            Action::Load(_)
+        ));
         let page = nav.view();
         assert_eq!((page.offset, page.count), (9, 23));
         assert!(nav.publish(page));
-        assert!(matches!(nav.key(page.token, Key::Right), Action::Changed(_)));
+        assert!(matches!(
+            nav.key(page.token, Key::Right),
+            Action::Changed(_)
+        ));
         let page = nav.view();
-        assert!(matches!(nav.key(page.token, Key::Right), Action::Changed(_)));
+        assert!(matches!(
+            nav.key(page.token, Key::Right),
+            Action::Changed(_)
+        ));
         let tail = nav.view();
         assert_eq!(tail.selected, 31);
         assert_eq!(nav.hints().digits, 5);
         assert_eq!(nav.key(tail.token, Key::Digit(6)), Action::Ignored);
         assert!(matches!(nav.key(tail.token, Key::Escape), Action::Load(_)));
         let collapsed = nav.view();
-        assert_eq!((collapsed.offset, collapsed.count, collapsed.selected), (27, 5, 31));
+        assert_eq!(
+            (collapsed.offset, collapsed.count, collapsed.selected),
+            (27, 5, 31)
+        );
         assert!(nav.publish(collapsed));
         assert!(nav.mouse_down(collapsed.token, 31));
         assert_eq!(nav.mouse_up(collapsed.token, 30), Action::Ignored);
         assert!(nav.mouse_down(collapsed.token, 31));
-        assert!(matches!(nav.mouse_up(collapsed.token, 31), Action::Selected(_)));
+        assert!(matches!(
+            nav.mouse_up(collapsed.token, 31),
+            Action::Selected(_)
+        ));
         assert_eq!(nav.key(collapsed.token, Key::Confirm), Action::Ignored);
         assert!(!nav.publish(collapsed));
 
-        let token = Presentation { session: 2, ..token };
+        let token = Presentation {
+            session: 2,
+            ..token
+        };
         let mut vertical = Navigation::new(token, 20, Orientation::Vertical, 7, 2).unwrap();
         assert!(vertical.publish(vertical.view()));
         assert_eq!(vertical.key(token, Key::Left), Action::Ignored);
         assert!(matches!(vertical.key(token, Key::Down), Action::Changed(_)));
         let current = vertical.view();
         assert_eq!(current.selected, 1);
-        assert!(matches!(vertical.key(current.token, Key::Right), Action::Load(_)));
+        assert!(matches!(
+            vertical.key(current.token, Key::Right),
+            Action::Load(_)
+        ));
         let expanded = vertical.view();
         assert!(vertical.publish(expanded));
-        assert!(matches!(vertical.key(expanded.token, Key::Right), Action::Changed(_)));
+        assert!(matches!(
+            vertical.key(expanded.token, Key::Right),
+            Action::Changed(_)
+        ));
         let active = vertical.view();
         assert_eq!(active.selected, 8);
         assert!(matches!(
