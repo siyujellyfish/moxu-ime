@@ -7,7 +7,7 @@ use moxu_core::{
     lexicon::Mode,
     phonetic::{parse_dachen, pinyin_key, ZhuyinLayout},
     snapshot::{
-        exact_keys, expand_related_symbols, needs_correction, query_exact,
+        exact_keys, expand_related_symbols_preserving_rank, needs_correction, query_exact,
         refine_exact_with_word_cost, CandidateSet, CorrectionPlan, ExactQuery, ExactSource,
         Personalization, Refinement, Stamp,
     },
@@ -420,6 +420,7 @@ impl ShardWorker {
         }
         identity.extend_from_slice(&approved_words);
         if word_cost != 0 {
+            identity.extend_from_slice(b"nbest-v1\0");
             identity.extend_from_slice(&word_cost.to_le_bytes());
         }
         self.generation = self.registry.register(sha256(&identity)?)?;
@@ -505,6 +506,7 @@ impl ShardWorker {
         loads: &mut usize,
         weights: &mut QueryWeights<'_, '_>,
     ) -> Result<Vec<(String, u64)>, LookupFailure> {
+        let limit = if self.words.as_ref().is_some_and(|words| words.word_cost != 0) { 8 } else { 4 };
         let mut postings = Vec::new();
         if let Some(words) = &self.words {
             if words.resource.lexicon.lookup_page(mode, key, 0, 1).total != 0 {
@@ -517,7 +519,7 @@ impl ShardWorker {
                         lexicon: words.resource.lexicon.as_ref(),
                         personalization: weights.get(words.generation),
                     }
-                    .beam_postings(mode, key)
+                    .beam_postings_with_limit(mode, key, limit)
                     .map_err(|_| LookupFailure::Io(invalid()))?,
                 );
             }
@@ -548,14 +550,14 @@ impl ShardWorker {
                     lexicon: entry.resource.lexicon.as_ref(),
                     personalization: weights.get(entry.generation),
                 }
-                .beam_postings(mode, key)
+                .beam_postings_with_limit(mode, key, limit)
                 .map_err(|_| LookupFailure::Io(invalid()))?,
             );
         }
         postings.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         let mut seen = BTreeSet::new();
         postings.retain(|(word, _)| seen.insert(word.clone()));
-        postings.truncate(4);
+        postings.truncate(limit);
         Ok(postings)
     }
 
@@ -719,13 +721,14 @@ impl ShardWorker {
                     .ok_or_else(invalid)?;
                 if page.total > 1 {
                     weights.ensure(symbols.generation)?;
-                    expand_related_symbols(
+                    expand_related_symbols_preserving_rank(
                         &mut candidates,
                         ExactSource {
                             generation: symbols.generation,
                             lexicon: symbols.resource.lexicon.as_ref(),
                             personalization: weights.get(symbols.generation),
                         },
+                        word_cost != 0,
                     )
                     .map_err(|_| invalid())?;
                 }

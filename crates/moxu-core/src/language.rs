@@ -14,6 +14,8 @@ const MAX_BONUS: u32 = 10_000;
 const MAX_SPAN: usize = 16;
 const MAX_POSTINGS: usize = 4;
 const BEAM: usize = 4;
+pub(crate) const MAX_REFINED_POSTINGS: usize = 8;
+const REFINED_BEAM: usize = 8;
 const MAX_EXPANSIONS: usize = 16_384;
 
 fn valid_word(word: &str) -> bool {
@@ -158,7 +160,7 @@ pub(crate) fn decode(
 }
 
 /// Shared decoder, independent of the storage layout. The provider supplies
-/// ranked exact postings (at most four). None means expansion budget spent;
+/// ranked exact postings (four legacy or eight resource-scored). None means expansion budget spent;
 /// a provider failure aborts the entire refinement.
 pub(crate) fn decode_with<E>(
     mut lookup: impl FnMut(Mode, &str) -> Result<Vec<(String, u64)>, E>,
@@ -185,6 +187,8 @@ pub(crate) fn decode_with<E>(
     // Compare signed net path scores so more short edges are not rewarded
     // just for their number. Keep the legacy additive policy at cost zero.
     let net = |h: &Hypothesis| i128::from(h.score) - i128::from(word_cost) * h.words as i128;
+    let beam_width = if word_cost == 0 { BEAM } else { REFINED_BEAM };
+    let posting_limit = if word_cost == 0 { MAX_POSTINGS } else { MAX_REFINED_POSTINGS };
     let mut expansions = 0;
     for start in 0..raw.len() {
         if beams[start].is_empty() {
@@ -223,7 +227,7 @@ pub(crate) fn decode_with<E>(
                 }
                 edges.extend(
                     rows.into_iter()
-                        .take(MAX_POSTINGS)
+                        .take(posting_limit)
                         .map(|(word, score)| (word, score, mask)),
                 );
             }
@@ -260,7 +264,11 @@ pub(crate) fn decode_with<E>(
             let mut seen = BTreeSet::new();
             dest.retain(|h| {
                 let count = &mut counts[usize::from(h.mask)];
-                if *count == BEAM || !seen.insert((h.mask, h.context.words.clone())) {
+                // A different sentence prefix can share the last two
+                // words. Retain those alternatives in the bounded resource
+                // beam; legacy decoding keeps its original state pruning.
+                let prefix = if word_cost == 0 { String::new() } else { h.text.clone() };
+                if *count == beam_width || !seen.insert((h.mask, h.context.words.clone(), prefix)) {
                     return false;
                 }
                 *count += 1;
@@ -268,13 +276,25 @@ pub(crate) fn decode_with<E>(
             });
         }
     }
-    let mut masks = BTreeSet::new();
+    let mut counts = [0; 8];
+    let mut surfaces = BTreeSet::new();
+    let output_limit = if word_cost == 0 { 1 } else { REFINED_BEAM };
     Ok(Some(
         beams
             .pop()
             .unwrap_or_default()
             .into_iter()
-            .filter(|h| h.words > 1 && h.mask & 3 != 0 && masks.insert(h.mask))
+            .filter(|h| {
+                let count = &mut counts[usize::from(h.mask)];
+                if h.words <= 1 || h.mask & 3 == 0 || *count >= output_limit {
+                    return false;
+                }
+                if word_cost != 0 && !surfaces.insert(h.text.clone()) {
+                    return false;
+                }
+                *count += 1;
+                true
+            })
             .map(|h| Decoded {
                 text: h.text,
                 score: h
@@ -327,5 +347,26 @@ mod tests {
         };
         assert_eq!(decode(0)[0].text, "甲乙丙");
         assert_eq!(decode(1028)[0].text, "雙丙");
+        let alternatives = decode_with(
+            |_, key| {
+                Ok::<_, std::convert::Infallible>(match key {
+                    "a" => vec![("乙".to_owned(), 100), ("甲".to_owned(), 90)],
+                    "b" => vec![("中".to_owned(), 100)],
+                    "c" => vec![("文".to_owned(), 100)],
+                    _ => Vec::new(),
+                })
+            },
+            &layout,
+            &english,
+            &empty,
+            &Context::default(),
+            "abc",
+            (InputMode::Pinyin, 1028),
+        ).unwrap().unwrap();
+        assert_eq!(alternatives.len(), 2);
+        assert_eq!(alternatives[0].text, "乙中文");
+        assert_eq!(alternatives[1].text, "甲中文");
+        assert_eq!(alternatives[0].score, 0);
+        assert_eq!(alternatives[1].score, 0);
     }
 }

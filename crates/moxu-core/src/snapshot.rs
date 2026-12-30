@@ -285,11 +285,24 @@ impl ExactSource<'_> {
         mode: Mode,
         key: &str,
     ) -> Result<Vec<(String, u64)>, InvalidResource> {
+        self.beam_postings_with_limit(mode, key, 4)
+    }
+
+    /// The resource-scored decoder may request up to eight postings.
+    pub fn beam_postings_with_limit(
+        &self,
+        mode: Mode,
+        key: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, u64)>, InvalidResource> {
         self.validate()?;
+        if !(1..=language::MAX_REFINED_POSTINGS).contains(&limit) {
+            return Err(InvalidResource);
+        }
         if self.personalization.is_none() {
             return Ok(self
                 .lexicon
-                .lookup(mode, key, 4)
+                .lookup(mode, key, limit)
                 .into_iter()
                 .map(|row| (row.surface.clone(), u64::from(row.score)))
                 .collect());
@@ -312,7 +325,7 @@ impl ExactSource<'_> {
         rows.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
         Ok(rows
             .into_iter()
-            .take(4)
+            .take(limit)
             .map(|(word, score)| (word.to_owned(), score))
             .collect())
     }
@@ -520,13 +533,20 @@ pub fn refine_exact_with_word_cost<E>(
             });
         }
     }
-    set.items.sort_by(|a, b| {
-        b.candidate
-            .score
-            .cmp(&a.candidate.score)
-            .then_with(|| a.candidate.origin.cmp(&b.candidate.origin))
-            .then_with(|| a.candidate.surface.cmp(&b.candidate.surface))
-    });
+    // Signed net beam scores can saturate at zero in the public score.
+    // Stable sorting by score alone preserves the decoder's ordered ties
+    // rather than letting lexical surface order undo the search ranking.
+    if word_cost == 0 {
+        set.items.sort_by(|a, b| {
+            b.candidate
+                .score
+                .cmp(&a.candidate.score)
+                .then_with(|| a.candidate.origin.cmp(&b.candidate.origin))
+                .then_with(|| a.candidate.surface.cmp(&b.candidate.surface))
+        });
+    } else {
+        set.items.sort_by_key(|item| std::cmp::Reverse(item.candidate.score));
+    }
     set.truncated |= set.items.len() >= MAX_SNAPSHOT_CANDIDATES;
     set.items.truncate(MAX_SNAPSHOT_CANDIDATES - 1);
     if options.mode == InputMode::Auto && options.english.contains(&raw.to_ascii_lowercase()) {
@@ -545,6 +565,15 @@ pub fn refine_exact_with_word_cost<E>(
 pub fn expand_related_symbols(
     set: &mut CandidateSet,
     source: ExactSource<'_>,
+) -> Result<(), InvalidResource> {
+    expand_related_symbols_preserving_rank(set, source, false)
+}
+
+/// Resource-scored alternatives preserve decoder order on saturated ties.
+pub fn expand_related_symbols_preserving_rank(
+    set: &mut CandidateSet,
+    source: ExactSource<'_>,
+    preserve_rank: bool,
 ) -> Result<(), InvalidResource> {
     source.validate()?;
     let mut keywords = BTreeSet::new();
@@ -616,14 +645,17 @@ pub fn expand_related_symbols(
     let literal = set.items.remove(position);
     let literal_first = position == 0;
     set.items.extend(related);
-    // Stable sort preserves existing real-row tie ordering.
-    set.items.sort_by(|a, b| {
-        b.candidate
-            .score
-            .cmp(&a.candidate.score)
-            .then_with(|| a.candidate.origin.cmp(&b.candidate.origin))
-            .then_with(|| a.candidate.surface.cmp(&b.candidate.surface))
-    });
+    if preserve_rank {
+        set.items.sort_by_key(|item| std::cmp::Reverse(item.candidate.score));
+    } else {
+        set.items.sort_by(|a, b| {
+            b.candidate
+                .score
+                .cmp(&a.candidate.score)
+                .then_with(|| a.candidate.origin.cmp(&b.candidate.origin))
+                .then_with(|| a.candidate.surface.cmp(&b.candidate.surface))
+        });
+    }
     let mut seen = BTreeSet::from([literal.candidate.surface.clone()]);
     set.items
         .retain(|item| seen.insert(item.candidate.surface.clone()));
