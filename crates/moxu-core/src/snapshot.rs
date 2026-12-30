@@ -938,6 +938,52 @@ mod tests {
         assert!(set.page(set.stamp(), 0, 9).unwrap().items[0]
             .dictionary_id()
             .is_none());
+
+        // The real corpus exposed starvation after the first 16 postings.
+        // Exercise a low-ranked exact correction row without a special case.
+        let mut tsv = String::from("zhuyin\trup\t今\t0\n");
+        for i in 0..32 {
+            tsv.push_str(&format!(
+                "zhuyin\trup\t{}\t100\n",
+                char::from_u32(0x4e00 + i).unwrap()
+            ));
+        }
+        let crowded = Lexicon::from_tsv(&tsv).unwrap();
+        let layout = ZhuyinLayout::default();
+        let generation = NonZeroU32::new(2).unwrap();
+        let stamp = Stamp {
+            generation,
+            revision: revision(4),
+        };
+        let sources = [ExactSource {
+            generation,
+            lexicon: &crowded,
+            personalization: None,
+        }];
+        let mut set = query_exact(ExactQuery {
+            stamp,
+            raw: "ripu",
+            mode: InputMode::Zhuyin,
+            layout: &layout,
+            eligibility: Eligibility::Allowed,
+            sources: &sources,
+        })
+        .unwrap();
+        let plan = CorrectionPlan::build(&sources).unwrap().unwrap();
+        assert!(plan
+            .refine(&mut set, InputMode::Zhuyin, &layout, &sources)
+            .unwrap());
+        let page = set.page(stamp, 0, 64).unwrap();
+        assert_eq!(page.total, 34);
+        assert_eq!(page.items[32].candidate().surface, "今");
+        assert_eq!(page.items[32].candidate().edit_cost, 3);
+        assert_eq!(
+            page.items[32].dictionary_id().unwrap().row.get(),
+            crowded
+                .entry_id(crowded.lookup_page(Mode::Zhuyin, "rup", 32, 1).entries[0])
+                .unwrap()
+        );
+        assert_eq!(page.items[33].candidate().surface, "ripu");
     }
 
     #[test]
