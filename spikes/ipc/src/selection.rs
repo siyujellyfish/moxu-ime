@@ -136,7 +136,7 @@ pub enum Receipt {
     Recorded = 2,
 }
 impl Receipt {
-    fn encode(self, id: u64, selection_id: u64) -> io::Result<Frame> {
+    pub(crate) fn encode(self, id: u64, selection_id: u64) -> io::Result<Frame> {
         let mut bytes = b"K1".to_vec();
         bytes.extend_from_slice(&selection_id.to_le_bytes());
         bytes.push(self as u8);
