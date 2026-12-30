@@ -369,6 +369,21 @@ mod transport {
         Ok(())
     }
 
+    fn snapshot_fixture() -> AnyResult<moxu_core::snapshot::VersionedEngine> {
+        let mut tsv = String::new();
+        for i in 0..13u32 {
+            tsv.push_str(&format!(
+                "pinyin\tming\t{}\t100\n",
+                char::from_u32(0x4e00 + i).unwrap()
+            ));
+        }
+        Ok(moxu_core::snapshot::VersionedEngine::from_lexicon(
+            std::num::NonZeroU32::new(7).unwrap(),
+            Lexicon::from_tsv(&tsv)?,
+            &[],
+        ))
+    }
+
     fn client(mode: &str, endpoint: &str, server_pid: u32) -> AnyResult<()> {
         if mode.starts_with("client-worker") {
             return worker_client(mode, endpoint, server_pid);
@@ -524,33 +539,17 @@ mod transport {
                     }
                 }
                 assert_eq!(all.len(), 804);
-                // Use the current snapshot codec and Presenter, not a separately
-                // constructed display list. These frames are local fixture
-                // dispatch, not a claim of P2/S2 named-pipe server integration.
-                use moxu_core::snapshot::VersionedEngine;
+                // Exercise actual Q2/P2/C2/A1 pipe traffic after the legacy
+                // pages. A local engine is used only as an independent oracle.
                 use moxu_ipc_spike::query::{
                     key_policy::{Context as KeyContext, Phase},
                     presentation::{Event, Presenter, SystemAppearance},
-                    snapshot_page,
+                    snapshot_page, snapshot_service,
                 };
                 use moxu_ui_spike::navigation::{Key, Presentation};
-                use std::num::{NonZeroU32, NonZeroU64};
-                let mut tsv = String::new();
-                for i in 0..13u32 {
-                    tsv.push_str(&format!(
-                        "pinyin\tming\t{}\t100\n",
-                        char::from_u32(0x4e00 + i).unwrap()
-                    ));
-                }
-                let engine = VersionedEngine::from_lexicon(
-                    NonZeroU32::new(7).unwrap(),
-                    Lexicon::from_tsv(&tsv)?,
-                    &[],
-                );
-                let set = engine.query(NonZeroU64::new(3).unwrap(), "ming", InputMode::Pinyin);
-                let first = set.page(set.stamp(), 0, 1).ok_or("snapshot page")?;
-                assert!((10..=17).contains(&first.total));
-                let total = first.total as u32;
+                use std::num::NonZeroU64;
+                let engine = snapshot_fixture()?;
+                let mut wire_id = 52;
                 let mut popup_id = 52;
                 let settings = moxu_settings_spike::Store::default();
                 let layout = moxu_core::phonetic::ZhuyinLayout::default();
@@ -581,6 +580,20 @@ mod transport {
                         .reload_bytes(config.as_bytes())
                         .map_err(|_| "fixture settings")?;
                     let snapshot = settings.snapshot().map_err(|_| "fixture snapshot")?;
+                    let set = engine.query(NonZeroU64::new(3).unwrap(), "ming", InputMode::Pinyin);
+                    let begin = snapshot_service::Begin {
+                        scope: snapshot_page::Scope { session, stamp: set.stamp(), presentation: 1 },
+                        mode: InputMode::Pinyin,
+                        raw: "ming".into(),
+                    };
+                    begin.encode(wire_id)?.write_to(&mut file)?;
+                    let meta = begin.accept(&Frame::read_from(&mut file)?, wire_id)?;
+                    wire_id += 1;
+                    let first = set.page(set.stamp(), 0, 1).ok_or("snapshot page")?;
+                    assert_eq!(meta.total as usize, first.total);
+                    assert_eq!(meta.truncated, first.truncated);
+                    assert!((10..=17).contains(&first.total));
+                    let total = meta.total;
                     let token = Presentation {
                         session,
                         revision: set.stamp().revision.get(),
@@ -590,12 +603,10 @@ mod transport {
                     };
                     let mut ui =
                         Presenter::from_settings(token, total, first.truncated, &snapshot, 2)?;
-                    let mut wire_id = 1;
                     let mut fill = |ui: &mut Presenter| -> AnyResult<()> {
                         while let Some(frame) = ui.request(wire_id)? {
-                            let req = snapshot_page::Request::decode(&frame)?;
-                            let response = snapshot_page::reply(&frame, req.scope, &set)?;
-                            ui.accept(&response)?;
+                            frame.write_to(&mut file)?;
+                            ui.accept(&Frame::read_from(&mut file)?)?;
                             wire_id += 1;
                         }
                         Ok(())
@@ -665,11 +676,33 @@ mod transport {
                         .ok_or("expected final row")?;
                     assert_eq!(&row.candidate, expected.items[0].candidate());
                     assert_eq!(row.dictionary_id, expected.items[0].dictionary_id());
+                    // A navigation-only change advances the local version.
+                    // Revalidate the selected row under that exact scope before
+                    // C2; the snapshot order is immutable. No host edit here.
+                    let scope = snapshot_page::Scope {
+                        session,
+                        stamp: set.stamp(),
+                        presentation: active.token.version,
+                    };
+                    let request = snapshot_page::Request { scope, offset: selection.absolute_index, limit: 1 };
+                    request.encode(wire_id)?.write_to(&mut file)?;
+                    let offered = snapshot_page::accept(&Frame::read_from(&mut file)?, wire_id, request)?;
+                    assert_eq!(offered.rows.as_slice(), &[row]);
+                    wire_id += 1;
+                    let choice = snapshot_service::Choice { scope, index: selection.absolute_index };
+                    choice.encode(wire_id)?.write_to(&mut file)?;
+                    assert_eq!(selection::Receipt::accept(&Frame::read_from(&mut file)?, wire_id, wire_id)?, selection::Receipt::Reserved);
+                    let ack = selection::Ack { selection_id: wire_id, outcome: selection::Outcome::NotApplied };
+                    wire_id += 1;
+                    ack.encode(wire_id)?.write_to(&mut file)?;
+                    assert_eq!(selection::Receipt::accept(&Frame::read_from(&mut file)?, wire_id, ack.selection_id)?, selection::Receipt::Recorded);
+                    wire_id += 1;
                     assert!(ui.model(popup_id)?.is_none());
                     assert!(popup.take_mouse_intent(stamp).is_none());
                     popup_id += 1;
                 }
                 println!("D expanded Presenter -> HWND automatic/GDI, configured light/dark font/density, nonselectable hint footer, stale column click, drag rejection and exact final row: PASS");
+                println!("Q2/P2/C2/A1 over authenticated named pipe, NotApplied fixture receipt: PASS");
                 println!("804 distinct exact candidates across 51 pipe pages: PASS");
                 println!("51 native HWND candidate updates, cell hit-testing, no activation, stale and single-use mouse selection: PASS");
             }
@@ -950,6 +983,49 @@ mod transport {
                         return Err("unexpected paging ID".into());
                     }
                     paging::reply(&request, &lex, 7)?.write_to(&mut pipe)?;
+                }
+                use moxu_core::input::Eligibility;
+                use moxu_ipc_spike::query::snapshot_service;
+                let engine = snapshot_fixture()?;
+                let generation = std::num::NonZeroU32::new(7).unwrap();
+                let mut expected_id = 52;
+                // Two synthetic leases on this disposable fixture transport;
+                // production must revoke and reconnect on a lease change.
+                for lease in 1..=2 {
+                    let mut service = snapshot_service::Session::new(lease, generation)?;
+                    let mut confirmed = false;
+                    for _ in 0..16 {
+                        pipe.reset_deadline(NORMAL);
+                        if let Some(deadline) = service.pending_deadline() {
+                            pipe.deadline = pipe.deadline.min(deadline);
+                        }
+                        let request = Frame::read_from(&mut pipe)?;
+                        assert_eq!(request.request_id, expected_id);
+                        expected_id += 1;
+                        let response = if request.payload.starts_with(b"C2") || request.payload.starts_with(b"A1") {
+                            let (response, event) = service.control(&request, Eligibility::Allowed)?;
+                            if let Some(event) = event {
+                                assert_eq!(event.outcome, selection::Outcome::NotApplied);
+                                assert_eq!(event.reservation.item().candidate().surface, "ming");
+                                assert!(event.reservation.item().dictionary_id().is_none());
+                                confirmed = true;
+                            }
+                            response
+                        } else {
+                            service.dispatch(&request, Eligibility::Allowed, |begin| {
+                                Ok(engine.query(begin.scope.stamp.revision, &begin.raw, begin.mode))
+                            })?
+                        };
+                        if let Some(deadline) = service.pending_deadline() {
+                            pipe.deadline = pipe.deadline.min(deadline);
+                        }
+                        response.write_to(&mut pipe)?;
+                        if confirmed {
+                            break;
+                        }
+                    }
+                    assert!(confirmed);
+                    service.revoke();
                 }
                 assert!(child.0.wait()?.success());
                 continue;
