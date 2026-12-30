@@ -344,8 +344,7 @@ mod tests {
             ));
             assert_eq!(ui.mouse_up(expanded, 0).unwrap(), Event::Ignored);
             let active = ui.view().token;
-            let Event::Selected(selection, row) = ui.key(active, Key::Digit(2)).unwrap()
-            else {
+            let Event::Selected(selection, row) = ui.key(active, Key::Digit(2)).unwrap() else {
                 panic!("active column selection");
             };
             assert_eq!(selection.absolute_index, 10);

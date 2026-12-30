@@ -8,7 +8,7 @@ use std::{
 mod geometry;
 pub mod navigation;
 mod renderer;
-use geometry::{candidate_cell, hit_test_candidate, place, scale_dip};
+use geometry::{candidate_cell, expanded_cell, hit_test_candidate, place, scale_dip};
 use renderer::Renderer;
 thread_local! {
     static RENDERER: RefCell<Renderer> = RefCell::new(Renderer::default());
@@ -39,7 +39,7 @@ use windows::Win32::{
 };
 use windows_core::{w, Error, Result, PCWSTR};
 
-const MAX_TEXT: usize = 8192;
+const MAX_TEXT: usize = 16 * 1024;
 const MESSAGE_BUDGET: usize = 64;
 const DISCARD_BUDGET: usize = 256;
 const CLASS: PCWSTR = w!("MoXuCandidateFixtureV1");
@@ -87,6 +87,7 @@ pub struct Model {
     total: u32,
     count: u32,
     orientation: Orientation,
+    view: Option<navigation::View>,
     header: String,
     items: Vec<String>,
     text: String,
@@ -137,12 +138,49 @@ impl Model {
         surfaces: &[String],
         orientation: Orientation,
     ) -> Result<Self> {
+        Self::build(stamp, total, surfaces, orientation, None)
+    }
+
+    /// The caller independently verifies every row in the window and maps
+    /// the unique popup request ID to the full presentation token.
+    pub fn from_view(
+        stamp: Stamp,
+        total: u32,
+        surfaces: &[String],
+        view: navigation::View,
+    ) -> Result<Self> {
+        if view.token.session == 0
+            || view.token.settings_revision == 0
+            || view.token.version == 0
+            || view.token.revision != stamp.revision
+            || view.token.generation != stamp.generation
+            || view.offset != stamp.offset
+            || view.count as usize != surfaces.len()
+            || !(1..=9).contains(&view.rows)
+            || !(1..=4).contains(&view.columns)
+            || view.selected < view.offset
+            || view.offset.checked_add(view.count).is_none_or(|end| view.selected >= end)
+            || (view.expanded && view.count.div_ceil(u32::from(view.rows)) != u32::from(view.columns))
+            || (!view.expanded && (view.columns != 1 || view.count > u32::from(view.rows)))
+        {
+            return Err(fail());
+        }
+        Self::build(stamp, total, surfaces, view.orientation, Some(view))
+    }
+
+    fn build(
+        stamp: Stamp,
+        total: u32,
+        surfaces: &[String],
+        orientation: Orientation,
+        view: Option<navigation::View>,
+    ) -> Result<Self> {
         if stamp.revision == 0
             || stamp.generation == 0
             || stamp.request_id == 0
             || total > 100_000
             || surfaces.is_empty()
-            || surfaces.len() > 16
+            || surfaces.len() > if view.is_some() { 36 } else { 16 }
             || stamp
                 .offset
                 .checked_add(surfaces.len() as u32)
@@ -164,12 +202,15 @@ impl Model {
         let items = surfaces
             .iter()
             .enumerate()
-            .map(|(i, s)| format!("{} {}", i + 1, s))
+            .map(|(i, s)| {
+                let number = view.map_or(Some((i + 1) as u8), |v| v.number(stamp.offset + i as u32));
+                number.map_or_else(|| format!("  {s}"), |n| format!("{n} {s}"))
+            })
             .collect::<Vec<_>>();
         let mut text = format!("{header}\n");
         for (i, item) in items.iter().enumerate() {
             if i > 0 {
-                text.push_str(if orientation == Orientation::Vertical {
+                text.push_str(if view.is_some_and(|v| v.expanded) || orientation == Orientation::Vertical {
                     "\n"
                 } else {
                     "    "
@@ -185,6 +226,7 @@ impl Model {
             total,
             count: surfaces.len() as u32,
             orientation,
+            view,
             header,
             items,
             text,
@@ -195,6 +237,33 @@ impl Model {
         (self.stamp == current && local_index < self.count).then(|| Intent {
             stamp: self.stamp,
             absolute_index: self.stamp.offset + local_index,
+        })
+    }
+
+    pub fn view(&self) -> Option<navigation::View> {
+        self.view
+    }
+
+    fn initial_selection(&self) -> Option<u32> {
+        self.view.map(|view| view.selected - view.offset)
+    }
+
+    fn cell(&self, client: RECT, header: i32, index: u32) -> Option<RECT> {
+        match self.view {
+            Some(view) if view.expanded => expanded_cell(client, view, header, index),
+            _ => candidate_cell(client, self.orientation, self.count, header, index),
+        }
+    }
+
+    fn hit_test(&self, client: RECT, point: POINT, header: i32) -> Option<u32> {
+        if !self.view.is_some_and(|view| view.expanded) {
+            return hit_test_candidate(client, point, self.orientation, self.count, header);
+        }
+        (0..self.count).find(|&index| {
+            self.cell(client, header, index).is_some_and(|cell| {
+                point.x >= cell.left && point.x < cell.right
+                    && point.y >= cell.top && point.y < cell.bottom
+            })
         })
     }
 
@@ -234,13 +303,7 @@ unsafe fn draw_gdi(
     ) > 0;
     let mut ok = header_ok;
     for (index, item) in model.items.iter().enumerate() {
-        let Some(cell) = candidate_cell(
-            client,
-            model.orientation,
-            model.count,
-            header_height,
-            index as u32,
-        ) else {
+        let Some(cell) = model.cell(client, header_height, index as u32) else {
             ok = false;
             break;
         };
@@ -343,7 +406,7 @@ unsafe extern "system" fn window_proc(
                 if GetClientRect(hwnd, &mut client).is_ok() {
                     let dpi = GetDpiForWindow(hwnd);
                     scale_dip(24, dpi).and_then(|header| {
-                        hit_test_candidate(client, point, model.orientation, model.count, header)
+                        model.hit_test(client, point, header)
                     })
                 } else {
                     None
@@ -384,7 +447,7 @@ unsafe extern "system" fn window_proc(
                 if GetClientRect(hwnd, &mut client).is_ok() {
                     let dpi = GetDpiForWindow(hwnd);
                     scale_dip(24, dpi).and_then(|header| {
-                        hit_test_candidate(client, point, model.orientation, model.count, header)
+                        model.hit_test(client, point, header)
                     })
                 } else {
                     None
@@ -411,6 +474,10 @@ unsafe extern "system" fn window_proc(
             LRESULT(0)
         }
         WM_DPICHANGED => {
+            CLICK_ARMED.with(|armed| armed.set(None));
+            CLICKED_INDEX.with(|clicked| clicked.set(None));
+            SELECTED_INDEX.with(|selected| selected.set(None));
+            release_own_capture(hwnd);
             if IsWindowVisible(hwnd).as_bool() && lparam.0 != 0 {
                 let suggested = *(lparam.0 as *const RECT);
                 let width = suggested.right.saturating_sub(suggested.left);
@@ -442,7 +509,7 @@ unsafe extern "system" fn window_proc(
                 if GetClientRect(hwnd, &mut rect).is_ok() {
                     let model = ACTIVE_MODEL.with(|active| active.borrow().clone());
                     if let Some(model) = model {
-                        let selected = SELECTED_INDEX.with(Cell::get);
+                        let selected = SELECTED_INDEX.with(Cell::get).or_else(|| model.initial_selection());
                         backend = RENDERER
                             .try_with(|r| {
                                 r.try_borrow_mut().ok().and_then(|mut renderer| {
@@ -610,14 +677,34 @@ impl Popup {
             self.hide();
             return Err(fail());
         }
-        let (width_dip, height_dip) = match model.orientation {
-            Orientation::Horizontal => (640, 120),
-            Orientation::Vertical => (420, 40 + 24 * model.count as i32),
+        let (width_dip, height_dip) = if let Some(view) = model.view.filter(|view| view.expanded) {
+            (180 * i32::from(view.columns), 40 + 32 * i32::from(view.rows))
+        } else {
+            match model.orientation {
+                Orientation::Horizontal => (640, 120),
+                Orientation::Vertical => (420, 40 + 24 * model.count as i32),
+            }
         };
         let width = scale_dip(width_dip, dpi).ok_or_else(fail)?;
         let height = scale_dip(height_dip, dpi).ok_or_else(fail)?;
         let gap = scale_dip(8, dpi).ok_or_else(fail)?;
         let placement = place(anchor, work, width, height, gap).ok_or_else(fail)?;
+        if let Some(view) = model.view {
+            let (columns, rows) = if view.expanded {
+                (i32::from(view.columns), i32::from(view.rows))
+            } else if view.orientation == Orientation::Horizontal {
+                (view.count as i32, 1)
+            } else {
+                (1, view.count as i32)
+            };
+            let min_width = scale_dip(48, dpi).ok_or_else(fail)?.checked_mul(columns).ok_or_else(fail)?;
+            let min_height = scale_dip(24, dpi).ok_or_else(fail)?.checked_mul(rows + 1).ok_or_else(fail)?;
+            if placement.rect.right - placement.rect.left < min_width
+                || placement.rect.bottom - placement.rect.top < min_height
+            {
+                return Err(fail());
+            }
+        }
         let text: Vec<u16> = model.text.encode_utf16().chain(Some(0)).collect();
         // A queued click belongs to the previously visible page, not the new model.
         // Discard only our HWND's old mouse input while hidden, with a finite budget.
@@ -765,7 +852,7 @@ impl Popup {
             GetClientRect(self.hwnd, &mut client).ok()?;
         }
         let header = scale_dip(24, unsafe { GetDpiForWindow(self.hwnd) })?;
-        let cell = candidate_cell(client, model.orientation, model.count, header, local_index)?;
+        let cell = model.cell(client, header, local_index)?;
         let x = cell.left + (cell.right - cell.left) / 2;
         let y = cell.top + (cell.bottom - cell.top) / 2;
         let packed = LPARAM(((x as u16 as u32) | ((y as u16 as u32) << 16)) as isize);
@@ -833,7 +920,7 @@ impl Popup {
             GetClientRect(self.hwnd, &mut client).ok()?;
         }
         let header = scale_dip(24, unsafe { GetDpiForWindow(self.hwnd) })?;
-        let cell = candidate_cell(client, model.orientation, model.count, header, local_index)?;
+        let cell = model.cell(client, header, local_index)?;
         self.fixture_post_click_at(
             current,
             POINT {
@@ -857,8 +944,8 @@ impl Popup {
             GetClientRect(self.hwnd, &mut client).ok()?;
         }
         let header = scale_dip(24, unsafe { GetDpiForWindow(self.hwnd) })?;
-        let down = candidate_cell(client, model.orientation, model.count, header, down_index)?;
-        let up = candidate_cell(client, model.orientation, model.count, header, up_index)?;
+        let down = model.cell(client, header, down_index)?;
+        let up = model.cell(client, header, up_index)?;
         self.fixture_post_click_points(
             current,
             POINT {
@@ -912,7 +999,7 @@ impl Popup {
         }
         let dpi = unsafe { GetDpiForWindow(self.hwnd) };
         let header = scale_dip(24, dpi)?;
-        let cell = candidate_cell(client, model.orientation, model.count, header, local_index)?;
+        let cell = model.cell(client, header, local_index)?;
         self.fixture_click_at(
             current,
             POINT {
@@ -1096,6 +1183,27 @@ mod tests {
         ));
         let active = vertical.view();
         assert_eq!(active.selected, 8);
+        let surfaces: Vec<String> = (0..active.count).map(|i| format!("候選{i}")).collect();
+        let stamp = Stamp {
+            revision: active.token.revision,
+            generation: active.token.generation,
+            request_id: 20,
+            offset: active.offset,
+        };
+        let model = Model::from_view(stamp, 20, &surfaces, active).unwrap();
+        assert_eq!(model.view(), Some(active));
+        assert_eq!(model.initial_selection(), Some(8));
+        assert_eq!(model.items[0], "  候選0");
+        assert_eq!(model.items[8], "2 候選8");
+        let client = RECT { left: 0, top: 0, right: 400, bottom: 234 };
+        let cell = model.cell(client, 24, 8).unwrap();
+        assert_eq!(cell.left, 200);
+        assert_eq!(cell.top, 54);
+        assert_eq!(model.hit_test(client, POINT { x: 201, y: 55 }, 24), Some(8));
+        assert!(Model::from_view(Stamp { offset: 1, ..stamp }, 20, &surfaces, active).is_err());
+        let tail = navigation::View { count: 9, ..active };
+        let tail_model = Model::from_view(stamp, 9, &surfaces[..9], tail).unwrap();
+        assert_eq!(tail_model.hit_test(client, POINT { x: 201, y: 100 }, 24), None);
         assert!(matches!(
             vertical.key(active.token, Key::Digit(2)),
             Action::Selected(selection) if selection.absolute_index == 8

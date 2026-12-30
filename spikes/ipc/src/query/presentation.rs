@@ -76,7 +76,28 @@ impl Presenter {
 
     /// Never expose a partial window to the renderer or hit test.
     pub fn visible(&self) -> Option<(View, &[Row])> {
-        self.nav.ready().then_some((self.nav.view(), self.rows.as_slice()))
+        self.nav
+            .ready()
+            .then_some((self.nav.view(), self.rows.as_slice()))
+    }
+
+    /// Render exactly the current verified window, in core order.
+    /// The host allocates the unique popup request ID and binds it to
+    /// the returned model's complete presentation token.
+    pub fn model(&self, request_id: u64) -> io::Result<Option<moxu_ui_spike::Model>> {
+        let Some((view, rows)) = self.visible() else {
+            return Ok(None);
+        };
+        let stamp = moxu_ui_spike::Stamp {
+            revision: view.token.revision,
+            generation: view.token.generation,
+            request_id,
+            offset: view.offset,
+        };
+        let surfaces: Vec<_> = rows.iter().map(|row| row.candidate.surface.clone()).collect();
+        moxu_ui_spike::Model::from_view(stamp, self.total, &surfaces, view)
+            .map(Some)
+            .map_err(|_| invalid())
     }
 
     pub fn invalidate(&mut self) {
@@ -169,9 +190,14 @@ impl Presenter {
             }
             Action::Selected(selection) => {
                 let view = self.nav.view();
-                let row = selection.absolute_index.checked_sub(view.offset).and_then(|index| {
-                    std::mem::take(&mut self.rows).into_iter().nth(index as usize)
-                });
+                let row = selection
+                    .absolute_index
+                    .checked_sub(view.offset)
+                    .and_then(|index| {
+                        std::mem::take(&mut self.rows)
+                            .into_iter()
+                            .nth(index as usize)
+                    });
                 self.invalidate();
                 Ok(Event::Selected(selection, row.ok_or_else(invalid)?))
             }

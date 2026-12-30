@@ -122,6 +122,34 @@ pub fn candidate_cell(
     }
 }
 
+/// Column-major expanded grid; unused cells of the last column are not selectable.
+pub fn expanded_cell(
+    client: RECT,
+    view: super::navigation::View,
+    header_height: i32,
+    index: u32,
+) -> Option<RECT> {
+    let rows = u32::from(view.rows);
+    let columns = u32::from(view.columns);
+    if !view.expanded
+        || !(1..=9).contains(&rows)
+        || !(1..=4).contains(&columns)
+        || view.count == 0
+        || view.count.div_ceil(rows) != columns
+        || index >= view.count
+    {
+        return None;
+    }
+    let column = candidate_cell(
+        client,
+        Orientation::Horizontal,
+        columns,
+        header_height,
+        index / rows,
+    )?;
+    candidate_cell(column, Orientation::Vertical, rows, 0, index % rows)
+}
+
 pub fn hit_test_candidate(
     client: RECT,
     point: POINT,
