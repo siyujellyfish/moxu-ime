@@ -5,9 +5,11 @@ use std::{
     marker::PhantomData,
     rc::Rc,
 };
+pub mod appearance;
 mod geometry;
 pub mod navigation;
 mod renderer;
+use appearance::{Appearance, Palette, Rgb};
 use geometry::{candidate_cell, expanded_cell, hit_test_candidate, place, scale_dip};
 use renderer::Renderer;
 thread_local! {
@@ -90,6 +92,7 @@ pub struct Model {
     view: Option<navigation::View>,
     header: String,
     footer: String,
+    appearance: Appearance,
     items: Vec<String>,
     text: String,
 }
@@ -268,6 +271,7 @@ impl Model {
             view,
             header,
             footer: footer.to_owned(),
+            appearance: Appearance::default(),
             items,
             text,
         })
@@ -292,11 +296,26 @@ impl Model {
         &self.footer
     }
 
+    /// Apply a resolved immutable appearance before publishing this model.
+    /// The host must allocate a fresh presentation/request identity on reload.
+    pub fn with_appearance(mut self, appearance: Appearance) -> Self {
+        self.appearance = appearance;
+        self
+    }
+
+    pub fn appearance(&self) -> Appearance {
+        self.appearance
+    }
+
+    fn header_dip(&self) -> i32 {
+        self.appearance.header_dip()
+    }
+
     fn footer_dip(&self) -> i32 {
         if self.footer.is_empty() {
             0
         } else {
-            48
+            self.header_dip() * 2
         }
     }
 
@@ -340,6 +359,26 @@ impl Model {
     }
 }
 
+fn colorref(rgb: Rgb) -> COLORREF {
+    COLORREF(u32::from(rgb.0) | (u32::from(rgb.1) << 8) | (u32::from(rgb.2) << 16))
+}
+
+/// Resolve the classic Win32 system colors. Full system dark-mode and
+/// high-contrast preference monitoring remains a host responsibility.
+pub fn system_palette() -> Palette {
+    fn rgb(color: u32) -> Rgb {
+        Rgb(color as u8, (color >> 8) as u8, (color >> 16) as u8)
+    }
+    unsafe {
+        Palette {
+            paper: rgb(GetSysColor(COLOR_WINDOW)),
+            ink: rgb(GetSysColor(COLOR_WINDOWTEXT)),
+            selection: rgb(GetSysColor(COLOR_HIGHLIGHT)),
+            selection_ink: rgb(GetSysColor(COLOR_HIGHLIGHTTEXT)),
+        }
+    }
+}
+
 unsafe fn draw_gdi(
     dc: windows::Win32::Graphics::Gdi::HDC,
     client: RECT,
@@ -347,14 +386,49 @@ unsafe fn draw_gdi(
     selected: Option<u32>,
     dpi: u32,
 ) -> bool {
-    if FillRect(dc, &client, GetSysColorBrush(COLOR_WINDOW)) == 0 || dpi == 0 {
-        return false;
-    }
-    let Some(header_height) = scale_dip(24, dpi) else {
+    use windows::Win32::Graphics::Gdi::{
+        CreateFontW, CreateSolidBrush, DeleteObject, SelectObject, CLIP_DEFAULT_PRECIS,
+        DEFAULT_CHARSET, DEFAULT_QUALITY, HGDIOBJ, OUT_DEFAULT_PRECIS,
+    };
+    let Some(header_height) = scale_dip(model.header_dip(), dpi) else {
         return false;
     };
+    let Some(font_height) = scale_dip(model.appearance.font_dip(), dpi) else {
+        return false;
+    };
+    if dpi == 0 {
+        return false;
+    }
+    let palette = model.appearance.palette();
+    let paper = CreateSolidBrush(colorref(palette.paper));
+    let highlight = CreateSolidBrush(colorref(palette.selection));
+    let font = CreateFontW(
+        -font_height, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, DEFAULT_QUALITY, 0,
+        w!("Microsoft JhengHei"),
+    );
     let saved = SaveDC(dc);
+    let usable = !paper.is_invalid() && !highlight.is_invalid() && !font.is_invalid() && saved != 0;
+    let mut old_font = HGDIOBJ::default();
+    let mut ready = usable;
+    if usable {
+        old_font = SelectObject(dc, HGDIOBJ(font.0));
+        ready = !old_font.is_invalid() && old_font.0 as isize != -1
+            && FillRect(dc, &client, paper) != 0;
+    }
+    if !ready {
+        if saved != 0 {
+            let _ = RestoreDC(dc, saved);
+        }
+        for handle in [paper.0, highlight.0, font.0] {
+            if !handle.is_null() {
+                let _ = DeleteObject(HGDIOBJ(handle));
+            }
+        }
+        return false;
+    }
     let _ = SetBkMode(dc, TRANSPARENT);
+    let _ = SetTextColor(dc, colorref(palette.ink));
     let header: Vec<u16> = model.header.encode_utf16().collect();
     let mut header_rect = RECT {
         left: client.left + 8,
@@ -376,15 +450,18 @@ unsafe fn draw_gdi(
             break;
         };
         if selected == Some(index as u32) {
-            let _ = FillRect(dc, &cell, GetSysColorBrush(COLOR_HIGHLIGHT));
+            if FillRect(dc, &cell, highlight) == 0 {
+                ok = false;
+                break;
+            }
         }
         let _ = SetTextColor(
             dc,
-            COLORREF(GetSysColor(if selected == Some(index as u32) {
-                COLOR_HIGHLIGHTTEXT
+            colorref(if selected == Some(index as u32) {
+                palette.selection_ink
             } else {
-                COLOR_WINDOWTEXT
-            })),
+                palette.ink
+            }),
         );
         let mut item_rect = RECT {
             left: cell.left + 4,
@@ -405,7 +482,7 @@ unsafe fn draw_gdi(
         }
     }
     if !model.footer.is_empty() {
-        let _ = SetTextColor(dc, COLORREF(GetSysColor(COLOR_WINDOWTEXT)));
+        let _ = SetTextColor(dc, colorref(palette.ink));
         let start = client.bottom - 2 * header_height;
         for (index, line) in model.footer.lines().enumerate() {
             let top = start + index as i32 * header_height;
@@ -427,8 +504,10 @@ unsafe fn draw_gdi(
             }
         }
     }
-    if saved != 0 {
-        let _ = RestoreDC(dc, saved);
+    let _ = SelectObject(dc, old_font);
+    ok &= RestoreDC(dc, saved).as_bool();
+    for handle in [paper.0, highlight.0, font.0] {
+        ok &= DeleteObject(HGDIOBJ(handle)).as_bool();
     }
     ok
 }
@@ -496,7 +575,7 @@ unsafe extern "system" fn window_proc(
             let index = if let Some(model) = model {
                 if GetClientRect(hwnd, &mut client).is_ok() {
                     let dpi = GetDpiForWindow(hwnd);
-                    scale_dip(24, dpi).and_then(|header| model.hit_test(client, point, header))
+                    scale_dip(model.header_dip(), dpi).and_then(|header| model.hit_test(client, point, header))
                 } else {
                     None
                 }
@@ -535,7 +614,7 @@ unsafe extern "system" fn window_proc(
             let released = if let Some(model) = model {
                 if GetClientRect(hwnd, &mut client).is_ok() {
                     let dpi = GetDpiForWindow(hwnd);
-                    scale_dip(24, dpi).and_then(|header| model.hit_test(client, point, header))
+                    scale_dip(model.header_dip(), dpi).and_then(|header| model.hit_test(client, point, header))
                 } else {
                     None
                 }
@@ -769,12 +848,12 @@ impl Popup {
         let (width_dip, height_dip) = if let Some(view) = model.view.filter(|view| view.expanded) {
             (
                 180 * i32::from(view.columns),
-                40 + 32 * i32::from(view.rows),
+                model.header_dip() + 16 + model.appearance.row_dip() * i32::from(view.rows),
             )
         } else {
             match model.orientation {
-                Orientation::Horizontal => (640, 120),
-                Orientation::Vertical => (420, 40 + 24 * model.count as i32),
+                Orientation::Horizontal => (640, model.header_dip() + 3 * model.appearance.row_dip()),
+                Orientation::Vertical => (420, model.header_dip() + 16 + model.appearance.row_dip() * model.count as i32),
             }
         };
         let width_dip = if model.footer.is_empty() {
@@ -798,10 +877,11 @@ impl Popup {
                 .ok_or_else(fail)?
                 .checked_mul(columns)
                 .ok_or_else(fail)?;
-            let min_height = scale_dip(24, dpi)
-                .ok_or_else(fail)?
-                .checked_mul(rows + 1 + if model.footer.is_empty() { 0 } else { 2 })
-                .ok_or_else(fail)?;
+            let min_height = scale_dip(
+                model.header_dip() + model.footer_dip() + model.appearance.row_dip() * rows,
+                dpi,
+            )
+            .ok_or_else(fail)?;
             if placement.rect.right - placement.rect.left < min_width
                 || placement.rect.bottom - placement.rect.top < min_height
             {
@@ -954,7 +1034,7 @@ impl Popup {
         unsafe {
             GetClientRect(self.hwnd, &mut client).ok()?;
         }
-        let header = scale_dip(24, unsafe { GetDpiForWindow(self.hwnd) })?;
+        let header = scale_dip(model.header_dip(), unsafe { GetDpiForWindow(self.hwnd) })?;
         let cell = model.cell(client, header, local_index)?;
         let x = cell.left + (cell.right - cell.left) / 2;
         let y = cell.top + (cell.bottom - cell.top) / 2;
@@ -1022,7 +1102,7 @@ impl Popup {
         unsafe {
             GetClientRect(self.hwnd, &mut client).ok()?;
         }
-        let header = scale_dip(24, unsafe { GetDpiForWindow(self.hwnd) })?;
+        let header = scale_dip(model.header_dip(), unsafe { GetDpiForWindow(self.hwnd) })?;
         let cell = model.cell(client, header, local_index)?;
         self.fixture_post_click_at(
             current,
@@ -1046,7 +1126,7 @@ impl Popup {
         unsafe {
             GetClientRect(self.hwnd, &mut client).ok()?;
         }
-        let header = scale_dip(24, unsafe { GetDpiForWindow(self.hwnd) })?;
+        let header = scale_dip(model.header_dip(), unsafe { GetDpiForWindow(self.hwnd) })?;
         let down = model.cell(client, header, down_index)?;
         let up = model.cell(client, header, up_index)?;
         self.fixture_post_click_points(
@@ -1101,7 +1181,7 @@ impl Popup {
             GetClientRect(self.hwnd, &mut client).ok()?;
         }
         let dpi = unsafe { GetDpiForWindow(self.hwnd) };
-        let header = scale_dip(24, dpi)?;
+        let header = scale_dip(model.header_dip(), dpi)?;
         let cell = model.cell(client, header, local_index)?;
         self.fixture_click_at(
             current,
@@ -1317,6 +1397,17 @@ mod tests {
         assert_eq!(hinted.hit_test(client, POINT { x: 201, y: 220 }, 24), None);
         assert!(hinted.cell(client, 24, 8).unwrap().bottom <= client.bottom - 48);
         assert!(Model::from_view_with_hints(stamp, 20, &surfaces, active, 10, "").is_err());
+        let dark = Palette::DARK.with_accent(Rgb::parse_hex("#F0F0F0").unwrap());
+        assert_eq!(dark.selection_ink, Rgb(0, 0, 0));
+        assert_eq!(Palette::LIGHT.with_accent(Rgb(0, 0, 0)).selection_ink, Rgb(255, 255, 255));
+        assert!(Rgb::parse_hex("#12345G").is_none());
+        assert!(Appearance::new(37, false, dark).is_none());
+        let compact = Appearance::new(24, true, dark).unwrap();
+        let styled = hinted.with_appearance(compact);
+        assert_eq!(styled.appearance(), compact);
+        assert_eq!(styled.header_dip(), 30);
+        assert_eq!(styled.footer_dip(), 60);
+        assert_eq!(styled.hit_test(client, POINT { x: 201, y: 220 }, 30), None);
         let tail = navigation::View { count: 9, ..active };
         let tail_model = Model::from_view(stamp, 9, &surfaces[..9], tail).unwrap();
         assert_eq!(

@@ -228,10 +228,10 @@ impl EffectiveHints {
             }
         }
         let mut second = Vec::new();
-        if self.digits == 1 {
-            second.push("1 選字".into());
-        } else if self.digits > 1 {
-            second.push(format!("1–{} 選字", self.digits));
+        match self.digits {
+            0 => {}
+            1 => second.push("1 選字".into()),
+            n => second.push(format!("1–{n} 選字")),
         }
         match (self.space, self.enter) {
             (true, true) => second.push("Space/Enter".into()),

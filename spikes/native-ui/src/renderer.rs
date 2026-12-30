@@ -1,4 +1,5 @@
 //! Fixture renderer: retain resources for unchanged size, drop failed targets.
+use super::appearance::{Appearance, Rgb};
 use super::geometry::scale_dip;
 use super::{fail, Backend, Model, RenderPolicy};
 use windows::Win32::{
@@ -21,23 +22,21 @@ use windows::Win32::{
 };
 use windows_core::{w, Result};
 
-const INK: D2D1_COLOR_F = D2D1_COLOR_F {
-    r: 0.1,
-    g: 0.1,
-    b: 0.1,
-    a: 1.0,
-};
-const PAPER: D2D1_COLOR_F = D2D1_COLOR_F {
-    r: 1.0,
-    g: 1.0,
-    b: 1.0,
-    a: 1.0,
-};
+fn color(rgb: Rgb) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: f32::from(rgb.0) / 255.0,
+        g: f32::from(rgb.1) / 255.0,
+        b: f32::from(rgb.2) / 255.0,
+        a: 1.0,
+    }
+}
 
 struct Resources {
     target: ID2D1HwndRenderTarget,
     brush: ID2D1SolidColorBrush,
     highlight: ID2D1SolidColorBrush,
+    selection_ink: ID2D1SolidColorBrush,
+    appearance: Appearance,
     format: IDWriteTextFormat,
     backend: Backend,
     size: (u32, u32),
@@ -46,7 +45,13 @@ struct Resources {
 }
 
 impl Resources {
-    unsafe fn new(hwnd: HWND, size: (u32, u32), backend: Backend, dpi: u32) -> Result<Self> {
+    unsafe fn new(
+        hwnd: HWND,
+        size: (u32, u32),
+        backend: Backend,
+        dpi: u32,
+        appearance: Appearance,
+    ) -> Result<Self> {
         let kind = match backend {
             Backend::Hardware => D2D1_RENDER_TARGET_TYPE_HARDWARE,
             Backend::Software => D2D1_RENDER_TARGET_TYPE_SOFTWARE,
@@ -76,23 +81,19 @@ impl Resources {
             DWRITE_FONT_WEIGHT_NORMAL,
             DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,
-            18.0,
+            appearance.font_dip() as f32,
             w!("zh-TW"),
         )?;
-        let brush = target.CreateSolidColorBrush(&INK, None)?;
-        let highlight = target.CreateSolidColorBrush(
-            &D2D1_COLOR_F {
-                r: 0.78,
-                g: 0.86,
-                b: 0.98,
-                a: 1.0,
-            },
-            None,
-        )?;
+        let palette = appearance.palette();
+        let brush = target.CreateSolidColorBrush(&color(palette.ink), None)?;
+        let highlight = target.CreateSolidColorBrush(&color(palette.selection), None)?;
+        let selection_ink = target.CreateSolidColorBrush(&color(palette.selection_ink), None)?;
         Ok(Self {
             target,
             brush,
             highlight,
+            selection_ink,
+            appearance,
             format,
             backend,
             size,
@@ -108,12 +109,12 @@ impl Resources {
             left: 8.0,
             top: 4.0,
             right: width - 8.0,
-            bottom: 24.0,
+            bottom: model.header_dip() as f32,
         };
         let header: Vec<u16> = model.header.encode_utf16().collect();
-        let header_px = scale_dip(24, self.dpi).ok_or_else(fail)?;
+        let header_px = scale_dip(model.header_dip(), self.dpi).ok_or_else(fail)?;
         self.target.BeginDraw();
-        self.target.Clear(Some(&PAPER));
+        self.target.Clear(Some(&color(self.appearance.palette().paper)));
         self.target.DrawText(
             &header,
             &self.format,
@@ -140,7 +141,7 @@ impl Resources {
                 &text,
                 &self.format,
                 &rect,
-                &self.brush,
+                if selected == Some(index as u32) { &self.selection_ink } else { &self.brush },
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
                 DWRITE_MEASURING_MODE_NATURAL,
             );
@@ -220,10 +221,10 @@ impl Renderer {
                 continue;
             }
             if self.resources.as_ref().is_none_or(|res| {
-                res.backend != backend || res.size != size || res.hwnd != hwnd || res.dpi != dpi
+                res.backend != backend || res.size != size || res.hwnd != hwnd || res.dpi != dpi || res.appearance != model.appearance
             }) {
                 self.resources = None;
-                self.resources = Resources::new(hwnd, size, backend, dpi).ok();
+                self.resources = Resources::new(hwnd, size, backend, dpi, model.appearance).ok();
             }
             if let Some(res) = &self.resources {
                 if res.paint(rect, model, selected).is_ok() {
