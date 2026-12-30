@@ -9,7 +9,7 @@ use moxu_core::{
 use moxu_resources::{
     parse_digest,
     unihan_catalog::{Catalog, ShardWorker},
-    Registry,
+    Registry, VerifiedResource,
 };
 use std::{num::NonZeroU64, path::Path, time::Instant};
 
@@ -167,6 +167,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "preload_us={preload_us} preloaded_shards={} preloaded_first_query_us={preloaded_query_us}",
         worker.cached_shards()
     );
+    drop(worker);
+    // Paired warm-cache staging measurements, not cold disk I/O or
+    // zero-copy measurements. Alternate order on every repetition.
+    let mut normal = Vec::new();
+    let mut mapped = Vec::new();
+    for shard in catalog.descriptors() {
+        let dir = root.join(&shard.id);
+        for round in 0..8 {
+            for use_mapping in [round % 2 == 0, round % 2 != 0] {
+                let start = Instant::now();
+                let resource = if use_mapping {
+                    VerifiedResource::load_dir_mapped(&dir, shard.manifest_hash)?
+                } else {
+                    VerifiedResource::load_dir(&dir, shard.manifest_hash)?
+                };
+                let elapsed = start.elapsed().as_micros();
+                // Both paths verify the same approved manifest, hashes and
+                // FST structure; drop between loads, outside measured time.
+                drop(resource);
+                if use_mapping {
+                    mapped.push(elapsed);
+                } else {
+                    normal.push(elapsed);
+                }
+            }
+        }
+    }
+    for (label, mut durations) in [("read", normal), ("mapped-copy", mapped)] {
+        durations.sort_unstable();
+        let n = durations.len();
+        if n == 0 {
+            return Err("empty staging measurement".into());
+        }
+        println!(
+            "STAGING_LOAD policy={label} samples={n} p50_us={} p95_us={}",
+            durations[n.div_ceil(2) - 1],
+            durations[(95 * n).div_ceil(100) - 1]
+        );
+    }
     println!("Formal Unicode shard worker scale regression: PASS");
     Ok(())
 }
