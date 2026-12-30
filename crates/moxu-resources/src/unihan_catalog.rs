@@ -7,7 +7,7 @@ use moxu_core::{
     lexicon::Mode,
     phonetic::{parse_dachen, pinyin_key, ZhuyinLayout},
     snapshot::{
-        exact_keys, expand_related_symbols, needs_correction, query_exact, refine_exact,
+        exact_keys, expand_related_symbols, needs_correction, query_exact, refine_exact_with_word_cost,
         CandidateSet, CorrectionPlan, ExactQuery, ExactSource, Personalization, Refinement, Stamp,
     },
 };
@@ -270,6 +270,7 @@ impl QueryWeights<'_, '_> {
 struct Module {
     generation: NonZeroU32,
     resource: VerifiedResource,
+    word_cost: u32,
 }
 
 enum LookupFailure {
@@ -358,6 +359,7 @@ impl ShardWorker {
         worker.symbols = Some(Module {
             generation,
             resource,
+            word_cost: 0,
         });
         Ok(worker)
     }
@@ -365,7 +367,13 @@ impl ShardWorker {
     /// Attach one independently approved, bounded phonetic word module
     /// at service startup. Consume self so a failed load cannot be reused.
     /// Existing character-shard and symbol identities remain unchanged.
-    pub fn with_words(mut self, root: &Path, approved_words: Digest) -> io::Result<Self> {
+    pub fn with_words(self, root: &Path, approved_words: Digest) -> io::Result<Self> {
+        self.with_words_and_cost(root, approved_words, 0)
+    }
+
+    /// The resource owner explicitly supplies the matching score policy.
+    /// Bind it into the snapshot identity as well as the approved pack.
+    pub fn with_words_and_cost(mut self, root: &Path, approved_words: Digest, word_cost: u32) -> io::Result<Self> {
         if self.words.is_some() {
             return Err(invalid());
         }
@@ -405,10 +413,14 @@ impl ShardWorker {
             identity.push(0);
         }
         identity.extend_from_slice(&approved_words);
+        if word_cost != 0 {
+            identity.extend_from_slice(&word_cost.to_le_bytes());
+        }
         self.generation = self.registry.register(sha256(&identity)?)?;
         self.words = Some(Module {
             generation,
             resource,
+            word_cost,
         });
         self.correction = CorrectionCache::Unbuilt;
         Ok(self)
@@ -666,7 +678,12 @@ impl ShardWorker {
         let mut candidates =
             self.query_weighted(revision, raw, mode, layout, eligibility, &mut weights)?;
         let mut loads = 0;
-        let completed = refine_exact(
+        // NAER milli-ppm weights use 100 + 32*floor(log2(count)).
+        // 1e9 milli-ppm is the maximum normalized frequency; remove
+        // that positive offset per extra word. Other packs retain legacy
+        // additive scoring until their own score scale is established.
+        let word_cost = self.words.as_ref().map_or(0, |words| words.word_cost);
+        let completed = refine_exact_with_word_cost(
             &mut candidates,
             Refinement {
                 mode,
@@ -675,6 +692,7 @@ impl ShardWorker {
                 model: options.model,
                 context: options.context,
             },
+            word_cost,
             |kind, key| self.refinement_postings(kind, key, &mut loads, &mut weights),
         );
         let mut refinement_complete = match completed {

@@ -463,6 +463,18 @@ pub fn refine_exact<E>(
     options: Refinement<'_>,
     lookup: impl FnMut(Mode, &str) -> Result<Vec<(String, u64)>, E>,
 ) -> Result<bool, E> {
+    refine_exact_with_word_cost(set, options, 0, lookup)
+}
+
+/// Apply a resource-specific word-boundary cost to the shared decoder.
+/// Zero preserves the original additive policy. Costs are heuristic and
+/// must be calibrated with corpus evidence, not treated as probabilities.
+pub fn refine_exact_with_word_cost<E>(
+    set: &mut CandidateSet,
+    options: Refinement<'_>,
+    word_cost: u32,
+    lookup: impl FnMut(Mode, &str) -> Result<Vec<(String, u64)>, E>,
+) -> Result<bool, E> {
     let Some(literal) = set
         .items
         .last()
@@ -478,7 +490,7 @@ pub fn refine_exact<E>(
         options.model,
         options.context,
         &raw,
-        options.mode,
+        (options.mode, word_cost),
     )?
     else {
         return Ok(false);
@@ -715,28 +727,40 @@ fn apply_correction(
     let Some(keys) = index.matching_keys(&raw, layout) else {
         return Ok(false);
     };
+    // Scan complete posting lists before global cost/score ordering. The
+    // old per-key top-16 cutoff lost legitimate lower-frequency characters.
+    // Keep one global row budget; if exceeded, publish no partial correction.
+    const MAX_CORRECTION_ROWS: usize = 16_384;
     let mut items = Vec::new();
-    let mut truncated = false;
     for (key, cost) in keys {
         for source in sources {
-            let page = source.lexicon.lookup_page(Mode::Zhuyin, key, 0, 16);
-            truncated |= page.next_offset.is_some();
-            for row in page.entries {
-                let id = NonZeroU32::new(source.lexicon.entry_id(row).ok_or(InvalidResource)?)
-                    .ok_or(InvalidResource)?;
-                items.push(Item {
-                    candidate: Candidate {
-                        surface: row.surface.clone(),
-                        origin: Origin::Correction,
-                        matched_key: key.to_owned(),
-                        score: u64::from(row.score) + source.boost(id.get()),
-                        edit_cost: cost,
-                    },
-                    dictionary_id: Some(DictionaryId {
-                        generation: source.generation,
-                        row: id,
-                    }),
-                });
+            let mut offset = 0;
+            loop {
+                let page = source.lexicon.lookup_page(Mode::Zhuyin, key, offset, 64);
+                for row in page.entries {
+                    if items.len() == MAX_CORRECTION_ROWS {
+                        return Ok(false);
+                    }
+                    let id = NonZeroU32::new(source.lexicon.entry_id(row).ok_or(InvalidResource)?)
+                        .ok_or(InvalidResource)?;
+                    items.push(Item {
+                        candidate: Candidate {
+                            surface: row.surface.clone(),
+                            origin: Origin::Correction,
+                            matched_key: key.to_owned(),
+                            score: u64::from(row.score) + source.boost(id.get()),
+                            edit_cost: cost,
+                        },
+                        dictionary_id: Some(DictionaryId {
+                            generation: source.generation,
+                            row: id,
+                        }),
+                    });
+                }
+                match page.next_offset {
+                    Some(next) => offset = next,
+                    None => break,
+                }
             }
         }
     }
@@ -755,7 +779,7 @@ fn apply_correction(
     });
     let mut seen = BTreeSet::from([set.items[0].candidate.surface.clone()]);
     items.retain(|item| seen.insert(item.candidate.surface.clone()));
-    truncated |= items.len() >= MAX_SNAPSHOT_CANDIDATES;
+    let truncated = items.len() >= MAX_SNAPSHOT_CANDIDATES;
     items.truncate(MAX_SNAPSHOT_CANDIDATES - 1);
     let literal = set.items.pop().expect("literal checked");
     items.push(literal);

@@ -42,7 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
     let registry = Registry::provision(Path::new(&args[4]))?;
     let mut worker = ShardWorker::open(Path::new(&args[0]), catalog, registry)?
-        .with_words(Path::new(&args[2]), words)?;
+        .with_words_and_cost(Path::new(&args[2]), words, 1028)?;
     if !worker.preload(InputMode::Auto)? {
         return Err("combined catalog no longer fits preload".into());
     }

@@ -147,7 +147,7 @@ pub(crate) fn decode(
         model,
         context,
         raw,
-        mode,
+        (mode, 0),
     )
     .unwrap_or_else(|never| match never {});
     decoded
@@ -167,7 +167,7 @@ pub(crate) fn decode_with<E>(
     model: &ContextModel,
     context: &Context,
     raw: &str,
-    mode: InputMode,
+    (mode, word_cost): (InputMode, u32),
 ) -> Result<Option<Vec<Decoded>>, E> {
     if raw.len() < 2 || raw.len() > 64 || !raw.is_ascii() || mode == InputMode::English {
         return Ok(Some(vec![]));
@@ -181,6 +181,10 @@ pub(crate) fn decode_with<E>(
         mask: 0,
         context: context.copy(),
     });
+    // The published corpus weights are positive log-frequency offsets.
+    // Compare signed net path scores so more short edges are not rewarded
+    // just for their number. Keep the legacy additive policy at cost zero.
+    let net = |h: &Hypothesis| i128::from(h.score) - i128::from(word_cost) * h.words as i128;
     let mut expansions = 0;
     for start in 0..raw.len() {
         if beams[start].is_empty() {
@@ -246,8 +250,8 @@ pub(crate) fn decode_with<E>(
                 }
             }
             dest.sort_unstable_by(|a, b| {
-                b.score
-                    .cmp(&a.score)
+                net(b)
+                    .cmp(&net(a))
                     .then_with(|| a.words.cmp(&b.words))
                     .then_with(|| a.text.cmp(&b.text))
                     .then_with(|| a.mask.cmp(&b.mask))
@@ -273,7 +277,7 @@ pub(crate) fn decode_with<E>(
             .filter(|h| h.words > 1 && h.mask & 3 != 0 && masks.insert(h.mask))
             .map(|h| Decoded {
                 text: h.text,
-                score: h.score,
+                score: h.score.saturating_sub(u64::from(word_cost) * (h.words - 1) as u64),
                 mask: h.mask,
             })
             .collect(),
@@ -293,5 +297,33 @@ mod tests {
         assert!(Context::from_words(&["a", "b", "c"]).is_none());
         assert!(ContextModel::from_tsv("a\tb\t10001").is_err());
         assert!(ContextModel::from_tsv("a\tb\t1\na\tb\t2").is_err());
+        // A positive offset on every posting must not automatically reward
+        // extra cuts. Both hypotheses consume the same physical input.
+        let layout = ZhuyinLayout::default();
+        let english = BTreeSet::new();
+        let empty = ContextModel::default();
+        let decode = |cost| {
+            decode_with(
+                |_, key| {
+                    Ok::<_, std::convert::Infallible>(match key {
+                        "a" => vec![("甲".to_owned(), 700)],
+                        "b" => vec![("乙".to_owned(), 700)],
+                        "c" => vec![("丙".to_owned(), 700)],
+                        "ab" => vec![("雙".to_owned(), 600)],
+                        _ => Vec::new(),
+                    })
+                },
+                &layout,
+                &english,
+                &empty,
+                &Context::default(),
+                "abc",
+                (InputMode::Pinyin, cost),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        assert_eq!(decode(0)[0].text, "甲乙丙");
+        assert_eq!(decode(1028)[0].text, "雙丙");
     }
 }
