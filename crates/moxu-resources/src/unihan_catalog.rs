@@ -1,6 +1,8 @@
 //! Verified Unicode character shard catalog. Exact-key routing only;
 //! worker owns bounded immutable caching; caller owns session invalidation.
-use crate::{hex, invalid, parse_digest, sha256, Digest, Registry, VerifiedResource};
+use crate::{
+    context::VerifiedContext, hex, invalid, parse_digest, sha256, Digest, Registry, VerifiedResource,
+};
 use moxu_core::{
     input::{Eligibility, InputMode},
     language::{Context, ContextModel},
@@ -18,6 +20,7 @@ use std::{
     io::{self, Read},
     num::{NonZeroU32, NonZeroU64},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 const MAX_CATALOG_BYTES: usize = 64 * 1024;
@@ -310,11 +313,13 @@ enum CorrectionCache {
 pub struct ShardWorker {
     root: PathBuf,
     catalog: Catalog,
+    scope_digest: Digest,
     generation: NonZeroU32,
     registry: Registry,
     cache: VecDeque<Cached>,
     symbols: Option<Module>,
     words: Option<Module>,
+    context_model: Option<Arc<VerifiedContext>>,
     correction: CorrectionCache,
 }
 
@@ -325,11 +330,13 @@ impl ShardWorker {
         Ok(Self {
             root: root.to_owned(),
             catalog,
+            scope_digest: approved_catalog,
             generation,
             registry,
             cache: VecDeque::new(),
             symbols: None,
             words: None,
+            context_model: None,
             correction: CorrectionCache::Unbuilt,
         })
     }
@@ -356,7 +363,8 @@ impl ShardWorker {
         let mut identity = b"MXU1+symbols-v1\0".to_vec();
         identity.extend_from_slice(&approved_catalog);
         identity.extend_from_slice(&approved_symbols);
-        worker.generation = worker.registry.register(sha256(&identity)?)?;
+        worker.scope_digest = sha256(&identity)?;
+        worker.generation = worker.registry.register(worker.scope_digest)?;
         worker.symbols = Some(Module {
             generation,
             resource,
@@ -380,7 +388,7 @@ impl ShardWorker {
         approved_words: Digest,
         word_cost: u32,
     ) -> io::Result<Self> {
-        if self.words.is_some() {
+        if self.words.is_some() || self.context_model.is_some() {
             return Err(invalid());
         }
         let resource = VerifiedResource::load_dir(root, approved_words)?;
@@ -423,13 +431,31 @@ impl ShardWorker {
             identity.extend_from_slice(b"nbest-v1\0");
             identity.extend_from_slice(&word_cost.to_le_bytes());
         }
-        self.generation = self.registry.register(sha256(&identity)?)?;
+        self.scope_digest = sha256(&identity)?;
+        self.generation = self.registry.register(self.scope_digest)?;
         self.words = Some(Module {
             generation,
             resource,
             word_cost,
         });
         self.correction = CorrectionCache::Unbuilt;
+        Ok(self)
+    }
+
+    /// Attach an independently verified context table after all word and
+    /// symbol modules. The bound model is authoritative for refinement;
+    /// the caller's legacy model is used only by unbound fixture workers.
+    /// Reopen to replace or remove a model. Dictionary row IDs are unchanged.
+    pub fn with_context(mut self, model: VerifiedContext) -> io::Result<Self> {
+        if self.context_model.is_some() {
+            return Err(invalid());
+        }
+        let mut identity = b"MXU1+context-v1\0".to_vec();
+        identity.extend_from_slice(&self.scope_digest);
+        identity.extend_from_slice(&model.digest());
+        self.scope_digest = sha256(&identity)?;
+        self.generation = self.registry.register(self.scope_digest)?;
+        self.context_model = Some(Arc::new(model));
         Ok(self)
     }
 
@@ -699,13 +725,17 @@ impl ShardWorker {
         // that positive offset per extra word. Other packs retain legacy
         // additive scoring until their own score scale is established.
         let word_cost = self.words.as_ref().map_or(0, |words| words.word_cost);
+        // Clone the immutable handle, not the model table, so the lookup
+        // callback can borrow the worker mutably without changing the model.
+        let bound_model = self.context_model.clone();
+        let model = bound_model.as_ref().map_or(options.model, |bound| bound.model());
         let completed = refine_exact_with_word_cost(
             &mut candidates,
             Refinement {
                 mode,
                 layout,
                 english: options.english,
-                model: options.model,
+                model,
                 context: options.context,
             },
             word_cost,
@@ -1268,6 +1298,49 @@ mod tests {
         assert!(matches!(reopened.correction, CorrectionCache::Ready(_)));
         let page = typo.candidates.page(typo.candidates.stamp(), 0, 9).unwrap();
         assert_eq!(page.items[0].dictionary_id(), Some(id));
+        let (table, _) = crate::context::compile("阿\t安\n阿\t安\n").unwrap();
+        let digest = sha256(table.as_bytes()).unwrap();
+        let verified = VerifiedContext::verify(digest, table.as_bytes()).unwrap();
+        let previous_generation = reopened.generation();
+        let mut reopened = reopened.with_context(verified).unwrap();
+        assert_ne!(reopened.generation(), previous_generation);
+        let exact_after = reopened
+            .query(
+                rev(22),
+                "an1an1",
+                InputMode::Pinyin,
+                &layout,
+                Eligibility::Allowed,
+            )
+            .unwrap();
+        assert!(exact.reserve(exact_after.stamp(), 0).is_none());
+        let page = exact_after.page(exact_after.stamp(), 0, 9).unwrap();
+        assert_eq!(page.items[0].dictionary_id(), Some(word_id));
+        let sentence = reopened
+            .query_refined(
+                rev(23),
+                "aan",
+                InputMode::Pinyin,
+                &layout,
+                Eligibility::Allowed,
+                options(),
+            )
+            .unwrap();
+        let page = sentence.candidates.page(sentence.candidates.stamp(), 0, 9).unwrap();
+        assert_eq!(page.items[0].candidate().surface, "阿安");
+        // The bound table contributes 288 rather than the legacy fixture's 5.
+        assert_eq!(page.items[0].candidate().score, 290);
+        let context_generation = reopened.generation();
+        drop(reopened);
+        let registry = Registry::open(&registry_path).unwrap();
+        let verified = VerifiedContext::verify(digest, table.as_bytes()).unwrap();
+        let reopened = ShardWorker::open(&root, approved, registry)
+            .unwrap()
+            .with_words(&words_path, word_hash)
+            .unwrap()
+            .with_context(verified)
+            .unwrap();
+        assert_eq!(reopened.generation(), context_generation);
         drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
     }

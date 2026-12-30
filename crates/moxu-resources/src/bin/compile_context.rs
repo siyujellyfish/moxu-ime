@@ -20,7 +20,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let (model, stats) = context::compile(std::str::from_utf8(&bytes)?)?;
     let digest = sha256(model.as_bytes())?;
-    let mut output = OpenOptions::new().write(true).create_new(true).open(&args[2])?;
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&args[2])?;
     output.write_all(model.as_bytes())?;
     output.sync_all()?;
     println!("source_sha256={} model_sha256={} sentences={} tokens={} distinct={} singleton_excluded={} budget_excluded={} bigrams={} trigrams={}",

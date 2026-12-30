@@ -77,7 +77,10 @@ pub fn compile(source: &str) -> io::Result<(String, Stats)> {
     for (key, count) in &counts {
         *totals.entry(key[..key.len() - 1].to_vec()).or_insert(0) += u64::from(*count);
     }
-    let mut ranked: Vec<_> = counts.into_iter().filter(|(_, count)| *count >= 2).collect();
+    let mut ranked: Vec<_> = counts
+        .into_iter()
+        .filter(|(_, count)| *count >= 2)
+        .collect();
     stats.singleton_excluded = stats.distinct - ranked.len();
     ranked.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let mut selected = BTreeMap::new();
@@ -125,7 +128,10 @@ impl VerifiedContext {
         }
         let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
         let model = ContextModel::from_tsv(text).map_err(|_| invalid())?;
-        Ok(Self { digest: approved, model })
+        Ok(Self {
+            digest: approved,
+            model,
+        })
     }
 
     pub fn load(path: &Path, approved: Digest) -> io::Result<Self> {
@@ -134,7 +140,8 @@ impl VerifiedContext {
             return Err(invalid());
         }
         let mut bytes = Vec::new();
-        file.take(MAX_MODEL_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        file.take(MAX_MODEL_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
         Self::verify(approved, &bytes)
     }
 
@@ -157,7 +164,10 @@ mod tests {
         let (output, stats) = compile(source).unwrap();
         assert_eq!(stats.sentences, 4);
         assert_eq!(stats.tokens, 11);
-        assert_eq!((stats.bigrams, stats.trigrams, stats.singleton_excluded), (2, 1, 3));
+        assert_eq!(
+            (stats.bigrams, stats.trigrams, stats.singleton_excluded),
+            (2, 1, 3)
+        );
         assert_eq!(stats.distinct, 6);
         assert_eq!(stats.budget_excluded, 0);
         assert_eq!(output, "想\t吃\t202\n我\t想\t288\n我\t想\t吃\t202\n");
