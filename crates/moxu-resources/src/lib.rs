@@ -571,11 +571,8 @@ mod tests {
         assert_eq!(mapped.lexicon.to_binary(), pack.rows);
         let mapped_engine = mapped.activate(&mut registry, &[]).unwrap();
         assert_eq!(mapped_engine.generation(), engine.generation());
-        let mapped_set = mapped_engine.query(
-            NonZeroU64::new(1).unwrap(),
-            "ming",
-            InputMode::Pinyin,
-        );
+        let mapped_set =
+            mapped_engine.query(NonZeroU64::new(1).unwrap(), "ming", InputMode::Pinyin);
         assert_eq!(
             mapped_set.page(mapped_set.stamp(), 0, 9).unwrap().items[0]
                 .candidate()
@@ -595,11 +592,7 @@ mod tests {
         std::fs::write(root.join("lexicon.mxf"), bad).unwrap();
         assert!(VerifiedResource::load_dir(&root, approved).is_err());
         assert!(VerifiedResource::load_dir_mapped(&root, approved).is_err());
-        let retained = mapped_engine.query(
-            NonZeroU64::new(2).unwrap(),
-            "ming",
-            InputMode::Pinyin,
-        );
+        let retained = mapped_engine.query(NonZeroU64::new(2).unwrap(), "ming", InputMode::Pinyin);
         assert_eq!(
             retained.page(retained.stamp(), 0, 9).unwrap().items[0]
                 .candidate()
