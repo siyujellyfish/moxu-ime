@@ -324,7 +324,52 @@ pub struct ShardWorker {
     correction: CorrectionCache,
 }
 
+/// Each digest comes from the caller's trusted, independently reviewed
+/// resource configuration, never from a manifest discovered in the pack.
+#[derive(Clone, Copy)]
+pub struct PinnedResource<'a> {
+    pub path: &'a Path,
+    pub digest: Digest,
+}
+
+/// Complete worker startup scope. Context is a verified table file;
+/// the other three paths are resource directories.
+#[derive(Clone, Copy)]
+pub struct WorkerBundle<'a> {
+    pub catalog: PinnedResource<'a>,
+    pub words: PinnedResource<'a>,
+    pub symbols: PinnedResource<'a>,
+    pub context: PinnedResource<'a>,
+    pub word_cost: u32,
+    pub preload: Option<InputMode>,
+}
+
 impl ShardWorker {
+    /// Construct all required modules before publishing a ready worker.
+    /// A failed load consumes the exclusive registry handle and returns no
+    /// worker. Successfully registered IDs can remain in the ledger; they
+    /// are never rolled back or reused after a failed startup.
+    /// If preload is requested, capacity refusal is an error, not readiness.
+    /// With no preload, catalog shards remain independently verified on demand.
+    pub fn open_bundle(bundle: WorkerBundle<'_>, registry: Registry) -> io::Result<Self> {
+        let model = VerifiedContext::load(bundle.context.path, bundle.context.digest)?;
+        let mut worker = Self::open_with_symbols(
+            bundle.catalog.path,
+            bundle.catalog.digest,
+            registry,
+            bundle.symbols.path,
+            bundle.symbols.digest,
+        )?
+        .with_words_and_cost(bundle.words.path, bundle.words.digest, bundle.word_cost)?
+        .with_context(model)?;
+        if let Some(mode) = bundle.preload {
+            if !worker.preload(mode)? {
+                return Err(invalid());
+            }
+        }
+        Ok(worker)
+    }
+
     pub fn open(root: &Path, approved_catalog: Digest, mut registry: Registry) -> io::Result<Self> {
         let catalog = Catalog::load(root, approved_catalog)?;
         let generation = registry.register(approved_catalog)?;
@@ -1348,6 +1393,108 @@ mod tests {
             .unwrap();
         assert_eq!(reopened.generation(), context_generation);
         drop(reopened);
+
+        let symbols_path = root.join("symbols");
+        std::fs::create_dir(&symbols_path).unwrap();
+        let pack = compile_indexed(
+            "symbol\t安安\t★\t120\n".as_bytes(),
+            "1",
+            "original-fixture",
+            "MIT",
+        )
+        .unwrap();
+        let manifest = pack.manifest.encode();
+        let symbols_hash = sha256(manifest.as_bytes()).unwrap();
+        std::fs::write(symbols_path.join("manifest.mxr"), &manifest).unwrap();
+        std::fs::write(symbols_path.join("lexicon.mxd"), &pack.rows).unwrap();
+        std::fs::write(symbols_path.join("lexicon.mxf"), &pack.index).unwrap();
+        let context_path = root.join("context.tsv");
+        std::fs::write(&context_path, table.as_bytes()).unwrap();
+        let bundle = WorkerBundle {
+            catalog: PinnedResource {
+                path: &root,
+                digest: approved,
+            },
+            words: PinnedResource {
+                path: &words_path,
+                digest: word_hash,
+            },
+            symbols: PinnedResource {
+                path: &symbols_path,
+                digest: symbols_hash,
+            },
+            context: PinnedResource {
+                path: &context_path,
+                digest,
+            },
+            word_cost: 0,
+            preload: Some(InputMode::Zhuyin),
+        };
+        let registry = Registry::open(&registry_path).unwrap();
+        let mut worker = ShardWorker::open_bundle(bundle, registry).unwrap();
+        assert_eq!(worker.cached_shards(), 2);
+        let generation = worker.generation();
+        let result = worker
+            .query_refined(
+                rev(24),
+                "an1an1",
+                InputMode::Pinyin,
+                &layout,
+                Eligibility::Allowed,
+                options(),
+            )
+            .unwrap();
+        let page = result
+            .candidates
+            .page(result.candidates.stamp(), 0, 9)
+            .unwrap();
+        let symbol = page
+            .items
+            .iter()
+            .find(|item| item.candidate().surface == "★")
+            .unwrap();
+        let symbol_id = symbol.dictionary_id().unwrap();
+        assert_ne!(symbol_id.generation, generation);
+        assert_ne!(symbol_id.generation, word_id.generation);
+        assert!(page.items.iter().any(|item| item.dictionary_id() == Some(word_id)));
+        drop(worker);
+        let registry = Registry::open(&registry_path).unwrap();
+        let worker = ShardWorker::open_bundle(bundle, registry).unwrap();
+        assert_eq!(worker.generation(), generation);
+        drop(worker);
+        let registry = Registry::open(&registry_path).unwrap();
+        assert!(ShardWorker::open_bundle(
+            WorkerBundle {
+                preload: Some(InputMode::Auto),
+                ..bundle
+            },
+            registry,
+        )
+        .is_err());
+        let registry = Registry::open(&registry_path).unwrap();
+        assert!(ShardWorker::open_bundle(
+            WorkerBundle {
+                context: PinnedResource {
+                    digest: [0; 32],
+                    ..bundle.context
+                },
+                ..bundle
+            },
+            registry,
+        )
+        .is_err());
+        let registry = Registry::open(&registry_path).unwrap();
+        assert!(ShardWorker::open_bundle(
+            WorkerBundle {
+                symbols: PinnedResource {
+                    digest: [0; 32],
+                    ..bundle.symbols
+                },
+                ..bundle
+            },
+            registry,
+        )
+        .is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 }
