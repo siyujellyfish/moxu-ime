@@ -8,7 +8,8 @@ mod probe {
     };
     use moxu_ipc_spike::{
         client::Client,
-        paging, selection,
+        query::{snapshot_page, snapshot_service},
+        selection,
         worker::{Stamp as WorkerStamp, Worker},
         Frame,
     };
@@ -1140,6 +1141,8 @@ mod probe {
             None
         };
         let bridge_lease = RefCell::new(None::<Lease>);
+        let bridge_scope = Cell::new(None::<snapshot_page::Scope>);
+        let bridge_deadline = Cell::new(None::<std::time::Instant>);
         let mut popup = Popup::new()?;
         // The synthetic host supplies a screen-coordinate caret rectangle near
         // the work-area edge. This exercises the full TSF -> HWND placement path.
@@ -1166,16 +1169,24 @@ mod probe {
                 .map(|c| c.surface.clone())
                 .collect::<Vec<_>>();
             if let Some(pipe) = pipe {
-                // The exact-key service offers a subset of the local Auto candidates.
-                // Verify the complete expected exact page and its index mapping;
-                // never use remote text as the document write source.
-                let q = paging::Request {
-                    revision: snap.revision,
-                    generation: 7,
-                    mode: moxu_core::lexicon::Mode::Pinyin,
-                    key: snap.raw.clone(),
-                    offset: 0,
-                    limit: 16,
+                // The independent local oracle verifies every wire row and
+                // dictionary identity. The actual edit still uses host-owned
+                // InputSession, never a surface supplied by the transport.
+                use moxu_core::snapshot::{Stamp as CoreStamp, VersionedEngine};
+                use std::num::{NonZeroU32, NonZeroU64};
+                let scope = snapshot_page::Scope {
+                    session: 1,
+                    stamp: CoreStamp {
+                        revision: NonZeroU64::new(snap.revision)
+                            .ok_or_else(|| fail(E_UNEXPECTED))?,
+                        generation: NonZeroU32::new(7).unwrap(),
+                    },
+                    presentation: request_id,
+                };
+                let begin = snapshot_service::Begin {
+                    scope,
+                    mode: InputMode::Pinyin,
+                    raw: snap.raw.clone(),
                 };
                 let lease = bridge_lease
                     .borrow()
@@ -1186,38 +1197,46 @@ mod probe {
                     revision: snap.revision,
                     generation: 7,
                 };
+                let validate = || {
+                    Ok(state.borrow().snapshot().revision == snap.revision
+                        && lease.focused(manager, context)?)
+                };
+                let initial_id = request_id.checked_sub(1).ok_or_else(|| fail(E_UNEXPECTED))?;
                 let response = exchange_fixture(
-                    manager,
-                    pipe,
-                    worker_stamp,
-                    wire(q.encode(request_id))?,
-                    || {
-                        Ok(state.borrow().snapshot().revision == snap.revision
-                            && lease.focused(manager, context)?)
-                    },
+                    manager, pipe, worker_stamp, wire(begin.encode(initial_id))?, validate,
                 )?;
-                let page = wire(paging::accept(&response, request_id, &q, snap.revision, 7))?;
-                let lex =
-                    Lexicon::from_tsv(include_str!("../../../resources/fixtures/lexicon.tsv"))
-                        .map_err(|_| fail(E_UNEXPECTED))?;
-                let expected = lex.lookup_page(q.mode, &q.key, 0, 16);
-                if page.next_offset.is_some()
-                    || page.total as usize != expected.total
-                    || page.entries.len() != expected.entries.len()
-                    || page
-                        .entries
-                        .iter()
-                        .zip(&expected.entries)
-                        .any(|(a, b)| a.surface != b.surface || a.score != b.score)
-                    || page
-                        .entries
-                        .iter()
-                        .enumerate()
-                        .any(|(i, a)| surfaces.get(i) != Some(&a.surface))
+                let meta = wire(begin.accept(&response, initial_id))?;
+                let lex = Lexicon::from_tsv(include_str!("../../../resources/fixtures/lexicon.tsv"))
+                    .map_err(|_| fail(E_UNEXPECTED))?;
+                let oracle = VersionedEngine::from_lexicon(scope.stamp.generation, lex, &[]);
+                let expected = oracle.query(scope.stamp.revision, &begin.raw, begin.mode);
+                let local = expected.page(scope.stamp, 0, 16).ok_or_else(|| fail(E_UNEXPECTED))?;
+                if meta.total as usize != local.total || meta.truncated || local.truncated
+                    || meta.rows.len() != 1
+                    || &meta.rows[0].candidate != local.items[0].candidate()
+                    || meta.rows[0].dictionary_id != local.items[0].dictionary_id()
                 {
                     return Err(fail(E_UNEXPECTED));
                 }
-                surfaces.truncate(page.entries.len());
+                let q = snapshot_page::Request { scope, offset: 0, limit: 16 };
+                let response = exchange_fixture(
+                    manager, pipe, worker_stamp, wire(q.encode(request_id))?, validate,
+                )?;
+                let page = wire(snapshot_page::accept(&response, request_id, q))?;
+                if page.total != meta.total || page.truncated != meta.truncated
+                    || page.rows.len() != local.items.len()
+                    || page.rows.len() != page.total as usize
+                    || page.rows.iter().zip(local.items).any(|(a, b)| {
+                        &a.candidate != b.candidate() || a.dictionary_id != b.dictionary_id()
+                    })
+                    || page.rows.iter().enumerate().any(|(i, a)| {
+                        surfaces.get(i) != Some(&a.candidate.surface)
+                    })
+                {
+                    return Err(fail(E_UNEXPECTED));
+                }
+                surfaces.truncate(page.rows.len());
+                bridge_scope.set(Some(scope));
             }
             let index = surfaces
                 .iter()
@@ -1339,13 +1358,12 @@ mod probe {
         };
         let queue = |intent: Intent, selection_id: u64| -> Result<HostEdit> {
             let action = prepare(intent).ok_or_else(|| fail(E_UNEXPECTED))?;
-            HostEdit::request(
-                context,
-                tid,
-                selection_id,
-                std::time::Instant::now() + std::time::Duration::from_secs(3),
-                action,
-            )
+            let deadline = if intent.stamp.request_id == 5 && bridge_scope.get().is_some() {
+                bridge_deadline.get().ok_or_else(|| fail(E_UNEXPECTED))?
+            } else {
+                std::time::Instant::now() + std::time::Duration::from_secs(3)
+            };
+            HostEdit::request(context, tid, selection_id, deadline, action)
         };
         let (stamp, index) = show(&mut popup, 1, None)?;
         let stale = popup
@@ -1469,13 +1487,15 @@ mod probe {
             .fixture_post_click_candidate(stamp, index)
             .ok_or_else(|| fail(E_UNEXPECTED))?;
         let selection_id = if let Some(pipe) = bridge.as_deref_mut() {
-            let choice = selection::Choice {
-                revision: stamp.revision,
-                generation: stamp.generation,
-                page_id: stamp.request_id,
-                offset: stamp.offset,
+            let choice = snapshot_service::Choice {
+                scope: bridge_scope.take().ok_or_else(|| fail(E_UNEXPECTED))?,
                 index: selected.absolute_index,
             };
+            // Conservative local bound starts before sending the reservation.
+            bridge_deadline.set(Some(
+                std::time::Instant::now() + std::time::Duration::from_secs(3),
+            ));
+            bridge_scope.set(Some(choice.scope));
             let lease = bridge_lease
                 .borrow()
                 .clone()
@@ -1539,7 +1559,11 @@ mod probe {
         if let Some(pipe) = bridge {
             let ack = selection::Ack {
                 selection_id: receipt.selection_id,
-                outcome: selection::Outcome::Applied,
+                outcome: match receipt.outcome {
+                    HostOutcome::Applied => selection::Outcome::Applied,
+                    HostOutcome::NotApplied => selection::Outcome::NotApplied,
+                    HostOutcome::Indeterminate => selection::Outcome::Indeterminate,
+                },
             };
             // A commit advances/clears the input revision. The receipt reports
             // the old transaction, not a new authorization to edit.
@@ -1558,7 +1582,7 @@ mod probe {
             {
                 return Err(fail(E_UNEXPECTED));
             }
-            println!("Actual nonblocking Worker/Overlapped Pipe -> HWND click -> lease-checked TSF commit -> Applied acknowledgement: PASS");
+            println!("Actual Q2/P2/C2/A1 nonblocking Worker/Overlapped Pipe -> HWND click -> lease-checked TSF commit -> Applied acknowledgement: PASS");
         }
         assert!(applied.take_receipt().is_none());
         println!("Native HWND queued mouse selection -> asynchronous TSF edit -> 名; cancellation, stale focus, denied/replayed intents: PASS");
