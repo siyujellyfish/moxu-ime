@@ -577,7 +577,9 @@ mod transport {
                     let config = format!(
                         "schema = 1\nmode = 'pinyin'\norientation = 'horizontal'\npage_size = 9\nfont_size = {font}\ntheme = '{theme}'\ndensity = '{density}'\nhints = 'full'\naccent = '#4779B8'\nlearning = false\ntranslation = false\n"
                     );
-                    settings.reload_bytes(config.as_bytes()).map_err(|_| "fixture settings")?;
+                    settings
+                        .reload_bytes(config.as_bytes())
+                        .map_err(|_| "fixture settings")?;
                     let snapshot = settings.snapshot().map_err(|_| "fixture snapshot")?;
                     let token = Presentation {
                         session,
@@ -586,7 +588,8 @@ mod transport {
                         settings_revision: snapshot.revision,
                         version: 1,
                     };
-                    let mut ui = Presenter::from_settings(token, total, first.truncated, &snapshot, 2)?;
+                    let mut ui =
+                        Presenter::from_settings(token, total, first.truncated, &snapshot, 2)?;
                     let mut wire_id = 1;
                     let mut fill = |ui: &mut Presenter| -> AnyResult<()> {
                         while let Some(frame) = ui.request(wire_id)? {
@@ -611,7 +614,8 @@ mod transport {
                         request_id: popup_id,
                         offset: old.offset,
                     };
-                    let model = ui.model_from_settings(popup_id, old.token, context, &snapshot, system)?
+                    let model = ui
+                        .model_from_settings(popup_id, old.token, context, &snapshot, system)?
                         .ok_or("expanded model")?;
                     assert_eq!(model.appearance().font_dip(), font);
                     assert!(!model.hint_text().is_empty());
@@ -635,7 +639,8 @@ mod transport {
                         request_id: popup_id,
                         ..stamp
                     };
-                    let model = ui.model_from_settings(popup_id, active.token, context, &snapshot, system)?
+                    let model = ui
+                        .model_from_settings(popup_id, active.token, context, &snapshot, system)?
                         .ok_or("active column model")?;
                     popup.present(stamp, model)?;
                     assert!(popup.pump_messages(stamp).is_none());

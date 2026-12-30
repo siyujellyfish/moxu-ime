@@ -134,7 +134,10 @@ impl Presenter {
             moxu_settings_spike::Orientation::Horizontal => Orientation::Horizontal,
             moxu_settings_spike::Orientation::Vertical => Orientation::Vertical,
         };
-        if settings.schema != 1 || view.orientation != orientation || view.rows != settings.numbered_rows() {
+        if settings.schema != 1
+            || view.orientation != orientation
+            || view.rows != settings.numbered_rows()
+        {
             return Err(invalid());
         }
         let mut palette = if system.high_contrast {
@@ -162,7 +165,8 @@ impl Presenter {
             HintLevel::Basic => key_policy::HintLevel::Basic,
             HintLevel::Full => key_policy::HintLevel::Full,
         };
-        Ok(self.model_with_hints(request_id, token, context, hints)?
+        Ok(self
+            .model_with_hints(request_id, token, context, hints)?
             .map(|model| model.with_appearance(appearance)))
     }
 
