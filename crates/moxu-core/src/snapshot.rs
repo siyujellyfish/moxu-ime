@@ -1070,7 +1070,10 @@ mod tests {
             let page = set.page(stamp, 0, 9).unwrap();
             assert_eq!(page.items[0].candidate().surface, expected);
             assert!(page.items[0].dictionary_id().is_none());
-            assert_eq!(page.items.last().unwrap().candidate().surface, "tianyuluhua");
+            assert_eq!(
+                page.items.last().unwrap().candidate().surface,
+                "tianyuluhua"
+            );
         }
     }
 
