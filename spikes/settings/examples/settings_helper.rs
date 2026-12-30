@@ -45,6 +45,104 @@ fn watch(root: PathBuf, expected: u8, next: u8) -> Result<(), ()> {
     }
 }
 
+// The opaque ticket represents all validated settings, including whether
+// a file was present. It is a conflict check, not a secret or an
+// interprocess lock. The caller must still own the single writer lease.
+fn ticket(current: Option<&Settings>) -> Result<String, ()> {
+    let Some(settings) = current else {
+        return Ok("-".into());
+    };
+    let bytes = toml::to_string(settings).map_err(|_| ())?;
+    if bytes.len() > 1024 {
+        return Err(());
+    }
+    use std::fmt::Write as _;
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes.bytes() {
+        write!(encoded, "{byte:02x}").map_err(|_| ())?;
+    }
+    Ok(encoded)
+}
+
+fn appearance_record(current: Option<&Settings>) -> Result<String, ()> {
+    use moxu_settings_spike::{Density, HintLevel, Orientation, Theme};
+    let defaults = Settings::default();
+    let settings = current.unwrap_or(&defaults);
+    let orientation = match settings.orientation {
+        Orientation::Horizontal => "horizontal",
+        Orientation::Vertical => "vertical",
+    };
+    let theme = match settings.theme {
+        Theme::System => "system",
+        Theme::Light => "light",
+        Theme::Dark => "dark",
+    };
+    let density = match settings.density {
+        Density::Standard => "standard",
+        Density::Compact => "compact",
+    };
+    let hints = match settings.hints {
+        HintLevel::Off => "off",
+        HintLevel::Basic => "basic",
+        HintLevel::Full => "full",
+    };
+    Ok(format!(
+        "{}|{orientation}|{}|{}|{theme}|{density}|{hints}|{}",
+        ticket(current)?,
+        settings.page_size,
+        settings.font_size,
+        settings.accent.as_deref().unwrap_or("system"),
+    ))
+}
+
+fn appearance_update(
+    root: &std::path::Path,
+    current: Option<&Settings>,
+    args: &[String],
+) -> Result<String, ()> {
+    use moxu_settings_spike::{Density, HintLevel, Orientation, Theme};
+    let [expected, orientation, page, font, theme, density, hints, accent] = args else {
+        return Err(());
+    };
+    if expected != &ticket(current)? {
+        return Err(());
+    }
+    let next = Settings {
+        orientation: match orientation.as_str() {
+            "horizontal" => Orientation::Horizontal,
+            "vertical" => Orientation::Vertical,
+            _ => return Err(()),
+        },
+        page_size: page.parse().map_err(|_| ())?,
+        font_size: font.parse().map_err(|_| ())?,
+        theme: match theme.as_str() {
+            "system" => Theme::System,
+            "light" => Theme::Light,
+            "dark" => Theme::Dark,
+            _ => return Err(()),
+        },
+        density: match density.as_str() {
+            "standard" => Density::Standard,
+            "compact" => Density::Compact,
+            _ => return Err(()),
+        },
+        hints: match hints.as_str() {
+            "off" => HintLevel::Off,
+            "basic" => HintLevel::Basic,
+            "full" => HintLevel::Full,
+            _ => return Err(()),
+        },
+        accent: (accent != "system").then(|| accent.clone()),
+        ..current.cloned().unwrap_or_default()
+    };
+    persistence::save(root, current, &next).map_err(|_| ())?;
+    let saved = persistence::load(root).map_err(|_| ())?;
+    if saved.as_ref() != Some(&next) {
+        return Err(());
+    }
+    appearance_record(saved.as_ref())
+}
+
 fn run() -> Result<(), ()> {
     let mut args = std::env::args_os().skip(1);
     let root = PathBuf::from(args.next().ok_or(())?);
@@ -65,6 +163,21 @@ fn run() -> Result<(), ()> {
         return watch(root, expected, next);
     }
     let current = persistence::load(&root).map_err(|_| ())?;
+    if command == "read-appearance" {
+        if args.next().is_some() {
+            return Err(());
+        }
+        println!("{}", appearance_record(current.as_ref())?);
+        return Ok(());
+    }
+    if command == "save-appearance" {
+        let fields = args
+            .take(9)
+            .map(|arg| arg.into_string().map_err(|_| ()))
+            .collect::<Result<Vec<_>, _>>()?;
+        println!("{}", appearance_update(&root, current.as_ref(), &fields)?);
+        return Ok(());
+    }
     if command == "read" {
         if args.next().is_some() {
             return Err(());

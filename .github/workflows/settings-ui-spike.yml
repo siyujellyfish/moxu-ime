@@ -1,11 +1,12 @@
 name: GPUI settings persistence
 on:
   push:
-    branches: [work/settings-ui]
+    branches: [work/settings-ui, work/p3-host-service]
     paths:
       - 'spikes/gpui/**'
       - 'spikes/settings/**'
       - '.github/workflows/settings-ui-spike.yml'
+      - 'docs/phase3/checkpoints/p3-host-service.md'
 permissions:
   contents: read
 concurrency:
@@ -13,6 +14,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   gpui:
+    if: github.ref == 'refs/heads/work/settings-ui' || contains(github.event.head_commit.message, '[gpui-settings]')
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -48,6 +50,15 @@ jobs:
           & $helper $root save-page 9 6
           if ($LASTEXITCODE -eq 0) { throw 'stale expected page accepted' }
           if ((& $helper $root read) -ne '7' -or $LASTEXITCODE -ne 0) { throw 'stale write changed state' }
+          $record = (& $helper $root read-appearance)
+          if ($LASTEXITCODE -ne 0) { throw 'appearance read' }
+          $ticket = $record.Split('|')[0]
+          $saved = (& $helper $root save-appearance $ticket vertical 7 20 dark compact full '#4779B8')
+          if ($LASTEXITCODE -ne 0 -or $saved -notmatch '\|vertical\|7\|20\|dark\|compact\|full\|#4779B8$') { throw 'appearance save' }
+          & $helper $root save-appearance $ticket horizontal 7 18 system standard basic system
+          if ($LASTEXITCODE -eq 0) { throw 'stale whole-settings ticket accepted' }
+          $actual = (& $helper $root read-appearance)
+          if ($LASTEXITCODE -ne 0 -or $actual -cne $saved) { throw 'stale save changed settings' }
           "Settings helper read/save/conflict: PASS"
       - name: Fetch pinned GPUI source and upstream lock
         shell: bash
@@ -109,6 +120,8 @@ jobs:
               if ($page -eq "7" -and $ack) { break }
             } while ([DateTime]::UtcNow -lt $deadline)
             if ($page -ne "7" -or !$ack) { throw "GPUI save not acknowledged" }
+            $appearance = (& $helper $root read-appearance)
+            if ($LASTEXITCODE -ne 0 -or $appearance -notmatch '\|vertical\|7\|20\|light\|compact\|full\|#4779B8$') { throw 'GPUI appearance values not persisted' }
             if ((Get-Content (Join-Path $root "settings.previous.toml") -Raw) -notmatch "page_size = 9") { throw "previous settings missing" }
             if (!$watch.WaitForExit(5000) -or $watch.ExitCode -ne 0) { throw "reload watcher failed" }
             if ((Get-Content $watchLog -Raw) -notmatch "watch observed page_size=7") { throw "reload evidence missing" }
