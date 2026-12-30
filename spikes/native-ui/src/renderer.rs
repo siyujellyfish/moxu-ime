@@ -145,6 +145,27 @@ impl Resources {
                 DWRITE_MEASURING_MODE_NATURAL,
             );
         }
+        if !model.footer.is_empty() {
+            let start = (client.bottom - 2 * header_px) as f32 * dip_per_pixel;
+            for (index, line) in model.footer.lines().enumerate() {
+                let top = start + index as f32 * header_px as f32 * dip_per_pixel;
+                let rect = D2D_RECT_F {
+                    left: 8.0,
+                    top,
+                    right: width - 8.0,
+                    bottom: top + header_px as f32 * dip_per_pixel,
+                };
+                let text: Vec<u16> = line.encode_utf16().collect();
+                self.target.DrawText(
+                    &text,
+                    &self.format,
+                    &rect,
+                    &self.brush,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+        }
         self.target.EndDraw(None, None)
     }
 }

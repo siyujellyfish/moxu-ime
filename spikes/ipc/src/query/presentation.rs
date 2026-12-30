@@ -103,6 +103,43 @@ impl Presenter {
             .map_err(|_| invalid())
     }
 
+    /// Actual hint availability and number labels share the same arbitration.
+    /// The caller still owns the settings revision and focus/privacy lease.
+    pub fn model_with_hints(
+        &self,
+        request_id: u64,
+        token: Presentation,
+        context: key_policy::Context<'_>,
+        level: key_policy::HintLevel,
+    ) -> io::Result<Option<moxu_ui_spike::Model>> {
+        let Some((view, rows)) = self.visible() else {
+            return Ok(None);
+        };
+        if token != view.token
+            || !context.focused
+            || context.eligibility != moxu_core::input::Eligibility::Allowed
+            || context.mode == moxu_core::input::InputMode::English
+        {
+            return Ok(None);
+        }
+        let hints = self.effective_hints(token, context);
+        let stamp = moxu_ui_spike::Stamp {
+            revision: view.token.revision,
+            generation: view.token.generation,
+            request_id,
+            offset: view.offset,
+        };
+        let surfaces: Vec<_> = rows
+            .iter()
+            .map(|row| row.candidate.surface.clone())
+            .collect();
+        moxu_ui_spike::Model::from_view_with_hints(
+            stamp, self.total, &surfaces, view, hints.digits, &hints.label(view, level),
+        )
+        .map(Some)
+        .map_err(|_| invalid())
+    }
+
     pub fn invalidate(&mut self) {
         self.nav.invalidate();
         self.window = None;

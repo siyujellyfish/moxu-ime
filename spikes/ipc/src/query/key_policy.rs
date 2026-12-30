@@ -5,7 +5,7 @@ use moxu_core::{
     input::{Eligibility, InputMode},
     phonetic::ZhuyinLayout,
 };
-use moxu_ui_spike::navigation::{Hints, Key};
+use moxu_ui_spike::{navigation::{Hints, Key, View}, Orientation};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
@@ -170,5 +170,73 @@ pub(super) fn effective(context: Context<'_>, hints: Hints) -> EffectiveHints {
         space: candidate(Space),
         enter: candidate(Enter),
         escape: candidate(Escape),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HintLevel {
+    Off,
+    #[default]
+    Basic,
+    Full,
+}
+
+impl EffectiveHints {
+    /// At most two lines of labels, derived exclusively from currently
+    /// available semantic actions. Numbering is independent of hint level.
+    pub fn label(self, view: View, level: HintLevel) -> String {
+        if level == HintLevel::Off {
+            return String::new();
+        }
+        let mut movement = Vec::new();
+        for (enabled, label) in [
+            (self.left, "←"),
+            (self.right && (view.expanded || view.orientation == Orientation::Horizontal), "→"),
+            (self.up, "↑"),
+            (self.down && (view.expanded || view.orientation == Orientation::Vertical), "↓"),
+        ] {
+            if enabled {
+                movement.push(label);
+            }
+        }
+        let mut first = Vec::new();
+        if !movement.is_empty() {
+            first.push(format!("{} 移動", movement.join("")));
+        }
+        if !view.expanded {
+            match view.orientation {
+                Orientation::Horizontal if self.down => first.push("↓ 展開".into()),
+                Orientation::Vertical if self.right => first.push("→ 展開".into()),
+                _ => {}
+            }
+        }
+        if level == HintLevel::Full {
+            if self.previous_page {
+                first.push("PgUp".into());
+            }
+            if self.next_page {
+                first.push("PgDn".into());
+            }
+        }
+        let mut second = Vec::new();
+        if self.digits == 1 {
+            second.push("1 選字".into());
+        } else if self.digits > 1 {
+            second.push(format!("1–{} 選字", self.digits));
+        }
+        match (self.space, self.enter) {
+            (true, true) => second.push("Space/Enter".into()),
+            (true, false) => second.push("Space".into()),
+            (false, true) => second.push("Enter".into()),
+            _ => {}
+        }
+        if level == HintLevel::Full && self.escape {
+            second.push(if view.expanded { "Esc 收合".into() } else { "Esc 取消".into() });
+        }
+        [first.join(" · "), second.join(" · ")]
+            .into_iter()
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }

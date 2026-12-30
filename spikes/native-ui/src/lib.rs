@@ -89,6 +89,7 @@ pub struct Model {
     orientation: Orientation,
     view: Option<navigation::View>,
     header: String,
+    footer: String,
     items: Vec<String>,
     text: String,
 }
@@ -138,7 +139,7 @@ impl Model {
         surfaces: &[String],
         orientation: Orientation,
     ) -> Result<Self> {
-        Self::build(stamp, total, surfaces, orientation, None)
+        Self::build(stamp, total, surfaces, orientation, None, 16, "")
     }
 
     /// The caller independently verifies every row in the window and maps
@@ -149,7 +150,19 @@ impl Model {
         surfaces: &[String],
         view: navigation::View,
     ) -> Result<Self> {
-        if view.token.session == 0
+        Self::from_view_with_hints(stamp, total, surfaces, view, 9, "")
+    }
+
+    pub fn from_view_with_hints(
+        stamp: Stamp,
+        total: u32,
+        surfaces: &[String],
+        view: navigation::View,
+        digits: u8,
+        footer: &str,
+    ) -> Result<Self> {
+        if digits > 9
+            || view.token.session == 0
             || view.token.settings_revision == 0
             || view.token.version == 0
             || view.token.revision != stamp.revision
@@ -169,7 +182,7 @@ impl Model {
         {
             return Err(fail());
         }
-        Self::build(stamp, total, surfaces, view.orientation, Some(view))
+        Self::build(stamp, total, surfaces, view.orientation, Some(view), digits, footer)
     }
 
     fn build(
@@ -178,8 +191,13 @@ impl Model {
         surfaces: &[String],
         orientation: Orientation,
         view: Option<navigation::View>,
+        digits: u8,
+        footer: &str,
     ) -> Result<Self> {
-        if stamp.revision == 0
+        if footer.encode_utf16().count() > 96
+            || footer.lines().count() > 2
+            || footer.chars().any(|c| c.is_control() && c != '\n')
+            || stamp.revision == 0
             || stamp.generation == 0
             || stamp.request_id == 0
             || total > 100_000
@@ -209,7 +227,7 @@ impl Model {
             .map(|(i, s)| {
                 let number =
                     view.map_or(Some((i + 1) as u8), |v| v.number(stamp.offset + i as u32));
-                number.map_or_else(|| format!("  {s}"), |n| format!("{n} {s}"))
+                number.filter(|&n| n <= digits).map_or_else(|| format!("  {s}"), |n| format!("{n} {s}"))
             })
             .collect::<Vec<_>>();
         let mut text = format!("{header}\n");
@@ -225,6 +243,10 @@ impl Model {
             }
             text.push_str(item);
         }
+        if !footer.is_empty() {
+            text.push('\n');
+            text.push_str(footer);
+        }
         if text.encode_utf16().count() >= MAX_TEXT {
             return Err(fail());
         }
@@ -235,6 +257,7 @@ impl Model {
             orientation,
             view,
             header,
+            footer: footer.to_owned(),
             items,
             text,
         })
@@ -255,7 +278,23 @@ impl Model {
         self.view.map(|view| view.selected - view.offset)
     }
 
+    pub fn hint_text(&self) -> &str {
+        &self.footer
+    }
+
+    fn footer_dip(&self) -> i32 {
+        if self.footer.is_empty() { 0 } else { 48 }
+    }
+
+    fn candidate_area(&self, mut client: RECT, header: i32) -> Option<RECT> {
+        if !self.footer.is_empty() {
+            client.bottom = client.bottom.checked_sub(header.checked_mul(2)?)?;
+        }
+        (client.bottom > client.top).then_some(client)
+    }
+
     fn cell(&self, client: RECT, header: i32, index: u32) -> Option<RECT> {
+        let client = self.candidate_area(client, header)?;
         match self.view {
             Some(view) if view.expanded => expanded_cell(client, view, header, index),
             _ => candidate_cell(client, self.orientation, self.count, header, index),
@@ -264,7 +303,7 @@ impl Model {
 
     fn hit_test(&self, client: RECT, point: POINT, header: i32) -> Option<u32> {
         if !self.view.is_some_and(|view| view.expanded) {
-            return hit_test_candidate(client, point, self.orientation, self.count, header);
+            return hit_test_candidate(self.candidate_area(client, header)?, point, self.orientation, self.count, header);
         }
         (0..self.count).find(|&index| {
             self.cell(client, header, index).is_some_and(|cell| {
@@ -343,6 +382,23 @@ unsafe fn draw_gdi(
         {
             ok = false;
             break;
+        }
+    }
+    if !model.footer.is_empty() {
+        let _ = SetTextColor(dc, COLORREF(GetSysColor(COLOR_WINDOWTEXT)));
+        let start = client.bottom - 2 * header_height;
+        for (index, line) in model.footer.lines().enumerate() {
+            let top = start + index as i32 * header_height;
+            let mut rect = RECT {
+                left: client.left + 8,
+                top,
+                right: client.right - 8,
+                bottom: top + header_height,
+            };
+            let mut text: Vec<u16> = line.encode_utf16().collect();
+            if DrawTextW(dc, &mut text, &mut rect, DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER) <= 0 {
+                ok = false;
+            }
         }
     }
     if saved != 0 {
@@ -695,8 +751,9 @@ impl Popup {
                 Orientation::Vertical => (420, 40 + 24 * model.count as i32),
             }
         };
+        let width_dip = if model.footer.is_empty() { width_dip } else { width_dip.max(420) };
         let width = scale_dip(width_dip, dpi).ok_or_else(fail)?;
-        let height = scale_dip(height_dip, dpi).ok_or_else(fail)?;
+        let height = scale_dip(height_dip + model.footer_dip(), dpi).ok_or_else(fail)?;
         let gap = scale_dip(8, dpi).ok_or_else(fail)?;
         let placement = place(anchor, work, width, height, gap).ok_or_else(fail)?;
         if let Some(view) = model.view {
@@ -713,7 +770,7 @@ impl Popup {
                 .ok_or_else(fail)?;
             let min_height = scale_dip(24, dpi)
                 .ok_or_else(fail)?
-                .checked_mul(rows + 1)
+                .checked_mul(rows + 1 + if model.footer.is_empty() { 0 } else { 2 })
                 .ok_or_else(fail)?;
             if placement.rect.right - placement.rect.left < min_width
                 || placement.rect.bottom - placement.rect.top < min_height
@@ -1222,6 +1279,12 @@ mod tests {
         assert_eq!(cell.top, 54);
         assert_eq!(model.hit_test(client, POINT { x: 201, y: 55 }, 24), Some(8));
         assert!(Model::from_view(Stamp { offset: 1, ..stamp }, 20, &surfaces, active).is_err());
+        let hinted = Model::from_view_with_hints(stamp, 20, &surfaces, active, 0, "←→ 移動\nEsc 收合").unwrap();
+        assert_eq!(hinted.items[8], "  候選8");
+        assert_eq!(hinted.hint_text(), "←→ 移動\nEsc 收合");
+        assert_eq!(hinted.hit_test(client, POINT { x: 201, y: 220 }, 24), None);
+        assert!(hinted.cell(client, 24, 8).unwrap().bottom <= client.bottom - 48);
+        assert!(Model::from_view_with_hints(stamp, 20, &surfaces, active, 10, "").is_err());
         let tail = navigation::View { count: 9, ..active };
         let tail_model = Model::from_view(stamp, 9, &surfaces[..9], tail).unwrap();
         assert_eq!(

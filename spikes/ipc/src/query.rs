@@ -370,7 +370,7 @@ mod tests {
             }
             // Custom layout may move a phonetic symbol from a letter to
             // punctuation; only the configured physical layout is authority.
-            let custom_keys = moxu_core::phonetic::LAYOUT_KEYS.replace('1', '!');
+            let custom_keys = moxu_core::phonetic::LAYOUT_KEYS.replace('1', "!");
             let custom = ZhuyinLayout::from_keys(&custom_keys).unwrap();
             let custom_context = KeyContext {
                 layout: &custom,
@@ -471,6 +471,15 @@ mod tests {
             );
             assert_eq!(ui.effective_hints(token, composing).digits, 0);
             assert_eq!(ui.effective_hints(token, selecting).digits, 9);
+            let basic = ui.model_with_hints(1, token, composing, key_policy::HintLevel::Basic).unwrap().unwrap();
+            assert!(basic.hint_text().contains("↓ 展開"));
+            assert!(!basic.hint_text().contains("選字"));
+            let full = ui.model_with_hints(2, token, selecting, key_policy::HintLevel::Full).unwrap().unwrap();
+            assert!(full.hint_text().contains("1–9 選字"));
+            assert!(full.hint_text().contains("Space/Enter"));
+            assert!(full.hint_text().contains("PgDn"));
+            let off = ui.model_with_hints(3, token, selecting, key_policy::HintLevel::Off).unwrap().unwrap();
+            assert!(off.hint_text().is_empty());
             assert!(ui.effective_hints(token, composing).down);
             assert!(!ui.effective_hints(token, composing).up);
             assert_eq!(
