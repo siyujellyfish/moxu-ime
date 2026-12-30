@@ -1,4 +1,4 @@
-# Explicit development milestone; first observed source hashes, not approval.
+# Explicit development milestone; exact hashes observed in 52736985096, not distribution approval.
 $ErrorActionPreference = 'Stop'
 $limit = 64MB
 $root = Join-Path $env:RUNNER_TEMP ('moxu-symbols-' + [guid]::NewGuid().ToString('N'))
@@ -36,6 +36,11 @@ function Get-SymbolSource([string] $Url, [string] $Path) {
     }
 }
 
+function Require-Hash([string] $Path, [string] $Expected) {
+    $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -cne $Expected) { throw "Pinned symbol artifact changed: $([IO.Path]::GetFileName($Path))" }
+}
+
 function Scalar-Hex([string] $Value) {
     $parts = [Collections.Generic.List[string]]::new()
     for ($i = 0; $i -lt $Value.Length; $i++) {
@@ -58,6 +63,12 @@ try {
         Write-Output "SYMBOL_SOURCE file=$([IO.Path]::GetFileName($path)) bytes=$((Get-Item -LiteralPath $path).Length) sha256=$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant())"
     }
     if ((Get-Item -LiteralPath $emoji).Length -gt 2MB) { throw 'Emoji source too large' }
+    Require-Hash $emoji '1d8a944f88d7952f7ef7c5167fef3c67995bcae24543949710231b03a201acda'
+    Require-Hash $zip '06c7c698d6fd8d67cefac15a0206b0109b00e0ef1636f86f84449fa959561f74'
+    $expectedXml = @{
+        'common/annotations/zh_Hant.xml' = '1aa9491be56437a69b1b9833dc84ec65a38fcce093810bf60ed64f179e5dfcd9'
+        'common/annotationsDerived/zh_Hant.xml' = '4f4352976216414cce16621bd18ea5180a956857139b5c70db014508a5996277'
+    }
     $full = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $qualified = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
     $ambiguous = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -90,6 +101,7 @@ try {
             } finally { $stream.Dispose(); $bytes.Dispose() }
             $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($data)).ToLowerInvariant()
             Write-Output "SYMBOL_XML part=$part bytes=$($data.Length) sha256=$digest"
+            if ($digest -cne $expectedXml[$part]) { throw "Pinned locale XML changed: $part" }
             # LDML includes an external DOCTYPE. Ignore it entirely; no
             # external resolver, entity expansion, file extraction or fallback.
             $settings = [Xml.XmlReaderSettings]::new()
@@ -141,13 +153,18 @@ try {
         foreach ($key in $keys) { $writer.Write("$key`t$($rows[$key])`n") }
     } finally { $writer.Dispose() }
     Write-Output "SYMBOL_COVERAGE fully_qualified=$($full.Count) covered=$($coverage.Count) unmatched_annotations=$unmatched skipped=$skipped aliases=$($rows.Count)"
+    if ($full.Count -ne 3944 -or $coverage.Count -ne 3944 -or $rows.Count -ne 8466) { throw 'Pinned symbol coverage changed' }
+    Require-Hash $allowed '75e309ae949e2d8f0989a2e959a88e4734c24b55d4b3c4995667871ac3849c57'
+    Require-Hash $alias '6ca21c74708f76433031b4b0e808266e3bf2fccc9e483cdfffeb7372761314f5'
     $tsv = Join-Path $root 'symbols.tsv'
     cargo run --locked --release -p moxu-resources --bin import_symbols -- $emoji $allowed $alias $tsv
     if ($LASTEXITCODE -ne 0) { throw 'Symbol import failed' }
+    Require-Hash $tsv '9b46ace4be0b9d7bfc419e84cffe192c901275724d09b66f007804c1e510c9d8'
     $pack = Join-Path $root 'pack'
     cargo run --locked --release -p moxu-resources --bin compile_resource -- $tsv $pack cldr48-emoji17 CLDR48+Unicode17 Unicode-3.0
     if ($LASTEXITCODE -ne 0) { throw 'Symbol pack compile failed' }
     $hash = (Get-FileHash -LiteralPath (Join-Path $pack 'manifest.mxr') -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($hash -cne 'd9ad79806737142a032c084450019f0e6432a00a3820e23451ca87f5b99cb539') { throw 'Pinned symbol manifest changed' }
     cargo run --locked --release -p moxu-resources --example symbol_pack_smoke -- $pack $hash
     if ($LASTEXITCODE -ne 0) { throw 'Symbol lookup failed' }
     Write-Output "SYMBOL_PACK manifest_sha256=$hash (development staging only)"
