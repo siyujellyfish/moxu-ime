@@ -3,6 +3,8 @@ use crate::{Frame, MAX_PAYLOAD};
 use moxu_core::input::{Candidate, Engine, InputMode, Origin};
 use std::{collections::BTreeSet, io};
 
+pub mod snapshot_page;
+
 const MAX_RAW: usize = 64;
 const MAX_CANDIDATES: usize = 16;
 const MAX_SURFACE: usize = 256;
@@ -244,6 +246,43 @@ mod tests {
         assert_eq!(results[0].origin, Origin::Correction);
         assert!(accept(&response, 14, 7).is_err());
         assert!(accept(&response, 13, 8).is_err());
+
+        // Real core snapshot, not P1's exact-key reranking. A full expanded
+        // window needs several frames; preserve absolute order and row IDs.
+        use moxu_core::snapshot::VersionedEngine;
+        use snapshot_page::{Scope, Window};
+        use std::num::{NonZeroU32, NonZeroU64};
+        let engine = VersionedEngine::from_lexicon(
+            NonZeroU32::new(7).unwrap(),
+            crate::paging::fixture().unwrap(),
+            &[],
+        );
+        let set = engine.query(NonZeroU64::new(8).unwrap(), "ming", InputMode::Pinyin);
+        let scope = Scope { session: 9, stamp: set.stamp(), presentation: 10 };
+        let expected = set.page(set.stamp(), 9, 27).unwrap();
+        let mut window = Window::new(scope, 9, 27, expected.total as u32, expected.truncated).unwrap();
+        let first = window.next_request().unwrap();
+        let frame = snapshot_page::reply(&first.encode(1).unwrap(), scope, &set).unwrap();
+        let mut stale = Window::new(scope, 9, 27, expected.total as u32, expected.truncated).unwrap();
+        assert!(stale.append(&frame, 2, first).is_err());
+        assert!(stale.next_request().is_none());
+        assert!(stale.finish().is_none());
+        window.append(&frame, 1, first).unwrap();
+        let mut id = 2;
+        while let Some(request) = window.next_request() {
+            let reply = snapshot_page::reply(&request.encode(id).unwrap(), scope, &set).unwrap();
+            window.append(&reply, id, request).unwrap();
+            id += 1;
+        }
+        assert!(id >= 3);
+        let rows = window.finish().unwrap();
+        assert_eq!(rows.len(), expected.items.len());
+        for (row, item) in rows.iter().zip(expected.items) {
+            assert_eq!(&row.candidate, item.candidate());
+            assert_eq!(row.dictionary_id, item.dictionary_id());
+        }
+        let stale_scope = Scope { presentation: 11, ..scope };
+        assert!(snapshot_page::reply(&first.encode(1).unwrap(), stale_scope, &set).is_err());
         for n in 0..response.payload.len() {
             let truncated = Frame {
                 kind: 2,
