@@ -140,7 +140,15 @@ version = "0.1.0"
 dependencies = [
  "moxu-core",
  "moxu-ipc-spike",
+ "moxu-resources",
  "rusqlite",
+]
+
+[[package]]
+name = "moxu-resources"
+version = "0.1.0"
+dependencies = [
+ "moxu-core",
 ]
 
 [[package]]

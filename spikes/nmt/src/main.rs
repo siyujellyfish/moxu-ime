@@ -5,7 +5,10 @@ use std::{error::Error, path::PathBuf, time::Instant};
 
 // Minimal deterministic protobuf writer for the fixture's ONNX ModelProto.
 fn varint(out: &mut Vec<u8>, mut value: u64) {
-    while value >= 128 { out.push((value as u8 & 127) | 128); value >>= 7; }
+    while value >= 128 {
+        out.push((value as u8 & 127) | 128);
+        value >>= 7;
+    }
     out.push(value as u8);
 }
 fn number(out: &mut Vec<u8>, field: u64, value: u64) {
@@ -62,13 +65,19 @@ fn model() -> Vec<u8> {
     m
 }
 fn main() -> Result<(), Box<dyn Error>> {
-    let path = PathBuf::from(std::env::args_os().nth(1).ok_or("absolute verified runtime DLL required")?);
+    let path = PathBuf::from(
+        std::env::args_os()
+            .nth(1)
+            .ok_or("absolute verified runtime DLL required")?,
+    );
     let path = path.canonicalize()?;
     let start = Instant::now();
     ort::init_from(path.to_str().ok_or("non-Unicode runtime path")?)
-        .with_telemetry(false).commit()?;
+        .with_telemetry(false)
+        .commit()?;
     let fixture = model();
-    let mut session = Session::builder()?.with_intra_threads(2)?
+    let mut session = Session::builder()?
+        .with_intra_threads(2)?
         .commit_from_memory(&fixture)?;
     let setup = start.elapsed();
     let mut timings = Vec::new();

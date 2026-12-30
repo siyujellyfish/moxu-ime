@@ -1,8 +1,12 @@
 //! Worker-built ranking snapshots; no SQLite calls while paging or selecting.
 use crate::{decay, CandidateId, Context, Error, Learning, Result, MAX_DAY, MAX_ROWS};
-use moxu_core::lexicon::{Lexicon, Mode};
+use moxu_core::{
+    input::Eligibility,
+    lexicon::{Lexicon, Mode},
+    snapshot::{Personalization, Reservation, Stamp},
+};
 use rusqlite::params;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, num::NonZeroU32};
 
 const MAX_GROUP: usize = 4096;
 const MAX_PAGE: usize = 16;
@@ -14,7 +18,80 @@ pub struct Scores {
     values: BTreeMap<u32, u32>,
 }
 
+impl Scores {
+    /// Convert worker-owned aggregates into the formal unified core input.
+    /// Generation stays bound, and the current high-water day must match.
+    pub fn personalization(&self, generation: NonZeroU32, day: u32) -> Result<Personalization> {
+        if generation.get() != self.generation || day != self.day {
+            return Err(Error::Invalid);
+        }
+        let rows = self
+            .values
+            .iter()
+            .map(|(&row, &boost)| {
+                NonZeroU32::new(row)
+                    .map(|row| (row, boost))
+                    .ok_or(Error::Invalid)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Personalization::new(generation, rows).map_err(|_| Error::Invalid)
+    }
+}
+
+/// Service-owned policy captured at reservation and checked at acknowledgment.
+/// The authenticated service must independently bind the session/host outcome.
+#[derive(Clone, Copy)]
+pub struct CommitPolicy {
+    pub stamp: Stamp,
+    pub enabled: bool,
+    pub eligibility: Eligibility,
+    pub day: u32,
+}
+
+/// Only a verified Applied receipt may be mapped to Applied by the service.
+/// No host writes or IPC authentication are performed by this module.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CommitOutcome {
+    Applied,
+    NotApplied,
+    Indeterminate,
+}
+
 impl Learning {
+    /// Consume a formal reservation exactly once, without taking a candidate
+    /// ID from the peer. A rejected/uncertain receipt cannot be retried here.
+    pub fn confirm_reservation(
+        &mut self,
+        reservation: Reservation,
+        initial: CommitPolicy,
+        current: CommitPolicy,
+        outcome: CommitOutcome,
+    ) -> Result<bool> {
+        if outcome != CommitOutcome::Applied
+            || !initial.enabled
+            || !current.enabled
+            || initial.eligibility != Eligibility::Allowed
+            || current.eligibility != Eligibility::Allowed
+        {
+            return Ok(false);
+        }
+        if initial.stamp != current.stamp || reservation.stamp() != current.stamp {
+            return Err(Error::Invalid);
+        }
+        let Some(id) = reservation.item().dictionary_id() else {
+            return Ok(false);
+        };
+        self.record(
+            true,
+            Context::Allowed,
+            CandidateId {
+                generation: id.generation.get(),
+                id: id.row.get(),
+            },
+            current.day.max(initial.day),
+        )
+    }
+
     /// Load only bounded aggregate IDs on the worker. A caller-provided
     /// high-water day prevents score revival during this worker's lifetime.
     /// Persisting that clock across restarts is a separate policy.
@@ -81,6 +158,7 @@ pub struct Scope {
     pub day: u32,
 }
 
+/// Phase 2 exact-key compatibility fixture. New service code uses CandidateSet.
 pub struct RankedSet {
     generation: u32,
     revision: u64,

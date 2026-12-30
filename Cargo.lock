@@ -17,6 +17,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "moxu-resources"
+version = "0.1.0"
+dependencies = [
+ "moxu-core",
+]
+
+[[package]]
 name = "moxu-tsf"
 version = "0.1.0"
 dependencies = [
