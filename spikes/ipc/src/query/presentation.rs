@@ -5,7 +5,9 @@ use super::{
 };
 use crate::Frame;
 use moxu_core::snapshot::Stamp;
+use moxu_settings_spike::{Density, HintLevel, Snapshot, Theme};
 use moxu_ui_spike::{
+    appearance::{Appearance, Palette, Rgb},
     navigation::{Action, Key, Navigation, Presentation, Selection, View},
     Orientation,
 };
@@ -34,6 +36,15 @@ pub enum Event {
     Load(View),
     Selected(Selection, Row),
     Cancel,
+}
+
+/// Resolved by the host outside the key callback. High contrast takes
+/// precedence over explicit theme/accent. The host must refresh this
+/// value and revoke the old presentation on an OS appearance change.
+#[derive(Clone, Copy)]
+pub struct SystemAppearance {
+    pub palette: Palette,
+    pub high_contrast: bool,
 }
 
 pub struct Presenter {
@@ -68,6 +79,91 @@ impl Presenter {
         };
         this.load(this.nav.view())?;
         Ok(this)
+    }
+
+    /// Use the immutable settings snapshot as the layout authority.
+    pub fn from_settings(
+        token: Presentation,
+        total: u32,
+        truncated: bool,
+        snapshot: &Snapshot,
+        expanded_columns: u8,
+    ) -> io::Result<Self> {
+        if token.settings_revision != snapshot.revision || snapshot.settings.schema != 1 {
+            return Err(invalid());
+        }
+        let orientation = match snapshot.settings.orientation {
+            moxu_settings_spike::Orientation::Horizontal => Orientation::Horizontal,
+            moxu_settings_spike::Orientation::Vertical => Orientation::Vertical,
+        };
+        Self::new(
+            token,
+            total,
+            truncated,
+            orientation,
+            snapshot.settings.page_size,
+            expanded_columns,
+        )
+    }
+
+    /// The host calls this before forwarding any key/mouse intent after
+    /// polling the settings worker. A changed revision revokes all rows
+    /// and pending page requests; re-create under a fresh version.
+    pub fn revoke_changed_settings(&mut self, current: &Snapshot) -> bool {
+        if self.nav.view().token.settings_revision == current.revision {
+            return false;
+        }
+        self.invalidate();
+        true
+    }
+
+    pub fn model_from_settings(
+        &mut self,
+        request_id: u64,
+        token: Presentation,
+        context: key_policy::Context<'_>,
+        snapshot: &Snapshot,
+        system: SystemAppearance,
+    ) -> io::Result<Option<moxu_ui_spike::Model>> {
+        if self.revoke_changed_settings(snapshot) {
+            return Ok(None);
+        }
+        let settings = &snapshot.settings;
+        let view = self.nav.view();
+        let orientation = match settings.orientation {
+            moxu_settings_spike::Orientation::Horizontal => Orientation::Horizontal,
+            moxu_settings_spike::Orientation::Vertical => Orientation::Vertical,
+        };
+        if settings.schema != 1 || view.orientation != orientation || view.rows != settings.numbered_rows() {
+            return Err(invalid());
+        }
+        let mut palette = if system.high_contrast {
+            system.palette
+        } else {
+            match settings.theme {
+                Theme::System => system.palette,
+                Theme::Light => Palette::LIGHT,
+                Theme::Dark => Palette::DARK,
+            }
+        };
+        if !system.high_contrast {
+            if let Some(accent) = &settings.accent {
+                palette = palette.with_accent(Rgb::parse_hex(accent).ok_or_else(invalid)?);
+            }
+        }
+        let appearance = Appearance::new(
+            settings.font_size,
+            settings.density == Density::Compact,
+            palette,
+        )
+        .ok_or_else(invalid)?;
+        let hints = match settings.hints {
+            HintLevel::Off => key_policy::HintLevel::Off,
+            HintLevel::Basic => key_policy::HintLevel::Basic,
+            HintLevel::Full => key_policy::HintLevel::Full,
+        };
+        Ok(self.model_with_hints(request_id, token, context, hints)?
+            .map(|model| model.with_appearance(appearance)))
     }
 
     pub fn view(&self) -> View {

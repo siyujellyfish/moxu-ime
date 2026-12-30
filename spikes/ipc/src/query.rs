@@ -530,6 +530,51 @@ mod tests {
             assert!(ui.visible().is_none());
             assert_eq!(ui.key(active, Key::Confirm).unwrap(), Event::Ignored);
 
+            // Actual settings Store: a new revision revokes an already
+            // armed selection and a pending window, not just its colors.
+            let store = moxu_settings_spike::Store::default();
+            let before = store.snapshot().unwrap();
+            let mut configured = Presenter::from_settings(
+                token, expected.total as u32, expected.truncated, &before, 3,
+            )
+            .unwrap();
+            fill(&mut configured, &mut id);
+            let system = presentation::SystemAppearance {
+                palette: moxu_ui_spike::appearance::Palette::LIGHT,
+                high_contrast: false,
+            };
+            let model = configured.model_from_settings(4, token, selecting, &before, system)
+                .unwrap().unwrap();
+            assert_eq!(model.appearance().font_dip(), 18);
+            assert!(configured.mouse_down(token, 0));
+            assert!(store.reload_bytes(
+                b"schema = 1\nmode = 'auto'\norientation = 'vertical'\npage_size = 16\nfont_size = 12\ntheme = 'dark'\ndensity = 'compact'\nhints = 'off'\naccent = '#4779B8'\nlearning = false\ntranslation = false\n"
+            ).unwrap());
+            let after = store.snapshot().unwrap();
+            assert!(configured.model_from_settings(5, token, selecting, &after, system)
+                .unwrap().is_none());
+            assert_eq!(configured.mouse_up(token, 0).unwrap(), Event::Ignored);
+            assert!(configured.request(id).unwrap().is_none());
+            assert!(Presenter::from_settings(token, expected.total as u32, expected.truncated, &after, 3).is_err());
+            let fresh = Presentation { settings_revision: after.revision, version: 100, ..token };
+            let mut configured = Presenter::from_settings(
+                fresh, expected.total as u32, expected.truncated, &after, 3,
+            )
+            .unwrap();
+            fill(&mut configured, &mut id);
+            let model = configured.model_from_settings(6, fresh, selecting, &after, system)
+                .unwrap().unwrap();
+            assert_eq!(configured.view().orientation, Orientation::Vertical);
+            assert_eq!(configured.view().rows, 9);
+            assert_eq!(model.appearance().font_dip(), 12);
+            assert_eq!(model.appearance().row_dip(), 18);
+            assert_eq!(model.appearance().palette(), moxu_ui_spike::appearance::Palette::DARK
+                .with_accent(moxu_ui_spike::appearance::Rgb(71, 121, 184)));
+            assert!(model.hint_text().is_empty());
+            let high_contrast = presentation::SystemAppearance { high_contrast: true, ..system };
+            let model = configured.model_from_settings(7, fresh, selecting, &after, high_contrast)
+                .unwrap().unwrap();
+            assert_eq!(model.appearance().palette(), system.palette);
             let mut bad = Presenter::new(
                 token,
                 expected.total as u32,

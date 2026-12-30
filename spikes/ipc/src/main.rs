@@ -529,7 +529,8 @@ mod transport {
                 // dispatch, not a claim of P2/S2 named-pipe server integration.
                 use moxu_core::snapshot::VersionedEngine;
                 use moxu_ipc_spike::query::{
-                    presentation::{Event, Presenter},
+                    key_policy::{Context as KeyContext, Phase},
+                    presentation::{Event, Presenter, SystemAppearance},
                     snapshot_page,
                 };
                 use moxu_ui_spike::navigation::{Key, Presentation};
@@ -551,25 +552,41 @@ mod transport {
                 assert!((10..=17).contains(&first.total));
                 let total = first.total as u32;
                 let mut popup_id = 52;
+                let settings = moxu_settings_spike::Store::default();
+                let layout = moxu_core::phonetic::ZhuyinLayout::default();
+                let context = KeyContext {
+                    phase: Phase::Selecting,
+                    mode: InputMode::Pinyin,
+                    layout: &layout,
+                    eligibility: moxu_core::input::Eligibility::Allowed,
+                    focused: true,
+                };
+                let system = SystemAppearance {
+                    palette: moxu_ui_spike::system_palette(),
+                    high_contrast: false,
+                };
                 for (session, policy) in [
                     (1, RenderPolicy::Automatic),
                     (2, RenderPolicy::RejectDirect2D),
                 ] {
+                    let (theme, font, density) = if session == 1 {
+                        ("light", 18, "standard")
+                    } else {
+                        ("dark", 12, "compact")
+                    };
+                    let config = format!(
+                        "schema = 1\nmode = 'pinyin'\norientation = 'horizontal'\npage_size = 9\nfont_size = {font}\ntheme = '{theme}'\ndensity = '{density}'\nhints = 'full'\naccent = '#4779B8'\nlearning = false\ntranslation = false\n"
+                    );
+                    settings.reload_bytes(config.as_bytes()).map_err(|_| "fixture settings")?;
+                    let snapshot = settings.snapshot().map_err(|_| "fixture snapshot")?;
                     let token = Presentation {
                         session,
                         revision: set.stamp().revision.get(),
                         generation: u64::from(set.stamp().generation.get()),
-                        settings_revision: 1,
+                        settings_revision: snapshot.revision,
                         version: 1,
                     };
-                    let mut ui = Presenter::new(
-                        token,
-                        total,
-                        first.truncated,
-                        Orientation::Horizontal,
-                        9,
-                        2,
-                    )?;
+                    let mut ui = Presenter::from_settings(token, total, first.truncated, &snapshot, 2)?;
                     let mut wire_id = 1;
                     let mut fill = |ui: &mut Presenter| -> AnyResult<()> {
                         while let Some(frame) = ui.request(wire_id)? {
@@ -594,7 +611,13 @@ mod transport {
                         request_id: popup_id,
                         offset: old.offset,
                     };
-                    popup.present(stamp, ui.model(popup_id)?.ok_or("expanded model")?)?;
+                    let model = ui.model_from_settings(popup_id, old.token, context, &snapshot, system)?
+                        .ok_or("expanded model")?;
+                    assert_eq!(model.appearance().font_dip(), font);
+                    assert!(!model.hint_text().is_empty());
+                    popup.present(stamp, model)?;
+                    assert!(popup.fixture_post_click_footer(stamp).is_none());
+                    assert!(popup.visible());
                     assert!(popup.visible());
                     if policy == RenderPolicy::RejectDirect2D {
                         assert_eq!(popup.backend(), Some(Backend::Gdi));
@@ -612,7 +635,9 @@ mod transport {
                         request_id: popup_id,
                         ..stamp
                     };
-                    popup.present(stamp, ui.model(popup_id)?.ok_or("active column model")?)?;
+                    let model = ui.model_from_settings(popup_id, active.token, context, &snapshot, system)?
+                        .ok_or("active column model")?;
+                    popup.present(stamp, model)?;
                     assert!(popup.pump_messages(stamp).is_none());
                     assert!(popup.visible());
                     assert!(!ui.mouse_down(old.token, 0));
@@ -639,7 +664,7 @@ mod transport {
                     assert!(popup.take_mouse_intent(stamp).is_none());
                     popup_id += 1;
                 }
-                println!("D expanded Presenter -> HWND automatic/GDI, stale column click, drag rejection and exact final row: PASS");
+                println!("D expanded Presenter -> HWND automatic/GDI, configured light/dark font/density, nonselectable hint footer, stale column click, drag rejection and exact final row: PASS");
                 println!("804 distinct exact candidates across 51 pipe pages: PASS");
                 println!("51 native HWND candidate updates, cell hit-testing, no activation, stale and single-use mouse selection: PASS");
             }

@@ -461,11 +461,9 @@ unsafe fn draw_gdi(
             ok = false;
             break;
         };
-        if selected == Some(index as u32) {
-            if FillRect(dc, &cell, highlight) == 0 {
-                ok = false;
-                break;
-            }
+        if selected == Some(index as u32) && FillRect(dc, &cell, highlight) == 0 {
+            ok = false;
+            break;
         }
         let _ = SetTextColor(
             dc,
@@ -1108,6 +1106,25 @@ impl Popup {
 
     pub fn fixture_post_click_at(&mut self, current: Stamp, point: POINT) -> Option<Intent> {
         self.fixture_post_click_points(current, point, point)
+    }
+
+    /// Disposable fixture: post a click inside the rendered hint footer.
+    pub fn fixture_post_click_footer(&mut self, current: Stamp) -> Option<Intent> {
+        let model = self.model.as_ref()?;
+        if model.hint_text().is_empty() {
+            return None;
+        }
+        let mut client = RECT::default();
+        unsafe {
+            GetClientRect(self.hwnd, &mut client).ok()?;
+        }
+        self.fixture_post_click_at(
+            current,
+            POINT {
+                x: client.left + (client.right - client.left) / 2,
+                y: client.bottom - 2,
+            },
+        )
     }
 
     pub fn fixture_post_click_candidate(
