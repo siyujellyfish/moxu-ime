@@ -32,14 +32,14 @@ pub struct Scope {
 }
 
 impl Scope {
-    fn write(self, bytes: &mut Vec<u8>) {
+    pub(super) fn write(self, bytes: &mut Vec<u8>) {
         bytes.extend_from_slice(&self.session.to_le_bytes());
         bytes.extend_from_slice(&self.stamp.revision.get().to_le_bytes());
         bytes.extend_from_slice(&self.stamp.generation.get().to_le_bytes());
         bytes.extend_from_slice(&self.presentation.to_le_bytes());
     }
 
-    fn read(bytes: &mut &[u8]) -> io::Result<Self> {
+    pub(super) fn read(bytes: &mut &[u8]) -> io::Result<Self> {
         let session = read_u64(bytes)?;
         let revision = NonZeroU64::new(read_u64(bytes)?).ok_or_else(invalid)?;
         let generation = NonZeroU32::new(u32le(bytes)?).ok_or_else(invalid)?;
@@ -57,7 +57,7 @@ impl Scope {
         })
     }
 
-    fn valid(self) -> bool {
+    pub(super) fn valid(self) -> bool {
         self.session != 0 && self.presentation != 0
     }
 }

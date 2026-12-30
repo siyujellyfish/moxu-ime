@@ -8,6 +8,7 @@ pub mod key_policy;
 #[cfg(windows)]
 pub mod presentation;
 pub mod snapshot_page;
+pub mod snapshot_service;
 
 const MAX_RAW: usize = 64;
 const MAX_CANDIDATES: usize = 16;
@@ -267,6 +268,51 @@ mod tests {
             stamp: set.stamp(),
             presentation: 10,
         };
+        // Connection-scoped Q2/P2 dispatch uses one immutable core set.
+        // The engine callback must not run for paging, replay or denied input.
+        use moxu_core::input::Eligibility;
+        use snapshot_service::{Begin, Session};
+        let begin = Begin {
+            scope,
+            mode: InputMode::Pinyin,
+            raw: "ming".into(),
+        };
+        let mut service = Session::new(scope.session, scope.stamp.generation).unwrap();
+        let start = begin.encode(1).unwrap();
+        assert_eq!(Begin::decode(&start).unwrap(), begin);
+        let reply = service
+            .dispatch(&start, Eligibility::Allowed, |q| {
+                Ok(engine.query(q.scope.stamp.revision, &q.raw, q.mode))
+            })
+            .unwrap();
+        let meta = begin.accept(&reply, 1).unwrap();
+        assert_eq!(meta.total, 805);
+        assert_eq!(meta.rows.len(), 1);
+        assert_eq!(meta.rows[0].dictionary_id, set.page(set.stamp(), 0, 1).unwrap().items[0].dictionary_id());
+        let moved = Scope { presentation: 11, ..scope };
+        let request = snapshot_page::Request { scope: moved, offset: 9, limit: 16 };
+        let reply = service.dispatch(&request.encode(2).unwrap(), Eligibility::Allowed, |_| panic!("page must not query again")).unwrap();
+        let page = snapshot_page::accept(&reply, 2, request).unwrap();
+        let original = set.page(set.stamp(), 9, 16).unwrap();
+        for (row, expected) in page.rows.iter().zip(original.items) {
+            assert_eq!(&row.candidate, expected.candidate());
+            assert_eq!(row.dictionary_id, expected.dictionary_id());
+        }
+        let old = snapshot_page::Request { scope, ..request };
+        assert!(service.dispatch(&old.encode(3).unwrap(), Eligibility::Allowed, |_| panic!("stale page")).is_err());
+        assert!(service.dispatch(&request.encode(4).unwrap(), Eligibility::Allowed, |_| panic!("closed")).is_err());
+        for eligibility in [Eligibility::Unknown, Eligibility::Sensitive] {
+            let mut denied = Session::new(scope.session, scope.stamp.generation).unwrap();
+            assert!(denied.dispatch(&start, eligibility, |_| panic!("denied query")).is_err());
+            assert!(denied.dispatch(&start, Eligibility::Allowed, |_| panic!("closed")).is_err());
+        }
+        let mut service = Session::new(scope.session, scope.stamp.generation).unwrap();
+        let wrong = Begin { scope: Scope { session: 10, ..scope }, mode: begin.mode, raw: begin.raw.clone() };
+        assert!(service.dispatch(&wrong.encode(1).unwrap(), Eligibility::Allowed, |_| panic!("wrong session")).is_err());
+        let mut service = Session::new(scope.session, scope.stamp.generation).unwrap();
+        service.dispatch(&start, Eligibility::Allowed, |q| Ok(engine.query(q.scope.stamp.revision, &q.raw, q.mode))).unwrap();
+        assert!(service.dispatch(&begin.encode(2).unwrap(), Eligibility::Allowed, |_| panic!("same revision")).is_err());
+
         let expected = set.page(set.stamp(), 9, 27).unwrap();
         let mut window =
             Window::new(scope, 9, 27, expected.total as u32, expected.truncated).unwrap();
