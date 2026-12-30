@@ -218,7 +218,10 @@ mod tests {
         assert_eq!(result.stats.unsupported, 2);
         assert_eq!(result.stats.missing_attribution, 1);
         assert_eq!(result.stats.train + result.stats.holdout, 1);
-        assert_eq!(format!("{}{}", result.train, result.holdout), "我\t想吃\t飯\n");
+        assert_eq!(
+            format!("{}{}", result.train, result.holdout),
+            "我\t想吃\t飯\n"
+        );
         assert!(result.attribution.starts_with("2\tAlice\t"));
         let reverse = rows.lines().rev().collect::<Vec<_>>().join("\n");
         let other = prepare_with_lexicon(&reverse, &lexicon).unwrap();

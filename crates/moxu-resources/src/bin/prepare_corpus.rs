@@ -9,7 +9,9 @@ use std::{
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() != 5 {
-        return Err("usage: prepare_corpus DETAILED_TSV SHA256 WORD_PACK MANIFEST_SHA NEW_DIRECTORY".into());
+        return Err(
+            "usage: prepare_corpus DETAILED_TSV SHA256 WORD_PACK MANIFEST_SHA NEW_DIRECTORY".into(),
+        );
     }
     let approved = parse_digest(args[1].to_str().ok_or("source digest")?)?;
     let word_hash = parse_digest(args[3].to_str().ok_or("word digest")?)?;
@@ -29,10 +31,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("holdout.tsv", &result.holdout),
         ("attribution.tsv", &result.attribution),
     ] {
-        let mut file = OpenOptions::new().write(true).create_new(true).open(root.join(name))?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(root.join(name))?;
         file.write_all(content.as_bytes())?;
         file.sync_all()?;
-        println!("prepared_file={name} sha256={}", hex(&sha256(content.as_bytes())?));
+        println!(
+            "prepared_file={name} sha256={}",
+            hex(&sha256(content.as_bytes())?)
+        );
     }
     let stats = result.stats;
     println!("source_sha256={} word_manifest_sha256={} source_rows={} missing_attribution={} unsupported={} duplicate_text={} budget_excluded={} train={} holdout={}",
