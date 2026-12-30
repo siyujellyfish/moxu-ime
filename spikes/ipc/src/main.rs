@@ -524,6 +524,118 @@ mod transport {
                     }
                 }
                 assert_eq!(all.len(), 804);
+                // Use the current snapshot codec and Presenter, not a separately
+                // constructed display list. These frames are local fixture
+                // dispatch, not a claim of P2/S2 named-pipe server integration.
+                use moxu_core::snapshot::VersionedEngine;
+                use moxu_ipc_spike::query::{
+                    presentation::{Event, Presenter},
+                    snapshot_page,
+                };
+                use moxu_ui_spike::navigation::{Key, Presentation};
+                use std::num::{NonZeroU32, NonZeroU64};
+                let mut tsv = String::new();
+                for i in 0..13u32 {
+                    tsv.push_str(&format!(
+                        "pinyin\tming\t{}\t100\n",
+                        char::from_u32(0x4e00 + i).unwrap()
+                    ));
+                }
+                let engine = VersionedEngine::from_lexicon(
+                    NonZeroU32::new(7).unwrap(),
+                    Lexicon::from_tsv(&tsv)?,
+                    &[],
+                );
+                let set = engine.query(NonZeroU64::new(3).unwrap(), "ming", InputMode::Pinyin);
+                let first = set.page(set.stamp(), 0, 1).ok_or("snapshot page")?;
+                assert!((10..=17).contains(&first.total));
+                let total = first.total as u32;
+                let mut popup_id = 52;
+                for (session, policy) in [
+                    (1, RenderPolicy::Automatic),
+                    (2, RenderPolicy::RejectDirect2D),
+                ] {
+                    let token = Presentation {
+                        session,
+                        revision: set.stamp().revision.get(),
+                        generation: u64::from(set.stamp().generation.get()),
+                        settings_revision: 1,
+                        version: 1,
+                    };
+                    let mut ui = Presenter::new(
+                        token,
+                        total,
+                        first.truncated,
+                        Orientation::Horizontal,
+                        9,
+                        2,
+                    )?;
+                    let mut wire_id = 1;
+                    let mut fill = |ui: &mut Presenter| -> AnyResult<()> {
+                        while let Some(frame) = ui.request(wire_id)? {
+                            let req = snapshot_page::Request::decode(&frame)?;
+                            let response = snapshot_page::reply(&frame, req.scope, &set)?;
+                            ui.accept(&response)?;
+                            wire_id += 1;
+                        }
+                        Ok(())
+                    };
+                    assert!(ui.model(popup_id)?.is_none());
+                    fill(&mut ui)?;
+                    assert!(matches!(ui.key(token, Key::Down)?, Event::Load(_)));
+                    assert!(ui.model(popup_id)?.is_none());
+                    fill(&mut ui)?;
+                    let old = ui.view();
+                    assert!(old.expanded && old.columns == 2 && old.count == total);
+                    popup.fixture_policy(policy);
+                    let stamp = Stamp {
+                        revision: old.token.revision,
+                        generation: old.token.generation,
+                        request_id: popup_id,
+                        offset: old.offset,
+                    };
+                    popup.present(stamp, ui.model(popup_id)?.ok_or("expanded model")?)?;
+                    assert!(popup.visible());
+                    if policy == RenderPolicy::RejectDirect2D {
+                        assert_eq!(popup.backend(), Some(Backend::Gdi));
+                    } else {
+                        assert!(popup.backend().is_some());
+                    }
+                    popup.fixture_queue_click_candidate(stamp, 0).ok_or("queue old column")?;
+                    assert!(matches!(ui.key(old.token, Key::Right)?, Event::Changed(_)));
+                    let active = ui.view();
+                    assert_eq!(active.active_column(), 1);
+                    popup_id += 1;
+                    let stamp = Stamp {
+                        request_id: popup_id,
+                        ..stamp
+                    };
+                    popup.present(stamp, ui.model(popup_id)?.ok_or("active column model")?)?;
+                    assert!(popup.pump_messages(stamp).is_none());
+                    assert!(popup.visible());
+                    assert!(!ui.mouse_down(old.token, 0));
+                    assert!(popup.fixture_post_drag_candidates(stamp, 0, 9).is_none());
+                    let intent = popup.fixture_post_click_candidate(stamp, total - 1)
+                        .ok_or("expanded mouse intent")?;
+                    assert_eq!(intent.stamp, stamp);
+                    assert_eq!(intent.absolute_index, total - 1);
+                    assert!(!popup.visible());
+                    assert!(ui.mouse_down(active.token, intent.absolute_index));
+                    let Event::Selected(selection, row) =
+                        ui.mouse_up(active.token, intent.absolute_index)?
+                    else {
+                        return Err("expanded presenter selection missing".into());
+                    };
+                    assert_eq!(selection.absolute_index, intent.absolute_index);
+                    let expected = set.page(set.stamp(), total as usize - 1, 1)
+                        .ok_or("expected final row")?;
+                    assert_eq!(&row.candidate, expected.items[0].candidate());
+                    assert_eq!(row.dictionary_id, expected.items[0].dictionary_id());
+                    assert!(ui.model(popup_id)?.is_none());
+                    assert!(popup.take_mouse_intent(stamp).is_none());
+                    popup_id += 1;
+                }
+                println!("D expanded Presenter -> HWND automatic/GDI, stale column click, drag rejection and exact final row: PASS");
                 println!("804 distinct exact candidates across 51 pipe pages: PASS");
                 println!("51 native HWND candidate updates, cell hit-testing, no activation, stale and single-use mouse selection: PASS");
             }
