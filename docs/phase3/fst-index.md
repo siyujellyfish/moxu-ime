@@ -13,3 +13,5 @@ Add `VerifiedResource::load_dir_mapped`, with the same manifest/hash/structure v
 
 ### Paired staging comparison
 Reuse the existing explicit Unicode scale example, comparing default owned file read and opt-in mapped-copy for the same independently verified real shard manifests. Eight alternating-order pairs per shard, drop each loaded resource before the next load. Report warm filesystem-cache staging P50/P95 (including hashes and structural validation), not cold disk I/O, persistent mappings or zero-copy performance. The existing process peak memory measurement covers the entire example, not either policy in isolation. No runtime policy change or new workflow. Await current mapped staging regression before triggering the existing scale checkpoint.
+
+52727233148 passed exact 6971b8f, including actual mapped staging indexed-file regression and compiler reproducibility. The earlier 52726757662 cancellation is not the successful baseline. Run paired staging comparison through the existing explicit Unicode scale checkpoint; no new workflow or runtime policy. Persistent file-backed lookup remains unimplemented.
