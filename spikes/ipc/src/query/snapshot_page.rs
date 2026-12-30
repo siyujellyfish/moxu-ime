@@ -49,7 +49,10 @@ impl Scope {
         }
         Ok(Self {
             session,
-            stamp: Stamp { generation, revision },
+            stamp: Stamp {
+                generation,
+                revision,
+            },
             presentation,
         })
     }
@@ -79,7 +82,11 @@ impl Request {
         self.scope.write(&mut payload);
         payload.extend_from_slice(&self.offset.to_le_bytes());
         payload.push(self.limit);
-        Ok(Frame { kind: 1, request_id: id, payload })
+        Ok(Frame {
+            kind: 1,
+            request_id: id,
+            payload,
+        })
     }
 
     pub fn decode(frame: &Frame) -> io::Result<Self> {
@@ -120,7 +127,11 @@ pub fn reply(frame: &Frame, scope: Scope, set: &CandidateSet) -> io::Result<Fram
         return Err(invalid());
     }
     let page = set
-        .page(scope.stamp, request.offset as usize, usize::from(request.limit))
+        .page(
+            scope.stamp,
+            request.offset as usize,
+            usize::from(request.limit),
+        )
         .ok_or_else(invalid)?;
     if page.total > MAX_TOTAL as usize {
         return Err(invalid());
@@ -146,9 +157,9 @@ pub fn reply(frame: &Frame, scope: Scope, set: &CandidateSet) -> io::Result<Fram
         payload.extend_from_slice(&c.score.to_le_bytes());
         payload.extend_from_slice(&(c.surface.len() as u16).to_le_bytes());
         payload.push(c.matched_key.len() as u8);
-        let (generation, row) = item.dictionary_id().map_or((0, 0), |id| {
-            (id.generation.get(), id.row.get())
-        });
+        let (generation, row) = item
+            .dictionary_id()
+            .map_or((0, 0), |id| (id.generation.get(), id.row.get()));
         payload.extend_from_slice(&generation.to_le_bytes());
         payload.extend_from_slice(&row.to_le_bytes());
         payload.extend_from_slice(c.surface.as_bytes());
@@ -158,7 +169,11 @@ pub fn reply(frame: &Frame, scope: Scope, set: &CandidateSet) -> io::Result<Fram
     if payload[count_at] == 0 && !page.items.is_empty() {
         return Err(invalid());
     }
-    Ok(Frame { kind: 2, request_id: frame.request_id, payload })
+    Ok(Frame {
+        kind: 2,
+        request_id: frame.request_id,
+        payload,
+    })
 }
 
 /// Decode the emitted prefix, not the requested limit. Do not re-sort:
@@ -222,12 +237,19 @@ pub fn accept(frame: &Frame, id: u64, request: Request) -> io::Result<Page> {
         if !valid_candidate(&candidate) || !seen.insert(candidate.surface.clone()) {
             return Err(invalid());
         }
-        rows.push(Row { candidate, dictionary_id });
+        rows.push(Row {
+            candidate,
+            dictionary_id,
+        });
     }
     if !bytes.is_empty() {
         return Err(invalid());
     }
-    Ok(Page { total, truncated, rows })
+    Ok(Page {
+        total,
+        truncated,
+        rows,
+    })
 }
 
 /// At most four columns of nine candidates. A presentation is not ready
@@ -252,7 +274,15 @@ impl Window {
         {
             return None;
         }
-        Some(Self { scope, offset, count, total, truncated, rows: Vec::new(), failed: false })
+        Some(Self {
+            scope,
+            offset,
+            count,
+            total,
+            truncated,
+            rows: Vec::new(),
+            failed: false,
+        })
     }
 
     pub fn next_request(&self) -> Option<Request> {
@@ -285,7 +315,9 @@ impl Window {
             || page.truncated != self.truncated
             || page.rows.is_empty()
             || page.rows.iter().any(|incoming| {
-                self.rows.iter().any(|prior| prior.candidate.surface == incoming.candidate.surface)
+                self.rows
+                    .iter()
+                    .any(|prior| prior.candidate.surface == incoming.candidate.surface)
             })
         {
             return Err(invalid());

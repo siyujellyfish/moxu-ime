@@ -258,12 +258,18 @@ mod tests {
             &[],
         );
         let set = engine.query(NonZeroU64::new(8).unwrap(), "ming", InputMode::Pinyin);
-        let scope = Scope { session: 9, stamp: set.stamp(), presentation: 10 };
+        let scope = Scope {
+            session: 9,
+            stamp: set.stamp(),
+            presentation: 10,
+        };
         let expected = set.page(set.stamp(), 9, 27).unwrap();
-        let mut window = Window::new(scope, 9, 27, expected.total as u32, expected.truncated).unwrap();
+        let mut window =
+            Window::new(scope, 9, 27, expected.total as u32, expected.truncated).unwrap();
         let first = window.next_request().unwrap();
         let frame = snapshot_page::reply(&first.encode(1).unwrap(), scope, &set).unwrap();
-        let mut stale = Window::new(scope, 9, 27, expected.total as u32, expected.truncated).unwrap();
+        let mut stale =
+            Window::new(scope, 9, 27, expected.total as u32, expected.truncated).unwrap();
         assert!(stale.append(&frame, 2, first).is_err());
         assert!(stale.next_request().is_none());
         assert!(stale.finish().is_none());
@@ -281,7 +287,10 @@ mod tests {
             assert_eq!(&row.candidate, item.candidate());
             assert_eq!(row.dictionary_id, item.dictionary_id());
         }
-        let stale_scope = Scope { presentation: 11, ..scope };
+        let stale_scope = Scope {
+            presentation: 11,
+            ..scope
+        };
         assert!(snapshot_page::reply(&first.encode(1).unwrap(), stale_scope, &set).is_err());
         for n in 0..response.payload.len() {
             let truncated = Frame {
