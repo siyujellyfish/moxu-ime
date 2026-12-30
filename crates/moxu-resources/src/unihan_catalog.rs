@@ -1456,7 +1456,10 @@ mod tests {
         let symbol_id = symbol.dictionary_id().unwrap();
         assert_ne!(symbol_id.generation, generation);
         assert_ne!(symbol_id.generation, word_id.generation);
-        assert!(page.items.iter().any(|item| item.dictionary_id() == Some(word_id)));
+        assert!(page
+            .items
+            .iter()
+            .any(|item| item.dictionary_id() == Some(word_id)));
         drop(worker);
         let registry = Registry::open(&registry_path).unwrap();
         let worker = ShardWorker::open_bundle(bundle, registry).unwrap();
