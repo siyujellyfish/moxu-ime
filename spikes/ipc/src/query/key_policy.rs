@@ -153,7 +153,12 @@ pub struct EffectiveHints {
 
 pub(super) fn effective(context: Context<'_>, hints: Hints) -> EffectiveHints {
     use PhysicalKey::*;
-    let candidate = |key| matches!(route(context, hints, Press::plain(key)), Route::Candidate(_));
+    let candidate = |key| {
+        matches!(
+            route(context, hints, Press::plain(key)),
+            Route::Candidate(_)
+        )
+    };
     EffectiveHints {
         left: candidate(Left),
         right: candidate(Right),

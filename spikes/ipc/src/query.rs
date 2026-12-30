@@ -329,9 +329,7 @@ mod tests {
                     *id += 1;
                 }
             };
-            use key_policy::{
-                Context as KeyContext, Modifiers, Phase, PhysicalKey, Press, Route,
-            };
+            use key_policy::{Context as KeyContext, Modifiers, Phase, PhysicalKey, Press, Route};
             use moxu_core::{input::Eligibility, phonetic::ZhuyinLayout};
             let layout = ZhuyinLayout::default();
             let composing = KeyContext {
@@ -341,10 +339,16 @@ mod tests {
                 eligibility: Eligibility::Allowed,
                 focused: true,
             };
-            let selecting = KeyContext { phase: Phase::Selecting, ..composing };
+            let selecting = KeyContext {
+                phase: Phase::Selecting,
+                ..composing
+            };
             assert!(ui.visible().is_none());
             assert_eq!(ui.key(token, Key::Digit(1)).unwrap(), Event::Ignored);
-            assert_eq!(ui.route_key(token, selecting, Press::plain(PhysicalKey::Text('1'))), Route::Host);
+            assert_eq!(
+                ui.route_key(token, selecting, Press::plain(PhysicalKey::Text('1'))),
+                Route::Host
+            );
             fill(&mut ui, &mut id);
             assert_eq!(ui.visible().unwrap().1.len(), 9);
             for digit in ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'] {
@@ -355,43 +359,124 @@ mod tests {
             }
             for mode in [InputMode::Pinyin, InputMode::Auto] {
                 let context = KeyContext { mode, ..composing };
-                assert_eq!(ui.route_key(token, context, Press::plain(PhysicalKey::Text('5'))), Route::Composition);
-                assert_eq!(ui.route_key(token, context, Press::plain(PhysicalKey::Space)), Route::Composition);
+                assert_eq!(
+                    ui.route_key(token, context, Press::plain(PhysicalKey::Text('5'))),
+                    Route::Composition
+                );
+                assert_eq!(
+                    ui.route_key(token, context, Press::plain(PhysicalKey::Space)),
+                    Route::Composition
+                );
             }
             // Custom layout may move a phonetic symbol from a letter to
             // punctuation; only the configured physical layout is authority.
             let custom_keys = moxu_core::phonetic::LAYOUT_KEYS.replace('1', '!');
             let custom = ZhuyinLayout::from_keys(&custom_keys).unwrap();
-            let custom_context = KeyContext { layout: &custom, ..composing };
-            assert_eq!(ui.route_key(token, custom_context, Press::plain(PhysicalKey::Text('!'))), Route::Composition);
-            assert_eq!(ui.route_key(token, custom_context, Press::plain(PhysicalKey::Text('1'))), Route::Host);
+            let custom_context = KeyContext {
+                layout: &custom,
+                ..composing
+            };
+            assert_eq!(
+                ui.route_key(token, custom_context, Press::plain(PhysicalKey::Text('!'))),
+                Route::Composition
+            );
+            assert_eq!(
+                ui.route_key(token, custom_context, Press::plain(PhysicalKey::Text('1'))),
+                Route::Host
+            );
             for context in [
-                KeyContext { eligibility: Eligibility::Sensitive, ..selecting },
-                KeyContext { eligibility: Eligibility::Unknown, ..selecting },
-                KeyContext { focused: false, ..selecting },
-                KeyContext { mode: InputMode::English, ..selecting },
+                KeyContext {
+                    eligibility: Eligibility::Sensitive,
+                    ..selecting
+                },
+                KeyContext {
+                    eligibility: Eligibility::Unknown,
+                    ..selecting
+                },
+                KeyContext {
+                    focused: false,
+                    ..selecting
+                },
+                KeyContext {
+                    mode: InputMode::English,
+                    ..selecting
+                },
             ] {
-                assert_eq!(ui.route_key(token, context, Press::plain(PhysicalKey::Enter)), Route::Host);
-                assert_eq!(ui.effective_hints(token, context), key_policy::EffectiveHints::default());
+                assert_eq!(
+                    ui.route_key(token, context, Press::plain(PhysicalKey::Enter)),
+                    Route::Host
+                );
+                assert_eq!(
+                    ui.effective_hints(token, context),
+                    key_policy::EffectiveHints::default()
+                );
             }
             for modifiers in [
-                Modifiers { shift: true, ..Default::default() },
-                Modifiers { control: true, ..Default::default() },
-                Modifiers { alt: true, ..Default::default() },
-                Modifiers { windows: true, ..Default::default() },
-                Modifiers { altgr: true, ..Default::default() },
+                Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+                Modifiers {
+                    control: true,
+                    ..Default::default()
+                },
+                Modifiers {
+                    alt: true,
+                    ..Default::default()
+                },
+                Modifiers {
+                    windows: true,
+                    ..Default::default()
+                },
+                Modifiers {
+                    altgr: true,
+                    ..Default::default()
+                },
             ] {
-                assert_eq!(ui.route_key(token, selecting, Press { key: PhysicalKey::Enter, modifiers, repeat: false }), Route::Host);
+                assert_eq!(
+                    ui.route_key(
+                        token,
+                        selecting,
+                        Press {
+                            key: PhysicalKey::Enter,
+                            modifiers,
+                            repeat: false
+                        }
+                    ),
+                    Route::Host
+                );
             }
-            assert_eq!(ui.route_key(token, selecting, Press { repeat: true, ..Press::plain(PhysicalKey::Enter) }), Route::Host);
-            assert_eq!(ui.route_key(token, selecting, Press::plain(PhysicalKey::Space)), Route::Candidate(Key::Confirm));
-            assert_eq!(ui.route_key(token, selecting, Press::plain(PhysicalKey::Enter)), Route::Candidate(Key::Confirm));
-            assert_eq!(ui.route_key(token, composing, Press::plain(PhysicalKey::Space)), Route::Composition);
+            assert_eq!(
+                ui.route_key(
+                    token,
+                    selecting,
+                    Press {
+                        repeat: true,
+                        ..Press::plain(PhysicalKey::Enter)
+                    }
+                ),
+                Route::Host
+            );
+            assert_eq!(
+                ui.route_key(token, selecting, Press::plain(PhysicalKey::Space)),
+                Route::Candidate(Key::Confirm)
+            );
+            assert_eq!(
+                ui.route_key(token, selecting, Press::plain(PhysicalKey::Enter)),
+                Route::Candidate(Key::Confirm)
+            );
+            assert_eq!(
+                ui.route_key(token, composing, Press::plain(PhysicalKey::Space)),
+                Route::Composition
+            );
             assert_eq!(ui.effective_hints(token, composing).digits, 0);
             assert_eq!(ui.effective_hints(token, selecting).digits, 9);
             assert!(ui.effective_hints(token, composing).down);
             assert!(!ui.effective_hints(token, composing).up);
-            assert_eq!(ui.route_key(token, composing, Press::plain(PhysicalKey::Down)), Route::Candidate(Key::Down));
+            assert_eq!(
+                ui.route_key(token, composing, Press::plain(PhysicalKey::Down)),
+                Route::Candidate(Key::Down)
+            );
             assert!(matches!(ui.key(token, Key::Down).unwrap(), Event::Load(_)));
             assert!(ui.visible().is_none());
             assert_eq!(ui.key(token, Key::Confirm).unwrap(), Event::Ignored);
@@ -405,9 +490,18 @@ mod tests {
             ));
             assert_eq!(ui.mouse_up(expanded, 0).unwrap(), Event::Ignored);
             let active = ui.view().token;
-            assert_eq!(ui.route_key(expanded, selecting, Press::plain(PhysicalKey::Text('2'))), Route::Host);
-            assert_eq!(ui.effective_hints(expanded, selecting), key_policy::EffectiveHints::default());
-            assert_eq!(ui.route_key(active, selecting, Press::plain(PhysicalKey::Text('2'))), Route::Candidate(Key::Digit(2)));
+            assert_eq!(
+                ui.route_key(expanded, selecting, Press::plain(PhysicalKey::Text('2'))),
+                Route::Host
+            );
+            assert_eq!(
+                ui.effective_hints(expanded, selecting),
+                key_policy::EffectiveHints::default()
+            );
+            assert_eq!(
+                ui.route_key(active, selecting, Press::plain(PhysicalKey::Text('2'))),
+                Route::Candidate(Key::Digit(2))
+            );
             let Event::Selected(selection, row) = ui.key(active, Key::Digit(2)).unwrap() else {
                 panic!("active column selection");
             };
