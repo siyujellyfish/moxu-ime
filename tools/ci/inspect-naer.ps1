@@ -298,10 +298,21 @@ try {
         $held = Join-Path $prepared 'holdout.tsv'
         $trainHash = (Get-FileHash -LiteralPath $train -Algorithm SHA256).Hash.ToLowerInvariant()
         $heldHash = (Get-FileHash -LiteralPath $held -Algorithm SHA256).Hash.ToLowerInvariant()
+        $attributionHash = (Get-FileHash -LiteralPath (Join-Path $prepared 'attribution.tsv') -Algorithm SHA256).Hash.ToLowerInvariant()
+        # These derived identities were observed in 52718770443. Refuse
+        # accidental benchmark drift even when the source bytes still match.
+        if ($trainHash -cne 'a30e5404f8655a31fb12b2c5d3f052865df91bde50b62770a6dd24d1d27c5d3e' -or
+            $heldHash -cne 'f7526119b88304953ac0c9016c67533d00cd2106f6a46f1e6b292bf26c672fbf' -or
+            $attributionHash -cne '1a29e7d73a1f7569df6ffa3186df166f27349676a1b6f7323ab9a82cf6d32233') {
+            throw 'Pinned prepared context artifacts changed; review preprocessing revision'
+        }
         $contextTable = Join-Path $root 'context.tsv'
         cargo run --locked --release -p moxu-resources --bin compile_context -- $train $trainHash $contextTable
         if ($LASTEXITCODE -ne 0) { throw 'Context compilation failed' }
         $modelHash = (Get-FileHash -LiteralPath $contextTable -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($modelHash -cne '726d15e9bc1bab5db39d1c1b8b609fb73346a0c95d407761f3ac6d795af0cd10') {
+            throw 'Pinned context model changed; review compilation revision'
+        }
         $evaluationRegistry = Join-Path $root 'context-registry'
         cargo run --locked --release -p moxu-resources --example context_holdout -- $catalog $catalogHash $pack $manifestHash $tsv $held $heldHash $contextTable $modelHash $evaluationRegistry
         if ($LASTEXITCODE -ne 0) { throw 'Context holdout evaluation failed' }

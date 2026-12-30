@@ -5,6 +5,7 @@ use moxu_core::{
     language::{Context, ContextModel},
     lexicon::{Lexicon, Mode, MAX_RESOURCE_BYTES},
     phonetic::ZhuyinLayout,
+    snapshot::CandidateSet,
 };
 use moxu_resources::{
     context::{VerifiedContext, MAX_SOURCE_BYTES},
@@ -71,28 +72,73 @@ fn evaluate(
         )?;
         metrics.durations.push(start.elapsed().as_nanos());
         metrics.incomplete += usize::from(!refined.refinement_complete);
-        let set = &refined.candidates;
-        let mut offset = 0;
-        while let Some(page) = set.page(set.stamp(), offset, 64) {
-            if let Some(index) = page
-                .items
-                .iter()
-                .position(|item| item.candidate().surface == *expected)
-            {
-                let rank = offset + index + 1;
-                metrics.found += 1;
-                metrics.top1 += usize::from(rank == 1);
-                metrics.top9 += usize::from(rank <= 9);
-                metrics.reciprocal_ppm += 1_000_000 / rank as u64;
-                break;
-            }
-            offset += page.items.len();
-            if offset >= page.total || page.items.is_empty() {
-                break;
-            }
+        if let Some(rank) = rank(&refined.candidates, expected) {
+            metrics.found += 1;
+            metrics.top1 += usize::from(rank == 1);
+            metrics.top9 += usize::from(rank <= 9);
+            metrics.reciprocal_ppm += 1_000_000 / rank as u64;
         }
     }
     Ok(metrics)
+}
+
+fn rank(set: &CandidateSet, expected: &str) -> Option<usize> {
+    let mut offset = 0;
+    while let Some(page) = set.page(set.stamp(), offset, 64) {
+        if let Some(index) = page
+            .items
+            .iter()
+            .position(|item| item.candidate().surface == expected)
+        {
+            return Some(offset + index + 1);
+        }
+        offset += page.items.len();
+        if offset >= page.total || page.items.is_empty() {
+            break;
+        }
+    }
+    None
+}
+
+// The original regression cases are not a random holdout. Report them
+// separately, with the actual bound model, without inflating its metrics.
+fn original_probes(
+    policy: &str,
+    worker: &mut ShardWorker,
+    revision: &mut u64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let layout = ZhuyinLayout::default();
+    let model = ContextModel::default();
+    let context = Context::default();
+    let english = BTreeSet::new();
+    for (key, mode, expected) in [
+        ("ripu", InputMode::Zhuyin, "今"),
+        ("tianyuluhua", InputMode::Pinyin, "天雨路滑"),
+    ] {
+        *revision += 1;
+        let refined = worker.query_refined(
+            NonZeroU64::new(*revision).ok_or("revision")?,
+            key,
+            mode,
+            &layout,
+            Eligibility::Allowed,
+            WorkerRefinement {
+                english: &english,
+                model: &model,
+                context: &context,
+            },
+        )?;
+        let set = &refined.candidates;
+        let page = set.page(set.stamp(), 0, 1).ok_or("probe page")?;
+        let first = page.items.first().ok_or("probe literal fallback")?;
+        let found = rank(set, expected);
+        println!(
+            "CONTEXT_PROBE policy={policy} key={key} expected={expected} rank={found:?} top1={} complete={}",
+            first.candidate().surface,
+            refined.refinement_complete
+        );
+    }
+    Ok(())
 }
 
 fn report(label: &str, mut metrics: Metrics) {
@@ -191,7 +237,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut revision = 0;
     report("unigram", evaluate(&mut worker, &cases, &mut revision)?);
+    original_probes("unigram", &mut worker, &mut revision)?;
     let mut worker = worker.with_context(model)?;
     report("context", evaluate(&mut worker, &cases, &mut revision)?);
+    original_probes("context", &mut worker, &mut revision)?;
     Ok(())
 }
