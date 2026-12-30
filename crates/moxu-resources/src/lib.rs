@@ -6,6 +6,7 @@
 
 pub mod context;
 pub mod corpus;
+mod mapped;
 pub mod naer;
 pub mod symbols;
 pub mod unihan;
@@ -335,27 +336,44 @@ impl VerifiedResource {
     /// directory. File content is hashed before use; no borrowed mapped view
     /// into a file that another process could mutate.
     pub fn load_dir(path: &Path, approved_manifest: Digest) -> io::Result<Self> {
-        fn bounded(path: &Path, cap: usize) -> io::Result<Vec<u8>> {
-            let file = OpenOptions::new().read(true).share_mode(1).open(path)?;
-            if !file.metadata()?.is_file() {
-                return Err(invalid());
-            }
-            let mut data = Vec::new();
-            file.take(cap as u64 + 1).read_to_end(&mut data)?;
-            if data.len() > cap {
-                return Err(invalid());
-            }
-            Ok(data)
+        Self::load_dir_with(path, approved_manifest, Self::read_bounded)
+    }
+
+    /// Experimental mapped staging read. Copy into owned storage through
+    /// Windows before verifying and parsing. No persistent mapped view or
+    /// fault-prone direct pointer in lookup; not a zero-copy runtime.
+    /// Explicit opt-in, no silent fallback on a failed read or integrity check.
+    pub fn load_dir_mapped(path: &Path, approved_manifest: Digest) -> io::Result<Self> {
+        Self::load_dir_with(path, approved_manifest, mapped::read)
+    }
+
+    fn read_bounded(path: &Path, cap: usize) -> io::Result<Vec<u8>> {
+        let file = OpenOptions::new().read(true).share_mode(1).open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(invalid());
         }
-        let manifest = bounded(&path.join("manifest.mxr"), MAX_MANIFEST_BYTES)?;
+        let mut data = Vec::new();
+        file.take(cap as u64 + 1).read_to_end(&mut data)?;
+        if data.len() > cap {
+            return Err(invalid());
+        }
+        Ok(data)
+    }
+
+    fn load_dir_with(
+        path: &Path,
+        approved_manifest: Digest,
+        read_binary: fn(&Path, usize) -> io::Result<Vec<u8>>,
+    ) -> io::Result<Self> {
+        let manifest = Self::read_bounded(&path.join("manifest.mxr"), MAX_MANIFEST_BYTES)?;
         if sha256(&manifest)? != approved_manifest {
             return Err(invalid());
         }
         let metadata = Manifest::parse(&manifest)?;
-        let rows = bounded(&path.join("lexicon.mxd"), metadata.binary_bytes)?;
+        let rows = read_binary(&path.join("lexicon.mxd"), metadata.binary_bytes)?;
         match metadata.index {
             Some((_, size)) => {
-                let index = bounded(&path.join("lexicon.mxf"), size)?;
+                let index = read_binary(&path.join("lexicon.mxf"), size)?;
                 Self::verify_inner(approved_manifest, &manifest, &rows, Some(Cow::Owned(index)))
             }
             None => Self::verify(approved_manifest, &manifest, rows),
@@ -543,10 +561,30 @@ mod tests {
         std::fs::write(root.join("manifest.mxr"), encoded.as_bytes()).unwrap();
         std::fs::write(root.join("lexicon.mxd"), &pack.rows).unwrap();
         assert!(VerifiedResource::load_dir(&root, approved).is_err());
+        assert!(VerifiedResource::load_dir_mapped(&root, approved).is_err());
         std::fs::write(root.join("lexicon.mxf"), &pack.index).unwrap();
         let loaded = VerifiedResource::load_dir(&root, approved).unwrap();
         let mut registry = Registry::provision(&root.join("registry")).unwrap();
         let engine = loaded.activate(&mut registry, &[]).unwrap();
+        let mapped = VerifiedResource::load_dir_mapped(&root, approved).unwrap();
+        assert_eq!(mapped.lexicon.index_binary(), pack.index);
+        assert_eq!(mapped.lexicon.to_binary(), pack.rows);
+        let mapped_engine = mapped.activate(&mut registry, &[]).unwrap();
+        assert_eq!(mapped_engine.generation(), engine.generation());
+        let mapped_set = mapped_engine.query(
+            NonZeroU64::new(1).unwrap(),
+            "ming",
+            InputMode::Pinyin,
+        );
+        assert_eq!(
+            mapped_set.page(mapped_set.stamp(), 0, 9).unwrap().items[0]
+                .candidate()
+                .surface,
+            "命"
+        );
+        assert!(VerifiedResource::load_dir_mapped(&root, [0; 32]).is_err());
+        assert!(mapped::read(&root.join("lexicon.mxf"), 0).is_err());
+        assert!(mapped::read(&root.join("lexicon.mxf"), pack.index.len() + 1).is_err());
         let set = engine.query(NonZeroU64::new(1).unwrap(), "ming", InputMode::Pinyin);
         assert_eq!(
             set.page(set.stamp(), 0, 9).unwrap().items[0]
@@ -556,6 +594,18 @@ mod tests {
         );
         std::fs::write(root.join("lexicon.mxf"), bad).unwrap();
         assert!(VerifiedResource::load_dir(&root, approved).is_err());
+        assert!(VerifiedResource::load_dir_mapped(&root, approved).is_err());
+        let retained = mapped_engine.query(
+            NonZeroU64::new(2).unwrap(),
+            "ming",
+            InputMode::Pinyin,
+        );
+        assert_eq!(
+            retained.page(retained.stamp(), 0, 9).unwrap().items[0]
+                .candidate()
+                .surface,
+            "命"
+        );
         // The already-loaded engine retains the validated immutable version.
         assert_eq!(
             engine
