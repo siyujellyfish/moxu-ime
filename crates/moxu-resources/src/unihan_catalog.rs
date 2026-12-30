@@ -1,7 +1,8 @@
 //! Verified Unicode character shard catalog. Exact-key routing only;
 //! worker owns bounded immutable caching; caller owns session invalidation.
 use crate::{
-    context::VerifiedContext, hex, invalid, parse_digest, sha256, Digest, Registry, VerifiedResource,
+    context::VerifiedContext, hex, invalid, parse_digest, sha256, Digest, Registry,
+    VerifiedResource,
 };
 use moxu_core::{
     input::{Eligibility, InputMode},
@@ -728,7 +729,9 @@ impl ShardWorker {
         // Clone the immutable handle, not the model table, so the lookup
         // callback can borrow the worker mutably without changing the model.
         let bound_model = self.context_model.clone();
-        let model = bound_model.as_ref().map_or(options.model, |bound| bound.model());
+        let model = bound_model
+            .as_ref()
+            .map_or(options.model, |bound| bound.model());
         let completed = refine_exact_with_word_cost(
             &mut candidates,
             Refinement {
@@ -1326,7 +1329,10 @@ mod tests {
                 options(),
             )
             .unwrap();
-        let page = sentence.candidates.page(sentence.candidates.stamp(), 0, 9).unwrap();
+        let page = sentence
+            .candidates
+            .page(sentence.candidates.stamp(), 0, 9)
+            .unwrap();
         assert_eq!(page.items[0].candidate().surface, "阿安");
         // The bound table contributes 288 rather than the legacy fixture's 5.
         assert_eq!(page.items[0].candidate().score, 290);
