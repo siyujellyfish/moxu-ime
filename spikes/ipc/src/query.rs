@@ -288,10 +288,24 @@ mod tests {
         let meta = begin.accept(&reply, 1).unwrap();
         assert_eq!(meta.total, 805);
         assert_eq!(meta.rows.len(), 1);
-        assert_eq!(meta.rows[0].dictionary_id, set.page(set.stamp(), 0, 1).unwrap().items[0].dictionary_id());
-        let moved = Scope { presentation: 11, ..scope };
-        let request = snapshot_page::Request { scope: moved, offset: 9, limit: 16 };
-        let reply = service.dispatch(&request.encode(2).unwrap(), Eligibility::Allowed, |_| panic!("page must not query again")).unwrap();
+        assert_eq!(
+            meta.rows[0].dictionary_id,
+            set.page(set.stamp(), 0, 1).unwrap().items[0].dictionary_id()
+        );
+        let moved = Scope {
+            presentation: 11,
+            ..scope
+        };
+        let request = snapshot_page::Request {
+            scope: moved,
+            offset: 9,
+            limit: 16,
+        };
+        let reply = service
+            .dispatch(&request.encode(2).unwrap(), Eligibility::Allowed, |_| {
+                panic!("page must not query again")
+            })
+            .unwrap();
         let page = snapshot_page::accept(&reply, 2, request).unwrap();
         let original = set.page(set.stamp(), 9, 16).unwrap();
         for (row, expected) in page.rows.iter().zip(original.items) {
@@ -299,51 +313,141 @@ mod tests {
             assert_eq!(row.dictionary_id, expected.dictionary_id());
         }
         let old = snapshot_page::Request { scope, ..request };
-        assert!(service.dispatch(&old.encode(3).unwrap(), Eligibility::Allowed, |_| panic!("stale page")).is_err());
-        assert!(service.dispatch(&request.encode(4).unwrap(), Eligibility::Allowed, |_| panic!("closed")).is_err());
+        assert!(service
+            .dispatch(&old.encode(3).unwrap(), Eligibility::Allowed, |_| panic!(
+                "stale page"
+            ))
+            .is_err());
+        assert!(service
+            .dispatch(
+                &request.encode(4).unwrap(),
+                Eligibility::Allowed,
+                |_| panic!("closed")
+            )
+            .is_err());
         for eligibility in [Eligibility::Unknown, Eligibility::Sensitive] {
             let mut denied = Session::new(scope.session, scope.stamp.generation).unwrap();
-            assert!(denied.dispatch(&start, eligibility, |_| panic!("denied query")).is_err());
-            assert!(denied.dispatch(&start, Eligibility::Allowed, |_| panic!("closed")).is_err());
+            assert!(denied
+                .dispatch(&start, eligibility, |_| panic!("denied query"))
+                .is_err());
+            assert!(denied
+                .dispatch(&start, Eligibility::Allowed, |_| panic!("closed"))
+                .is_err());
         }
         let mut service = Session::new(scope.session, scope.stamp.generation).unwrap();
-        let wrong = Begin { scope: Scope { session: 10, ..scope }, mode: begin.mode, raw: begin.raw.clone() };
-        assert!(service.dispatch(&wrong.encode(1).unwrap(), Eligibility::Allowed, |_| panic!("wrong session")).is_err());
+        let wrong = Begin {
+            scope: Scope {
+                session: 10,
+                ..scope
+            },
+            mode: begin.mode,
+            raw: begin.raw.clone(),
+        };
+        assert!(service
+            .dispatch(&wrong.encode(1).unwrap(), Eligibility::Allowed, |_| panic!(
+                "wrong session"
+            ))
+            .is_err());
         let mut service = Session::new(scope.session, scope.stamp.generation).unwrap();
-        service.dispatch(&start, Eligibility::Allowed, |q| Ok(engine.query(q.scope.stamp.revision, &q.raw, q.mode))).unwrap();
-        assert!(service.dispatch(&begin.encode(2).unwrap(), Eligibility::Allowed, |_| panic!("same revision")).is_err());
+        service
+            .dispatch(&start, Eligibility::Allowed, |q| {
+                Ok(engine.query(q.scope.stamp.revision, &q.raw, q.mode))
+            })
+            .unwrap();
+        assert!(service
+            .dispatch(&begin.encode(2).unwrap(), Eligibility::Allowed, |_| panic!(
+                "same revision"
+            ))
+            .is_err());
 
         // C2 consumes the same immutable snapshot and never trusts a row ID
         // supplied by the host. Q2 metadata is not an emitted selection page.
         use crate::selection::{Ack, Outcome, Receipt};
         use snapshot_service::Choice;
-        for outcome in [Outcome::Applied, Outcome::NotApplied, Outcome::Indeterminate] {
+        for outcome in [
+            Outcome::Applied,
+            Outcome::NotApplied,
+            Outcome::Indeterminate,
+        ] {
             let mut service = Session::new(scope.session, scope.stamp.generation).unwrap();
-            service.dispatch(&start, Eligibility::Allowed, |q| Ok(engine.query(q.scope.stamp.revision, &q.raw, q.mode))).unwrap();
-            service.dispatch(&request.encode(2).unwrap(), Eligibility::Allowed, |_| panic!("page")).unwrap();
-            let choice = Choice { scope: moved, index: 10 };
-            let (response, event) = service.control(&choice.encode(3).unwrap(), Eligibility::Allowed).unwrap();
+            service
+                .dispatch(&start, Eligibility::Allowed, |q| {
+                    Ok(engine.query(q.scope.stamp.revision, &q.raw, q.mode))
+                })
+                .unwrap();
+            service
+                .dispatch(&request.encode(2).unwrap(), Eligibility::Allowed, |_| {
+                    panic!("page")
+                })
+                .unwrap();
+            let choice = Choice {
+                scope: moved,
+                index: 10,
+            };
+            let (response, event) = service
+                .control(&choice.encode(3).unwrap(), Eligibility::Allowed)
+                .unwrap();
             assert_eq!(Receipt::accept(&response, 3, 3).unwrap(), Receipt::Reserved);
             assert!(event.is_none());
             assert!(service.pending_deadline().is_some());
-            let ack = Ack { selection_id: 3, outcome };
-            let (response, event) = service.control(&ack.encode(4).unwrap(), Eligibility::Allowed).unwrap();
+            let ack = Ack {
+                selection_id: 3,
+                outcome,
+            };
+            let (response, event) = service
+                .control(&ack.encode(4).unwrap(), Eligibility::Allowed)
+                .unwrap();
             assert_eq!(Receipt::accept(&response, 4, 3).unwrap(), Receipt::Recorded);
             let confirmed = event.unwrap();
             assert_eq!(confirmed.outcome, outcome);
             assert_eq!(confirmed.reservation.stamp(), set.stamp());
-            assert_eq!(confirmed.reservation.item().dictionary_id(), original.items[1].dictionary_id());
-            assert_eq!(confirmed.reservation.item().candidate(), original.items[1].candidate());
+            assert_eq!(
+                confirmed.reservation.item().dictionary_id(),
+                original.items[1].dictionary_id()
+            );
+            assert_eq!(
+                confirmed.reservation.item().candidate(),
+                original.items[1].candidate()
+            );
             assert!(service.pending_deadline().is_none());
-            assert!(service.control(&ack.encode(5).unwrap(), Eligibility::Allowed).is_err());
+            assert!(service
+                .control(&ack.encode(5).unwrap(), Eligibility::Allowed)
+                .is_err());
         }
         let mut service = Session::new(scope.session, scope.stamp.generation).unwrap();
-        service.dispatch(&start, Eligibility::Allowed, |q| Ok(engine.query(q.scope.stamp.revision, &q.raw, q.mode))).unwrap();
-        assert!(service.control(&Choice { scope, index: 0 }.encode(2).unwrap(), Eligibility::Allowed).is_err());
+        service
+            .dispatch(&start, Eligibility::Allowed, |q| {
+                Ok(engine.query(q.scope.stamp.revision, &q.raw, q.mode))
+            })
+            .unwrap();
+        assert!(service
+            .control(
+                &Choice { scope, index: 0 }.encode(2).unwrap(),
+                Eligibility::Allowed
+            )
+            .is_err());
         let mut service = Session::new(scope.session, scope.stamp.generation).unwrap();
-        service.dispatch(&start, Eligibility::Allowed, |q| Ok(engine.query(q.scope.stamp.revision, &q.raw, q.mode))).unwrap();
-        service.dispatch(&request.encode(2).unwrap(), Eligibility::Allowed, |_| panic!("page")).unwrap();
-        assert!(service.control(&Choice { scope: moved, index: 8 }.encode(3).unwrap(), Eligibility::Allowed).is_err());
+        service
+            .dispatch(&start, Eligibility::Allowed, |q| {
+                Ok(engine.query(q.scope.stamp.revision, &q.raw, q.mode))
+            })
+            .unwrap();
+        service
+            .dispatch(&request.encode(2).unwrap(), Eligibility::Allowed, |_| {
+                panic!("page")
+            })
+            .unwrap();
+        assert!(service
+            .control(
+                &Choice {
+                    scope: moved,
+                    index: 8
+                }
+                .encode(3)
+                .unwrap(),
+                Eligibility::Allowed
+            )
+            .is_err());
 
         let expected = set.page(set.stamp(), 9, 27).unwrap();
         let mut window =

@@ -1,15 +1,21 @@
 //! Connection-local Q2/P2 snapshot dispatch. Run on the service worker,
 //! never in a TSF callback. The transport owns authentication and deadlines;
 //! this layer owns immutable candidate state and replay prevention.
-use super::{
-    invalid, mode_byte, mode_from, snapshot_page, take, text, valid_raw,
+use super::{invalid, mode_byte, mode_from, snapshot_page, take, text, valid_raw};
+use crate::{
+    selection::{Ack, Outcome, Receipt},
+    Frame, MAX_PAYLOAD,
 };
-use crate::{selection::{Ack, Outcome, Receipt}, Frame, MAX_PAYLOAD};
 use moxu_core::{
     input::{Eligibility, InputMode},
     snapshot::{CandidateSet, Reservation},
 };
-use std::{collections::BTreeSet, io, num::NonZeroU32, time::{Duration, Instant}};
+use std::{
+    collections::BTreeSet,
+    io,
+    num::NonZeroU32,
+    time::{Duration, Instant},
+};
 
 use snapshot_page::{Page, Request, Scope};
 
@@ -87,7 +93,11 @@ impl Choice {
         let mut payload = b"C2".to_vec();
         self.scope.write(&mut payload);
         payload.extend_from_slice(&self.index.to_le_bytes());
-        Ok(Frame { kind: 1, request_id: id, payload })
+        Ok(Frame {
+            kind: 1,
+            request_id: id,
+            payload,
+        })
     }
 
     pub fn decode(frame: &Frame) -> io::Result<Self> {
@@ -238,7 +248,8 @@ impl Session {
             self.emitted.clear();
         }
         for i in 0..page.rows.len() as u32 {
-            self.emitted.insert(request.offset.checked_add(i).ok_or_else(invalid)?);
+            self.emitted
+                .insert(request.offset.checked_add(i).ok_or_else(invalid)?);
         }
         if self.emitted.len() > 36 {
             return Err(invalid());
@@ -271,7 +282,9 @@ impl Session {
         if self.closed
             || eligibility != Eligibility::Allowed
             || frame.request_id <= self.last_id
-            || self.pending_deadline().is_some_and(|deadline| now >= deadline)
+            || self
+                .pending_deadline()
+                .is_some_and(|deadline| now >= deadline)
         {
             return Err(invalid());
         }
@@ -285,21 +298,34 @@ impl Session {
             if choice.scope != scope {
                 return Err(invalid());
             }
-            let reservation = set.reserve(scope.stamp, choice.index as usize).ok_or_else(invalid)?;
+            let reservation = set
+                .reserve(scope.stamp, choice.index as usize)
+                .ok_or_else(invalid)?;
             self.emitted.clear();
             self.pending = Some(Pending {
                 id: frame.request_id,
-                deadline: now.checked_add(Duration::from_secs(3)).ok_or_else(invalid)?,
+                deadline: now
+                    .checked_add(Duration::from_secs(3))
+                    .ok_or_else(invalid)?,
                 reservation,
             });
-            return Ok((Receipt::Reserved.encode(frame.request_id, frame.request_id)?, None));
+            return Ok((
+                Receipt::Reserved.encode(frame.request_id, frame.request_id)?,
+                None,
+            ));
         }
         let ack = Ack::decode(frame)?;
         let pending = self.pending.take().ok_or_else(invalid)?;
         if ack.selection_id != pending.id {
             return Err(invalid());
         }
-        let event = Confirmed { reservation: pending.reservation, outcome: ack.outcome };
-        Ok((Receipt::Recorded.encode(frame.request_id, ack.selection_id)?, Some(event)))
+        let event = Confirmed {
+            reservation: pending.reservation,
+            outcome: ack.outcome,
+        };
+        Ok((
+            Receipt::Recorded.encode(frame.request_id, ack.selection_id)?,
+            Some(event),
+        ))
     }
 }
