@@ -40,14 +40,23 @@ pub struct IndexStats {
     pub postings: usize,
 }
 
+/// Runtime retains the canonical validated little-endian MXF1 image.
+/// All accesses use safe byte decoding, not native struct casts. This
+/// storage boundary is deliberately owned; file mapping is separate.
 pub(crate) struct Index {
+    bytes: Box<[u8]>,
     root: usize,
-    states: Vec<State>,
-    arcs: Vec<Arc>,
-    groups: Vec<Range<usize>>,
-    postings: Vec<usize>,
     trie_nodes: usize,
+    state_count: usize,
+    arc_count: usize,
+    group_count: usize,
+    posting_count: usize,
+    arcs_at: usize,
+    groups_at: usize,
+    postings_at: usize,
 }
+
+const HEADER_BYTES: usize = 28;
 
 type Result<T> = std::result::Result<T, InvalidResource>;
 
@@ -144,24 +153,104 @@ impl Index {
         if states[root].count != groups.len() {
             return Err(InvalidResource);
         }
-        Ok(Self {
+        // Serialize the compiler's temporary graph, then retain only
+        // the validated canonical image. No parallel native runtime graph.
+        fn put(out: &mut Vec<u8>, n: usize) {
+            out.extend_from_slice(&(n as u32).to_le_bytes());
+        }
+        let mut out = b"MXF1".to_vec();
+        for n in [
             root,
-            states,
-            arcs,
-            groups,
-            postings,
             trie_nodes,
-        })
+            states.len(),
+            arcs.len(),
+            groups.len(),
+            postings.len(),
+        ] {
+            put(&mut out, n);
+        }
+        for state in states {
+            for n in [
+                state.start,
+                state.len,
+                state.count,
+                usize::from(state.terminal),
+            ] {
+                put(&mut out, n);
+            }
+        }
+        for arc in arcs {
+            for n in [usize::from(arc.byte), arc.target, arc.skip] {
+                put(&mut out, n);
+            }
+        }
+        for group in groups {
+            put(&mut out, group.start);
+            put(&mut out, group.end);
+        }
+        for id in postings {
+            put(&mut out, id);
+        }
+        Self::decode_owned(out, entries, max_nodes)
+    }
+
+    fn word(&self, offset: usize) -> usize {
+        u32::from_le_bytes(
+            self.bytes[offset..offset + 4]
+                .try_into()
+                .expect("validated MXF1 word"),
+        ) as usize
+    }
+
+    fn state(&self, id: usize) -> State {
+        let at = HEADER_BYTES + id * 16;
+        State {
+            start: self.word(at),
+            len: self.word(at + 4),
+            count: self.word(at + 8),
+            terminal: self.word(at + 12) != 0,
+        }
+    }
+
+    fn arc(&self, id: usize) -> Arc {
+        let at = self.arcs_at + id * 12;
+        Arc {
+            byte: self.word(at) as u8,
+            target: self.word(at + 4),
+            skip: self.word(at + 8),
+        }
+    }
+
+    fn group(&self, id: usize) -> Range<usize> {
+        let at = self.groups_at + id * 8;
+        self.word(at)..self.word(at + 4)
+    }
+
+    fn postings(&self, range: Range<usize>) -> impl ExactSizeIterator<Item = usize> + '_ {
+        self.bytes[self.postings_at + range.start * 4..self.postings_at + range.end * 4]
+            .chunks_exact(4)
+            .map(|word| u32::from_le_bytes(word.try_into().expect("validated posting")) as usize)
     }
 
     pub(crate) fn step(&self, cursor: Cursor, byte: u8) -> Option<Cursor> {
-        let state = self.states[cursor.state];
-        let edges = &self.arcs[state.start..state.start + state.len];
-        let edge = &edges[edges.binary_search_by_key(&byte, |arc| arc.byte).ok()?];
-        Some(Cursor {
-            state: edge.target,
-            rank: cursor.rank + edge.skip,
-        })
+        let state = self.state(cursor.state);
+        let mut low = state.start;
+        let mut high = state.start + state.len;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let edge = self.arc(mid);
+            match edge.byte.cmp(&byte) {
+                std::cmp::Ordering::Less => low = mid + 1,
+                std::cmp::Ordering::Greater => high = mid,
+                std::cmp::Ordering::Equal => {
+                    return Some(Cursor {
+                        state: edge.target,
+                        rank: cursor.rank + edge.skip,
+                    });
+                }
+            }
+        }
+        None
     }
 
     pub(crate) fn mode(&self, mode: Mode) -> Option<Cursor> {
@@ -182,85 +271,51 @@ impl Index {
         Some(cursor)
     }
 
-    pub(crate) fn exact(&self, cursor: Cursor) -> &[usize] {
-        if self.states[cursor.state].terminal {
-            &self.postings[self.groups[cursor.rank].clone()]
+    pub(crate) fn exact(&self, cursor: Cursor) -> impl ExactSizeIterator<Item = usize> + '_ {
+        let range = if self.state(cursor.state).terminal {
+            self.group(cursor.rank)
         } else {
-            &[]
-        }
+            0..0
+        };
+        self.postings(range)
     }
 
     /// Accepted keys under this prefix form a contiguous range of ordinals.
-    pub(crate) fn prefix(&self, cursor: Cursor) -> &[usize] {
-        let count = self.states[cursor.state].count;
-        if count == 0 {
-            return &[];
-        }
-        let start = self.groups[cursor.rank].start;
-        let end = self.groups[cursor.rank + count - 1].end;
-        &self.postings[start..end]
+    pub(crate) fn prefix(&self, cursor: Cursor) -> impl ExactSizeIterator<Item = usize> + '_ {
+        let count = self.state(cursor.state).count;
+        let range = if count == 0 {
+            0..0
+        } else {
+            self.group(cursor.rank).start..self.group(cursor.rank + count - 1).end
+        };
+        self.postings(range)
     }
 
-    /// Canonical little-endian MXF1: header, states, arcs, groups, postings.
-    /// All offsets are indices, never native pointers or Rust struct layouts.
     pub(crate) fn encode(&self) -> Vec<u8> {
-        fn put(out: &mut Vec<u8>, n: usize) {
-            out.extend_from_slice(&(n as u32).to_le_bytes());
-        }
-        let mut out = b"MXF1".to_vec();
-        for n in [
-            self.root,
-            self.trie_nodes,
-            self.states.len(),
-            self.arcs.len(),
-            self.groups.len(),
-            self.postings.len(),
-        ] {
-            put(&mut out, n);
-        }
-        for state in &self.states {
-            for n in [
-                state.start,
-                state.len,
-                state.count,
-                usize::from(state.terminal),
-            ] {
-                put(&mut out, n);
-            }
-        }
-        for arc in &self.arcs {
-            for n in [usize::from(arc.byte), arc.target, arc.skip] {
-                put(&mut out, n);
-            }
-        }
-        for group in &self.groups {
-            put(&mut out, group.start);
-            put(&mut out, group.end);
-        }
-        for &id in &self.postings {
-            put(&mut out, id);
-        }
-        out
+        self.bytes.to_vec()
     }
 
-    /// Validate without building a temporary trie. Topological state order,
-    /// contiguous ranges, sorted labels and ordinal counts are checked before
-    /// traversing the index. Then prove each accepted key and posting against
-    /// the canonical rows. No unchecked offset from the file is dereferenced.
-    pub(crate) fn decode(bytes: &[u8], entries: &[Entry], max_nodes: usize) -> Result<Self> {
+    /// Validate the exact owned image before exposing it to lookup. Check
+    /// header sizes, topology, contiguous ranges, sorted labels, ordinal
+    /// counts and all row identities, with no native graph allocation.
+    pub(crate) fn decode_owned(
+        bytes: Vec<u8>,
+        entries: &[Entry],
+        max_nodes: usize,
+    ) -> Result<Self> {
         fn take(bytes: &mut &[u8]) -> Result<usize> {
             let word = bytes.get(..4).ok_or(InvalidResource)?;
             let n = u32::from_le_bytes(word.try_into().map_err(|_| InvalidResource)?) as usize;
             *bytes = &bytes[4..];
             Ok(n)
         }
-        let mut bytes = bytes.strip_prefix(b"MXF1").ok_or(InvalidResource)?;
-        let root = take(&mut bytes)?;
-        let trie_nodes = take(&mut bytes)?;
-        let state_count = take(&mut bytes)?;
-        let arc_count = take(&mut bytes)?;
-        let group_count = take(&mut bytes)?;
-        let posting_count = take(&mut bytes)?;
+        let mut header = bytes.strip_prefix(b"MXF1").ok_or(InvalidResource)?;
+        let root = take(&mut header)?;
+        let trie_nodes = take(&mut header)?;
+        let state_count = take(&mut header)?;
+        let arc_count = take(&mut header)?;
+        let group_count = take(&mut header)?;
+        let posting_count = take(&mut header)?;
         if state_count == 0
             || state_count > trie_nodes
             || trie_nodes > max_nodes
@@ -271,56 +326,66 @@ impl Index {
         {
             return Err(InvalidResource);
         }
-        // All header counts are now bounded by caller-validated limits.
-        if bytes.len() != state_count * 16 + arc_count * 12 + group_count * 8 + posting_count * 4 {
+        // Counts are bounded by validated resource row/node limits.
+        if header.len() != state_count * 16 + arc_count * 12 + group_count * 8 + posting_count * 4 {
             return Err(InvalidResource);
         }
-        let mut states = Vec::with_capacity(state_count);
+        let arcs_at = HEADER_BYTES + state_count * 16;
+        let groups_at = arcs_at + arc_count * 12;
+        let postings_at = groups_at + group_count * 8;
+        let index = Self {
+            bytes: bytes.into_boxed_slice(),
+            root,
+            trie_nodes,
+            state_count,
+            arc_count,
+            group_count,
+            posting_count,
+            arcs_at,
+            groups_at,
+            postings_at,
+        };
         let mut next_arc = 0;
-        for _ in 0..state_count {
-            let start = take(&mut bytes)?;
-            let len = take(&mut bytes)?;
-            let count = take(&mut bytes)?;
-            let terminal = take(&mut bytes)?;
-            if start != next_arc
-                || len > 256
-                || len > arc_count - start
-                || count > group_count
-                || terminal > 1
-                || (count == 0 && group_count != 0)
+        for id in 0..state_count {
+            let state = index.state(id);
+            if state.start != next_arc
+                || state.start > arc_count
+                || state.len > 256
+                || state.len > arc_count - state.start
+                || state.count > group_count
+                || index.word(HEADER_BYTES + id * 16 + 12) > 1
+                || (state.count == 0 && group_count != 0)
             {
                 return Err(InvalidResource);
             }
-            next_arc += len;
-            states.push(State {
-                start,
-                len,
-                count,
-                terminal: terminal == 1,
-            });
+            next_arc += state.len;
         }
-        if next_arc != arc_count || states[root].count != group_count || states[root].terminal {
+        if next_arc != arc_count
+            || index.state(root).count != group_count
+            || index.state(root).terminal
+        {
             return Err(InvalidResource);
         }
-        let mut arcs = Vec::with_capacity(arc_count);
-        for (id, state) in states.iter().enumerate() {
+        for id in 0..state_count {
+            let state = index.state(id);
             let mut previous = None;
             let mut count = usize::from(state.terminal);
-            for _ in 0..state.len {
-                let byte = u8::try_from(take(&mut bytes)?).map_err(|_| InvalidResource)?;
-                let target = take(&mut bytes)?;
-                let skip = take(&mut bytes)?;
-                if target >= id || skip != count || previous.is_some_and(|p| p >= byte) {
+            for arc_id in state.start..state.start + state.len {
+                let arc = index.arc(arc_id);
+                if index.word(arcs_at + arc_id * 12) > u8::MAX as usize
+                    || arc.target >= id
+                    || arc.skip != count
+                    || previous.is_some_and(|p| p >= arc.byte)
+                {
                     return Err(InvalidResource);
                 }
                 count = count
-                    .checked_add(states[target].count)
+                    .checked_add(index.state(arc.target).count)
                     .ok_or(InvalidResource)?;
                 if count > group_count {
                     return Err(InvalidResource);
                 }
-                arcs.push(Arc { byte, target, skip });
-                previous = Some(byte);
+                previous = Some(arc.byte);
             }
             if count != state.count {
                 return Err(InvalidResource);
@@ -328,44 +393,26 @@ impl Index {
         }
         let mut reachable = vec![false; state_count];
         reachable[root] = true;
-        for (id, state) in states.iter().enumerate().rev() {
+        for id in (0..state_count).rev() {
             if !reachable[id] {
                 return Err(InvalidResource);
             }
-            for arc in &arcs[state.start..state.start + state.len] {
-                reachable[arc.target] = true;
+            let state = index.state(id);
+            for arc_id in state.start..state.start + state.len {
+                reachable[index.arc(arc_id).target] = true;
             }
         }
-        let mut groups = Vec::with_capacity(group_count);
         let mut next = 0;
-        for _ in 0..group_count {
-            let start = take(&mut bytes)?;
-            let end = take(&mut bytes)?;
-            if start != next || end <= start || end > posting_count {
+        for id in 0..group_count {
+            let group = index.group(id);
+            if group.start != next || group.end <= group.start || group.end > posting_count {
                 return Err(InvalidResource);
             }
-            groups.push(start..end);
-            next = end;
+            next = group.end;
         }
-        if next != posting_count {
+        if next != posting_count || index.postings(0..posting_count).any(|id| id >= entries.len()) {
             return Err(InvalidResource);
         }
-        let mut postings = Vec::with_capacity(posting_count);
-        for _ in 0..posting_count {
-            let id = take(&mut bytes)?;
-            if id >= entries.len() {
-                return Err(InvalidResource);
-            }
-            postings.push(id);
-        }
-        let index = Self {
-            root,
-            states,
-            arcs,
-            groups,
-            postings,
-            trie_nodes,
-        };
         let mut start = 0;
         let mut ordinal = 0;
         let mut seen = vec![false; entries.len()];
@@ -404,7 +451,7 @@ impl Index {
                 return Err(InvalidResource);
             }
             let mut previous: Option<&Entry> = None;
-            for &id in ids {
+            for id in ids {
                 if !(start..end).contains(&id) || seen[id] {
                     return Err(InvalidResource);
                 }
@@ -429,10 +476,10 @@ impl Index {
     pub(crate) fn stats(&self) -> IndexStats {
         IndexStats {
             trie_nodes: self.trie_nodes,
-            states: self.states.len(),
-            transitions: self.arcs.len(),
-            groups: self.groups.len(),
-            postings: self.postings.len(),
+            states: self.state_count,
+            transitions: self.arc_count,
+            groups: self.group_count,
+            postings: self.posting_count,
         }
     }
 }

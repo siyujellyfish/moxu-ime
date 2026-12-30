@@ -17,6 +17,7 @@ use moxu_core::{
     snapshot::VersionedEngine,
 };
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     fs::{File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -293,14 +294,14 @@ impl VerifiedResource {
         rows: &[u8],
         index: &[u8],
     ) -> io::Result<Self> {
-        Self::verify_inner(approved_manifest, manifest, rows, Some(index))
+        Self::verify_inner(approved_manifest, manifest, rows, Some(Cow::Borrowed(index)))
     }
 
     fn verify_inner(
         approved_manifest: Digest,
         manifest: &[u8],
         binary: &[u8],
-        index: Option<&[u8]>,
+        index: Option<Cow<'_, [u8]>>,
     ) -> io::Result<Self> {
         if manifest.len() > MAX_MANIFEST_BYTES || sha256(manifest)? != approved_manifest {
             return Err(invalid());
@@ -311,8 +312,10 @@ impl VerifiedResource {
         }
         let lexicon = match (metadata.index, index) {
             (None, None) => Lexicon::from_binary(binary),
-            (Some((hash, size)), Some(index)) if index.len() == size && sha256(index)? == hash => {
-                Lexicon::from_indexed_binary(binary, index)
+            (Some((hash, size)), Some(index))
+                if index.len() == size && sha256(index.as_ref())? == hash =>
+            {
+                Lexicon::from_indexed_binary_owned(binary, index.into_owned())
             }
             _ => return Err(invalid()),
         }
@@ -348,7 +351,7 @@ impl VerifiedResource {
         match metadata.index {
             Some((_, size)) => {
                 let index = bounded(&path.join("lexicon.mxf"), size)?;
-                Self::verify_indexed(approved_manifest, &manifest, &rows, &index)
+                Self::verify_inner(approved_manifest, &manifest, &rows, Some(Cow::Owned(index)))
             }
             None => Self::verify(approved_manifest, &manifest, rows),
         }

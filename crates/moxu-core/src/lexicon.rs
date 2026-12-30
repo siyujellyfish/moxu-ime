@@ -175,9 +175,18 @@ impl Lexicon {
         if index.len() > MAX_INDEX_BYTES {
             return Err(InvalidResource);
         }
+        Self::from_indexed_binary_owned(rows, index.to_vec())
+    }
+
+    /// Consume private, verified MXF1 bytes without duplicating the image.
+    /// Structural validation is identical to the borrowed entrypoint.
+    pub fn from_indexed_binary_owned(rows: &[u8], index: Vec<u8>) -> Result<Self> {
+        if index.len() > MAX_INDEX_BYTES {
+            return Err(InvalidResource);
+        }
         let entries = Self::decode_rows(rows)?;
         Self::validate_rows(&entries)?;
-        let index = Index::decode(index, &entries, MAX_NODES + 1)?;
+        let index = Index::decode_owned(index, &entries, MAX_NODES + 1)?;
         Ok(Self { entries, index })
     }
 
@@ -268,9 +277,8 @@ impl Lexicon {
         };
         self.index
             .exact(node)
-            .iter()
             .take(limit.min(MAX_RESULTS))
-            .map(|&id| &self.entries[id])
+            .map(|id| &self.entries[id])
             .collect()
     }
 
@@ -292,9 +300,10 @@ impl Lexicon {
         Page {
             total,
             next_offset: (end > start && end < total).then_some(end),
-            entries: ids[start..end]
-                .iter()
-                .map(|&id| &self.entries[id])
+            entries: ids
+                .skip(start)
+                .take(end - start)
+                .map(|id| &self.entries[id])
                 .collect(),
         }
     }
@@ -306,7 +315,7 @@ impl Lexicon {
         let Some(root) = self.node_for(mode, key) else {
             return Vec::new();
         };
-        self.rank(self.index.prefix(root).iter().copied(), limit)
+        self.rank(self.index.prefix(root), limit)
     }
 
     fn rank(&self, ids: impl IntoIterator<Item = usize>, limit: usize) -> Vec<&Entry> {
@@ -352,7 +361,7 @@ impl Lexicon {
                     continue;
                 };
                 let mut best = dp[start].clone();
-                for &id in self.index.exact(node) {
+                for id in self.index.exact(node) {
                     let e = &self.entries[id];
                     let candidate = Path {
                         text: format!("{}{}", e.surface, tail.text),
@@ -407,6 +416,13 @@ mod tests {
         assert_eq!(loaded.index_binary(), index);
         assert_eq!(loaded.to_binary(), rows);
         assert_eq!(loaded.index_stats(), d.index_stats());
+        let owned = Lexicon::from_indexed_binary_owned(&rows, index.clone()).unwrap();
+        assert_eq!(owned.index_binary(), index);
+        assert_eq!(owned.index_stats(), loaded.index_stats());
+        assert_eq!(
+            owned.lookup_page(Mode::Pinyin, "ming", 1, 1).entries,
+            loaded.lookup_page(Mode::Pinyin, "ming", 1, 1).entries
+        );
         assert_eq!(
             loaded.lookup(Mode::Pinyin, "ming", 64),
             d.lookup(Mode::Pinyin, "ming", 64)
