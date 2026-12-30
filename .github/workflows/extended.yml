@@ -207,6 +207,8 @@ jobs:
           }
 
       - name: NAER pinned word-source normalization (explicit opt-in)
-        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[word-source]')
+        if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[word-source]') || contains(github.event.head_commit.message, '[context-source]'))
         shell: pwsh
+        env:
+          CONTEXT_SOURCE: ${{ contains(github.event.head_commit.message, '[context-source]') }}
         run: ./tools/ci/inspect-naer.ps1

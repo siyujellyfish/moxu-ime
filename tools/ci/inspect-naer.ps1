@@ -242,6 +242,65 @@ try {
     $process.WaitForExit()
     if ($process.ExitCode -ne 0) { throw 'Combined worker acceptance failed' }
     Write-Output "COMBINED_MEMORY sampled_peak_ws_bytes=$peakWS sampled_peak_private_bytes=$peakPrivate"
+    if ($env:CONTEXT_SOURCE -eq 'true') {
+        # First observation of a weekly-changing public corpus. The observed
+        # hashes bind this development run only; they are NOT release approval.
+        $archivePath = Join-Path $root 'cmn_sentences_detailed.tsv.bz2'
+        Get-PublicWorkbook 'https://downloads.tatoeba.org/exports/per_language/cmn/cmn_sentences_detailed.tsv.bz2' $archivePath
+        $compressedHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        Write-Output "CONTEXT_ARCHIVE bytes=$((Get-Item -LiteralPath $archivePath).Length) sha256=$compressedHash"
+        # 7-Zip is already installed on the Windows hosted runner. Stream
+        # stdout directly as bytes, never extract archive-supplied paths.
+        $seven = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+        if (!(Test-Path -LiteralPath $seven -PathType Leaf)) { throw '7-Zip unavailable' }
+        $info = [Diagnostics.ProcessStartInfo]::new()
+        $info.FileName = $seven
+        $info.UseShellExecute = $false
+        $info.RedirectStandardOutput = $true
+        $info.ArgumentList.Add('e')
+        $info.ArgumentList.Add('-so')
+        $info.ArgumentList.Add('-bd')
+        $info.ArgumentList.Add('-y')
+        $info.ArgumentList.Add($archivePath)
+        $corpus = Join-Path $root 'cmn.tsv'
+        $decoder = [Diagnostics.Process]::Start($info)
+        $deadline = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds(120))
+        $out = $null
+        try {
+            $out = [IO.File]::Open($corpus, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+            $buffer = [byte[]]::new(65536)
+            $total = 0L
+            while (($count = $decoder.StandardOutput.BaseStream.ReadAsync($buffer, 0, $buffer.Length, $deadline.Token).GetAwaiter().GetResult()) -gt 0) {
+                $total += $count
+                if ($total -gt 32MB) { throw 'Expanded corpus exceeds bound' }
+                $out.Write($buffer, 0, $count)
+            }
+            if (!$decoder.WaitForExit(5000) -or $decoder.ExitCode -ne 0 -or $total -eq 0) { throw 'Corpus decompression failed' }
+        } finally {
+            if ($null -ne $out) { $out.Dispose() }
+            if (!$decoder.HasExited) { $decoder.Kill(); $decoder.WaitForExit() }
+            $decoder.Dispose()
+            $deadline.Dispose()
+        }
+        $corpusHash = (Get-FileHash -LiteralPath $corpus -Algorithm SHA256).Hash.ToLowerInvariant()
+        Write-Output "CONTEXT_SOURCE bytes=$total sha256=$corpusHash license=CC-BY-2.0-FR approval=development-observation-only"
+        $prepared = Join-Path $root 'prepared'
+        cargo run --locked --release -p moxu-resources --bin prepare_corpus -- $corpus $corpusHash $pack $manifestHash $prepared
+        if ($LASTEXITCODE -ne 0) { throw 'Corpus preparation failed' }
+        $train = Join-Path $prepared 'train.tsv'
+        $held = Join-Path $prepared 'holdout.tsv'
+        $trainHash = (Get-FileHash -LiteralPath $train -Algorithm SHA256).Hash.ToLowerInvariant()
+        $heldHash = (Get-FileHash -LiteralPath $held -Algorithm SHA256).Hash.ToLowerInvariant()
+        $contextTable = Join-Path $root 'context.tsv'
+        cargo run --locked --release -p moxu-resources --bin compile_context -- $train $trainHash $contextTable
+        if ($LASTEXITCODE -ne 0) { throw 'Context compilation failed' }
+        $modelHash = (Get-FileHash -LiteralPath $contextTable -Algorithm SHA256).Hash.ToLowerInvariant()
+        $evaluationRegistry = Join-Path $root 'context-registry'
+        cargo run --locked --release -p moxu-resources --example context_holdout -- $catalog $catalogHash $pack $manifestHash $tsv $held $heldHash $contextTable $modelHash $evaluationRegistry
+        if ($LASTEXITCODE -ne 0) { throw 'Context holdout evaluation failed' }
+        Write-Output 'CONTEXT_MILESTONE: PASS (measurement only; source pin, attribution and language-quality review remain open)'
+    }
+
 
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
