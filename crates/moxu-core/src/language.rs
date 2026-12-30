@@ -277,7 +277,9 @@ pub(crate) fn decode_with<E>(
             .filter(|h| h.words > 1 && h.mask & 3 != 0 && masks.insert(h.mask))
             .map(|h| Decoded {
                 text: h.text,
-                score: h.score.saturating_sub(u64::from(word_cost) * (h.words - 1) as u64),
+                score: h
+                    .score
+                    .saturating_sub(u64::from(word_cost) * (h.words - 1) as u64),
                 mask: h.mask,
             })
             .collect(),

@@ -7,8 +7,9 @@ use moxu_core::{
     lexicon::Mode,
     phonetic::{parse_dachen, pinyin_key, ZhuyinLayout},
     snapshot::{
-        exact_keys, expand_related_symbols, needs_correction, query_exact, refine_exact_with_word_cost,
-        CandidateSet, CorrectionPlan, ExactQuery, ExactSource, Personalization, Refinement, Stamp,
+        exact_keys, expand_related_symbols, needs_correction, query_exact,
+        refine_exact_with_word_cost, CandidateSet, CorrectionPlan, ExactQuery, ExactSource,
+        Personalization, Refinement, Stamp,
     },
 };
 use std::{
@@ -373,7 +374,12 @@ impl ShardWorker {
 
     /// The resource owner explicitly supplies the matching score policy.
     /// Bind it into the snapshot identity as well as the approved pack.
-    pub fn with_words_and_cost(mut self, root: &Path, approved_words: Digest, word_cost: u32) -> io::Result<Self> {
+    pub fn with_words_and_cost(
+        mut self,
+        root: &Path,
+        approved_words: Digest,
+        word_cost: u32,
+    ) -> io::Result<Self> {
         if self.words.is_some() {
             return Err(invalid());
         }
