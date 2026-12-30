@@ -601,7 +601,9 @@ mod transport {
                     } else {
                         assert!(popup.backend().is_some());
                     }
-                    popup.fixture_queue_click_candidate(stamp, 0).ok_or("queue old column")?;
+                    popup
+                        .fixture_queue_click_candidate(stamp, 0)
+                        .ok_or("queue old column")?;
                     assert!(matches!(ui.key(old.token, Key::Right)?, Event::Changed(_)));
                     let active = ui.view();
                     assert_eq!(active.active_column(), 1);
@@ -615,7 +617,8 @@ mod transport {
                     assert!(popup.visible());
                     assert!(!ui.mouse_down(old.token, 0));
                     assert!(popup.fixture_post_drag_candidates(stamp, 0, 9).is_none());
-                    let intent = popup.fixture_post_click_candidate(stamp, total - 1)
+                    let intent = popup
+                        .fixture_post_click_candidate(stamp, total - 1)
                         .ok_or("expanded mouse intent")?;
                     assert_eq!(intent.stamp, stamp);
                     assert_eq!(intent.absolute_index, total - 1);
@@ -627,7 +630,8 @@ mod transport {
                         return Err("expanded presenter selection missing".into());
                     };
                     assert_eq!(selection.absolute_index, intent.absolute_index);
-                    let expected = set.page(set.stamp(), total as usize - 1, 1)
+                    let expected = set
+                        .page(set.stamp(), total as usize - 1, 1)
                         .ok_or("expected final row")?;
                     assert_eq!(&row.candidate, expected.items[0].candidate());
                     assert_eq!(row.dictionary_id, expected.items[0].dictionary_id());
