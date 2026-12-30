@@ -27,3 +27,5 @@ Windows runner evidence is not a real Win11 desktop result or a production langu
 - Original baseline scenarios must distinguish synthetic fixtures from real corpus ranking. Unihan coverage is not word accuracy. Actual CLDR alias data approval, calibrated frequency/accuracy, installer notices and target hardware remain open as appropriate to controlling gates.
 - Safe owned validated FST loader remains current. mmap/zero-copy is not delivered; explicit mapped backing, Windows fault isolation and memory measurement remain open. No weakened integrity checks or latency goal; no claim of P3.1 closure.
 - Full batch Gate and synchronization with main remain necessary. This handoff has no checkpoint trigger and does not advance the verified SHA or start a redundant CI job.
+
+52651970143 verified generation-scoped correction cache with T01–T05 (81 tests plus fixtures). Combined real-corpus worker milestone reuses the approved development digests from prior runs, verifies exact presence and English/privacy, and reports actual ranks and resource timing separately; pending evidence. No change to activation, quality or mmap requirements.

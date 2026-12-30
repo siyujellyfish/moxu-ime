@@ -201,6 +201,48 @@ try {
     cargo run --locked --release -p moxu-resources --example naer_pack_smoke -- $pack $manifestHash $tsv $registry
     if ($LASTEXITCODE -ne 0) { throw 'NAER verified pack lookup failed' }
     Write-Output 'NAER pinned source normalization and compilation: PASS (development staging only)'
+    # One combined milestone, reuse the already compiled word pack.
+    # Both derived digests were independently observed in prior successful runs.
+    if ($manifestHash -cne '58a73369bcd86c5144c94c655e30da2ea45bcfee3c415c977ba36acccde4e6eb') { throw 'Derived NAER manifest changed' }
+    $zip = Join-Path $root 'Unihan.zip'
+    Get-PublicWorkbook 'https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip' $zip
+    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'f7a48b2b545acfaa77b2d607ae28747404ce02baefee16396c5d2d7a8ef34b5e') { throw 'Unicode archive hash mismatch' }
+    # Exact archive hash checked before extracting the single required part.
+    $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+    $data = Join-Path $root 'Unihan_Readings.txt'
+    try {
+        $entry = $archive.GetEntry('Unihan_Readings.txt')
+        if ($null -eq $entry -or $entry.Length -gt 64MB) { throw 'Invalid readings entry' }
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $data)
+    } finally { $archive.Dispose() }
+    $sourceHash = (Get-FileHash -LiteralPath $data -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($sourceHash -cne '575e69c9ad85a4737a889a4f94cbd987042a90a1a6cc16dd3f4ed995c715b17c') { throw 'Unicode readings hash mismatch' }
+    $catalog = Join-Path $root 'catalog'
+    cargo run --locked --release -p moxu-resources --bin import_unihan -- $data $sourceHash unicode-17.0.0 Unicode-3.0 $catalog
+    if ($LASTEXITCODE -ne 0) { throw 'Unicode compile failed' }
+    $catalogHash = (Get-FileHash -LiteralPath (Join-Path $catalog 'catalog.mxu') -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($catalogHash -cne 'eebfdeabaaf2d6020a2045cd74038ab1e08b0cb5e8a1a79cbeea43b0764255ff') { throw 'Derived Unicode catalog changed' }
+    cargo build --locked --release -p moxu-resources --example combined_pack_smoke
+    if ($LASTEXITCODE -ne 0) { throw 'Combined worker build failed' }
+    $exe = (Resolve-Path 'target/release/examples/combined_pack_smoke.exe').Path
+    $combinedRegistry = Join-Path $root 'combined-registry'
+    $process = Start-Process -FilePath $exe -ArgumentList @(('"' + $catalog + '"'), $catalogHash, ('"' + $pack + '"'), $manifestHash, ('"' + $combinedRegistry + '"')) -NoNewWindow -PassThru
+    $peakWS = 0L
+    $peakPrivate = 0L
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while (!$process.HasExited) {
+        try {
+            $process.Refresh()
+            $peakWS = [Math]::Max($peakWS, $process.PeakWorkingSet64)
+            $peakPrivate = [Math]::Max($peakPrivate, $process.PrivateMemorySize64)
+        } catch { if (!$process.HasExited) { throw } }
+        if ($clock.Elapsed.TotalSeconds -gt 120) { $process.Kill(); $process.WaitForExit(); throw 'Combined worker timeout' }
+        Start-Sleep -Milliseconds 10
+    }
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) { throw 'Combined worker acceptance failed' }
+    Write-Output "COMBINED_MEMORY sampled_peak_ws_bytes=$peakWS sampled_peak_private_bytes=$peakPrivate"
+
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
 }
