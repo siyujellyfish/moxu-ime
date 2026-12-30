@@ -1,0 +1,198 @@
+//! Bind validated P2/S2 windows to A/C/D navigation without host I/O.
+use super::{
+    invalid,
+    snapshot_page::{Request, Row, Scope, Window},
+};
+use crate::Frame;
+use moxu_core::snapshot::Stamp;
+use moxu_ui_spike::{
+    navigation::{Action, Key, Navigation, Presentation, Selection, View},
+    Orientation,
+};
+use std::{
+    io,
+    num::{NonZeroU32, NonZeroU64},
+};
+
+fn scope(view: View) -> Option<Scope> {
+    Some(Scope {
+        session: view.token.session,
+        stamp: Stamp {
+            revision: NonZeroU64::new(view.token.revision)?,
+            generation: NonZeroU32::new(u32::try_from(view.token.generation).ok()?)?,
+        },
+        presentation: view.token.version,
+    })
+}
+
+/// Selection is a local intent, not authority to edit or learn. The
+/// service must reserve the exact candidate before any document mutation.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Event {
+    Ignored,
+    Changed(View),
+    Load(View),
+    Selected(Selection, Row),
+    Cancel,
+}
+
+pub struct Presenter {
+    nav: Navigation,
+    total: u32,
+    truncated: bool,
+    window: Option<Window>,
+    rows: Vec<Row>,
+    pending: Option<(u64, Request)>,
+    last_id: u64,
+}
+
+impl Presenter {
+    pub fn new(
+        token: Presentation,
+        total: u32,
+        truncated: bool,
+        orientation: Orientation,
+        configured_rows: u8,
+        expanded_columns: u8,
+    ) -> io::Result<Self> {
+        let nav = Navigation::new(token, total, orientation, configured_rows, expanded_columns)
+            .ok_or_else(invalid)?;
+        let mut this = Self {
+            nav,
+            total,
+            truncated,
+            window: None,
+            rows: Vec::new(),
+            pending: None,
+            last_id: 0,
+        };
+        this.load(this.nav.view())?;
+        Ok(this)
+    }
+
+    pub fn view(&self) -> View {
+        self.nav.view()
+    }
+
+    /// Never expose a partial window to the renderer or hit test.
+    pub fn visible(&self) -> Option<(View, &[Row])> {
+        self.nav.ready().then_some((self.nav.view(), self.rows.as_slice()))
+    }
+
+    pub fn invalidate(&mut self) {
+        self.nav.invalidate();
+        self.window = None;
+        self.pending = None;
+        self.rows.clear();
+    }
+
+    fn load(&mut self, view: View) -> io::Result<()> {
+        self.rows.clear();
+        self.pending = None;
+        self.window = Some(
+            Window::new(
+                scope(view).ok_or_else(invalid)?,
+                view.offset,
+                view.count,
+                self.total,
+                self.truncated,
+            )
+            .ok_or_else(invalid)?,
+        );
+        Ok(())
+    }
+
+    /// IDs must also be monotonic across presenters on the connection.
+    /// Worker owns actual transport submission and absolute deadlines.
+    pub fn request(&mut self, id: u64) -> io::Result<Option<Frame>> {
+        if self.pending.is_some() {
+            return Ok(None);
+        }
+        let Some(request) = self.window.as_ref().and_then(Window::next_request) else {
+            return Ok(None);
+        };
+        if id <= self.last_id {
+            self.invalidate();
+            return Err(invalid());
+        }
+        let frame = request.encode(id)?;
+        self.last_id = id;
+        self.pending = Some((id, request));
+        Ok(Some(frame))
+    }
+
+    /// Only deliver after connection and deadline validation by Worker.
+    /// An unexpected reply invalidates the entire presentation.
+    pub fn accept(&mut self, frame: &Frame) -> io::Result<bool> {
+        let result = self.accept_inner(frame);
+        if result.is_err() {
+            self.invalidate();
+        }
+        result
+    }
+
+    fn accept_inner(&mut self, frame: &Frame) -> io::Result<bool> {
+        let (id, request) = self.pending.take().ok_or_else(invalid)?;
+        let window = self.window.as_mut().ok_or_else(invalid)?;
+        window.append(frame, id, request)?;
+        if window.next_request().is_some() {
+            return Ok(false);
+        }
+        let rows = self
+            .window
+            .take()
+            .and_then(Window::finish)
+            .ok_or_else(invalid)?;
+        let view = self.nav.view();
+        if scope(view) != Some(request.scope)
+            || rows.len() != view.count as usize
+            || !self.nav.publish(view)
+        {
+            return Err(invalid());
+        }
+        self.rows = rows;
+        Ok(true)
+    }
+
+    fn apply(&mut self, action: Action) -> io::Result<Event> {
+        match action {
+            Action::Ignored => Ok(Event::Ignored),
+            Action::Changed(view) => Ok(Event::Changed(view)),
+            Action::Load(view) => {
+                // Escape can replace an unfinished D window. The caller
+                // must abandon/drain the old transport transaction first.
+                if self.load(view).is_err() {
+                    self.invalidate();
+                    return Err(invalid());
+                }
+                Ok(Event::Load(view))
+            }
+            Action::Selected(selection) => {
+                let view = self.nav.view();
+                let row = selection.absolute_index.checked_sub(view.offset).and_then(|index| {
+                    std::mem::take(&mut self.rows).into_iter().nth(index as usize)
+                });
+                self.invalidate();
+                Ok(Event::Selected(selection, row.ok_or_else(invalid)?))
+            }
+            Action::Cancel => {
+                self.invalidate();
+                Ok(Event::Cancel)
+            }
+        }
+    }
+
+    pub fn key(&mut self, token: Presentation, key: Key) -> io::Result<Event> {
+        let action = self.nav.key(token, key);
+        self.apply(action)
+    }
+
+    pub fn mouse_down(&mut self, token: Presentation, absolute_index: u32) -> bool {
+        self.nav.mouse_down(token, absolute_index)
+    }
+
+    pub fn mouse_up(&mut self, token: Presentation, absolute_index: u32) -> io::Result<Event> {
+        let action = self.nav.mouse_up(token, absolute_index);
+        self.apply(action)
+    }
+}

@@ -3,6 +3,8 @@ use crate::{Frame, MAX_PAYLOAD};
 use moxu_core::input::{Candidate, Engine, InputMode, Origin};
 use std::{collections::BTreeSet, io};
 
+#[cfg(windows)]
+pub mod presentation;
 pub mod snapshot_page;
 
 const MAX_RAW: usize = 64;
@@ -292,6 +294,84 @@ mod tests {
             ..scope
         };
         assert!(snapshot_page::reply(&first.encode(1).unwrap(), stale_scope, &set).is_err());
+        #[cfg(windows)]
+        {
+            use moxu_ui_spike::{
+                navigation::{Key, Presentation},
+                Orientation,
+            };
+            use presentation::{Event, Presenter};
+            let token = Presentation {
+                session: 9,
+                revision: set.stamp().revision.get(),
+                generation: u64::from(set.stamp().generation.get()),
+                settings_revision: 1,
+                version: 20,
+            };
+            let mut ui = Presenter::new(
+                token,
+                expected.total as u32,
+                expected.truncated,
+                Orientation::Horizontal,
+                9,
+                3,
+            )
+            .unwrap();
+            let mut id = 100;
+            let fill = |ui: &mut Presenter, id: &mut u64| {
+                while let Some(frame) = ui.request(*id).unwrap() {
+                    let request = snapshot_page::Request::decode(&frame).unwrap();
+                    let reply = snapshot_page::reply(&frame, request.scope, &set).unwrap();
+                    let ready = ui.accept(&reply).unwrap();
+                    assert_eq!(ui.visible().is_some(), ready);
+                    *id += 1;
+                }
+            };
+            assert!(ui.visible().is_none());
+            assert_eq!(ui.key(token, Key::Digit(1)).unwrap(), Event::Ignored);
+            fill(&mut ui, &mut id);
+            assert_eq!(ui.visible().unwrap().1.len(), 9);
+            assert!(matches!(ui.key(token, Key::Down).unwrap(), Event::Load(_)));
+            assert!(ui.visible().is_none());
+            assert_eq!(ui.key(token, Key::Confirm).unwrap(), Event::Ignored);
+            fill(&mut ui, &mut id);
+            assert_eq!(ui.visible().unwrap().1.len(), 27);
+            let expanded = ui.view().token;
+            assert!(ui.mouse_down(expanded, 0));
+            assert!(matches!(
+                ui.key(expanded, Key::Right).unwrap(),
+                Event::Changed(_)
+            ));
+            assert_eq!(ui.mouse_up(expanded, 0).unwrap(), Event::Ignored);
+            let active = ui.view().token;
+            let Event::Selected(selection, row) = ui.key(active, Key::Digit(2)).unwrap()
+            else {
+                panic!("active column selection");
+            };
+            assert_eq!(selection.absolute_index, 10);
+            let item = set.page(set.stamp(), 10, 1).unwrap();
+            assert_eq!(&row.candidate, item.items[0].candidate());
+            assert_eq!(row.dictionary_id, item.items[0].dictionary_id());
+            assert!(ui.visible().is_none());
+            assert_eq!(ui.key(active, Key::Confirm).unwrap(), Event::Ignored);
+
+            let mut bad = Presenter::new(
+                token,
+                expected.total as u32,
+                expected.truncated,
+                Orientation::Vertical,
+                9,
+                3,
+            )
+            .unwrap();
+            let frame = bad.request(id).unwrap().unwrap();
+            let request = snapshot_page::Request::decode(&frame).unwrap();
+            let mut reply = snapshot_page::reply(&frame, request.scope, &set).unwrap();
+            reply.request_id += 1;
+            assert!(bad.accept(&reply).is_err());
+            assert!(bad.visible().is_none());
+            assert!(bad.request(id + 1).unwrap().is_none());
+        }
         for n in 0..response.payload.len() {
             let truncated = Frame {
                 kind: 2,
