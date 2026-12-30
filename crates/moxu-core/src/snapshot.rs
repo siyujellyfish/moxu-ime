@@ -1018,6 +1018,60 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(page.items[33].candidate().surface, "ripu");
+
+        // Original sentence scenario on the shared resource-scored snapshot
+        // path, not merely the legacy single-lexicon DAG. These deliberately
+        // synthetic weights test the mechanism, not real-corpus accuracy.
+        let lexicon = Lexicon::from_tsv(
+            "pinyin\ttian\t天\t800\npinyin\tyu\t語\t800\npinyin\tyu\t雨\t700\npinyin\tlu\t錄\t800\npinyin\tlu\t路\t700\npinyin\thua\t滑\t800\n",
+        )
+        .unwrap();
+        let source = ExactSource {
+            generation,
+            lexicon: &lexicon,
+            personalization: None,
+        };
+        let stamp = Stamp {
+            generation,
+            revision: revision(5),
+        };
+        let english = BTreeSet::new();
+        let context = Context::default();
+        let baseline = ContextModel::default();
+        let model = ContextModel::from_tsv("天\t雨\t300\n雨\t路\t300\n路\t滑\t300").unwrap();
+        for (model, expected) in [(&baseline, "天語錄滑"), (&model, "天雨路滑")] {
+            let sources = [ExactSource {
+                generation,
+                lexicon: &lexicon,
+                personalization: None,
+            }];
+            let mut set = query_exact(ExactQuery {
+                stamp,
+                raw: "tianyuluhua",
+                mode: InputMode::Pinyin,
+                layout: &layout,
+                eligibility: Eligibility::Allowed,
+                sources: &sources,
+            })
+            .unwrap();
+            assert!(refine_exact_with_word_cost(
+                &mut set,
+                Refinement {
+                    mode: InputMode::Pinyin,
+                    layout: &layout,
+                    english: &english,
+                    model,
+                    context: &context,
+                },
+                1028,
+                |mode, key| source.beam_postings_with_limit(mode, key, 8),
+            )
+            .unwrap());
+            let page = set.page(stamp, 0, 9).unwrap();
+            assert_eq!(page.items[0].candidate().surface, expected);
+            assert!(page.items[0].dictionary_id().is_none());
+            assert_eq!(page.items.last().unwrap().candidate().surface, "tianyuluhua");
+        }
     }
 
     #[test]
