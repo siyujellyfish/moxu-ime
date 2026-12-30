@@ -16,255 +16,20 @@ mod transport {
     use moxu_ui_spike::{Backend, Model, Orientation, Popup, RenderPolicy, Stamp};
     use std::{
         fs::OpenOptions,
-        io::{self, Read, Write},
+        io::{self, Write},
         os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
-        process::{Child, Command},
+        process::Command,
         sync::{
             atomic::{AtomicBool, Ordering},
             mpsc, Arc,
         },
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
+    use moxu_ipc_spike::server::{current_sid, AnyResult, ChildGuard, Pipe, NORMAL};
     use windows::Win32::{
-        Foundation::{
-            CloseHandle, LocalFree, ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING,
-            ERROR_NO_DATA, ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, HLOCAL, POINT,
-            RECT, WAIT_OBJECT_0, WAIT_TIMEOUT,
-        },
-        Security::{
-            Authorization::{
-                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-            },
-            GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-            TOKEN_USER,
-        },
-        Storage::FileSystem::{
-            ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
-            PIPE_ACCESS_DUPLEX,
-        },
-        System::{
-            Pipes::{
-                ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId,
-                GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-                PIPE_TYPE_BYTE, PIPE_WAIT,
-            },
-            Threading::{CreateEventW, GetCurrentProcess, OpenProcessToken, WaitForSingleObject},
-            IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
-        },
+        Foundation::{HANDLE, POINT, RECT},
+        System::Pipes::GetNamedPipeServerProcessId,
     };
-    use windows_core::{Error, HRESULT, PCWSTR, PWSTR};
-
-    type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
-    const NORMAL: Duration = Duration::from_secs(3);
-
-    struct Owned(HANDLE);
-    impl Drop for Owned {
-        fn drop(&mut self) {
-            let _ = unsafe { CloseHandle(self.0) };
-        }
-    }
-    struct ChildGuard(Child);
-    impl Drop for ChildGuard {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    fn win_io(error: Error) -> io::Error {
-        let code = error.code();
-        if [
-            ERROR_BROKEN_PIPE.0,
-            ERROR_NO_DATA.0,
-            ERROR_PIPE_NOT_CONNECTED.0,
-        ]
-        .iter()
-        .any(|v| code == HRESULT::from_win32(*v))
-        {
-            return io::Error::new(io::ErrorKind::BrokenPipe, error);
-        }
-        io::Error::other(error)
-    }
-    fn timeout() -> io::Error {
-        io::Error::new(io::ErrorKind::TimedOut, "pipe deadline exceeded")
-    }
-    fn wait_ms(deadline: Instant) -> io::Result<u32> {
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or_else(timeout)?;
-        Ok(remaining.as_millis().max(1).min(u32::MAX as u128 - 1) as u32)
-    }
-
-    fn current_sid() -> AnyResult<String> {
-        unsafe {
-            let mut token = HANDLE::default();
-            OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
-            let token = Owned(token);
-            let mut bytes = 0;
-            let error = GetTokenInformation(token.0, TokenUser, None, 0, &mut bytes).unwrap_err();
-            if error.code() != HRESULT::from_win32(ERROR_INSUFFICIENT_BUFFER.0)
-                || bytes < std::mem::size_of::<TOKEN_USER>() as u32
-                || bytes > 65_536
-            {
-                return Err(error.into());
-            }
-            let unit = std::mem::size_of::<usize>();
-            let mut buffer = vec![0usize; (bytes as usize).div_ceil(unit)];
-            GetTokenInformation(
-                token.0,
-                TokenUser,
-                Some(buffer.as_mut_ptr().cast()),
-                bytes,
-                &mut bytes,
-            )?;
-            let user = &*buffer.as_ptr().cast::<TOKEN_USER>();
-            let mut sid = PWSTR::null();
-            ConvertSidToStringSidW(user.User.Sid, &mut sid)?;
-            let text = sid.to_string();
-            let _ = LocalFree(Some(HLOCAL(sid.0.cast())));
-            Ok(text?)
-        }
-    }
-
-    struct Pipe {
-        handle: Owned,
-        deadline: Instant,
-    }
-    impl Pipe {
-        fn create(name: &str, sid: &str) -> AnyResult<Self> {
-            let sddl: Vec<u16> = format!("D:P(A;;GA;;;{sid})")
-                .encode_utf16()
-                .chain(Some(0))
-                .collect();
-            let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-            unsafe {
-                let mut descriptor = PSECURITY_DESCRIPTOR::default();
-                ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                    PCWSTR(sddl.as_ptr()),
-                    1,
-                    &mut descriptor,
-                    None,
-                )?;
-                let attrs = SECURITY_ATTRIBUTES {
-                    nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-                    lpSecurityDescriptor: descriptor.0,
-                    bInheritHandle: false.into(),
-                };
-                let h = CreateNamedPipeW(
-                    PCWSTR(name.as_ptr()),
-                    PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                    1,
-                    8192,
-                    8192,
-                    0,
-                    Some(&attrs),
-                );
-                let err = if h.is_invalid() {
-                    Some(Error::from_thread())
-                } else {
-                    None
-                };
-                let _ = LocalFree(Some(HLOCAL(descriptor.0)));
-                if let Some(err) = err {
-                    return Err(err.into());
-                }
-                Ok(Self {
-                    handle: Owned(h),
-                    deadline: Instant::now() + NORMAL,
-                })
-            }
-        }
-
-        // The event and OVERLAPPED remain alive until the kernel operation has completed,
-        // including after CancelIoEx. Never free the caller's buffer on a pending operation.
-        fn op(
-            &self,
-            connect: bool,
-            start: impl FnOnce(*mut OVERLAPPED) -> windows_core::Result<()>,
-        ) -> io::Result<usize> {
-            wait_ms(self.deadline)?;
-            let event =
-                Owned(unsafe { CreateEventW(None, true, false, PCWSTR::null()) }.map_err(win_io)?);
-            let mut ov = OVERLAPPED {
-                hEvent: event.0,
-                ..Default::default()
-            };
-            match start(&mut ov) {
-                Ok(()) => {}
-                Err(error)
-                    if connect && error.code() == HRESULT::from_win32(ERROR_PIPE_CONNECTED.0) =>
-                {
-                    return Ok(0)
-                }
-                Err(error) if error.code() == HRESULT::from_win32(ERROR_IO_PENDING.0) => {
-                    let status = unsafe {
-                        WaitForSingleObject(event.0, wait_ms(self.deadline).unwrap_or(0))
-                    };
-                    if status != WAIT_OBJECT_0 {
-                        let wait_error = if status == WAIT_TIMEOUT {
-                            timeout()
-                        } else {
-                            win_io(Error::from_thread())
-                        };
-                        unsafe {
-                            let _ = CancelIoEx(self.handle.0, Some(&ov));
-                            let mut ignored = 0;
-                            // Cancellation can race completion; drain either way.
-                            let _ = GetOverlappedResult(self.handle.0, &ov, &mut ignored, true);
-                        }
-                        return Err(wait_error);
-                    }
-                }
-                Err(error) => return Err(win_io(error)),
-            }
-            let mut transferred = 0;
-            unsafe { GetOverlappedResult(self.handle.0, &ov, &mut transferred, false) }
-                .map_err(win_io)?;
-            Ok(transferred as usize)
-        }
-        fn connect(&self) -> io::Result<()> {
-            self.op(true, |ov| unsafe {
-                ConnectNamedPipe(self.handle.0, Some(ov))
-            })?;
-            Ok(())
-        }
-        fn verify_client(&self, expected: u32) -> AnyResult<()> {
-            let mut actual = 0;
-            unsafe {
-                GetNamedPipeClientProcessId(self.handle.0, &mut actual)?;
-            }
-            if actual != expected {
-                return Err("unexpected test client PID".into());
-            }
-            Ok(())
-        }
-        fn reset_deadline(&mut self, duration: Duration) {
-            self.deadline = Instant::now() + duration;
-        }
-    }
-    impl Read for Pipe {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if buf.is_empty() {
-                return Ok(0);
-            }
-            self.op(false, |ov| unsafe {
-                ReadFile(self.handle.0, Some(buf), None, Some(ov))
-            })
-        }
-    }
-    impl Write for Pipe {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            if buf.is_empty() {
-                return Ok(0);
-            }
-            self.op(false, |ov| unsafe {
-                WriteFile(self.handle.0, Some(buf), None, Some(ov))
-            })
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
 
     fn worker_client(mode: &str, endpoint: &str, server_pid: u32) -> AnyResult<()> {
         let mut client = Client::open(endpoint, server_pid)?;
@@ -901,102 +666,10 @@ mod transport {
             if args.next().is_some() {
                 return Err("unexpected argument".into());
             }
-            let sid = current_sid()?;
-            let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-            let name = format!(r"\\.\pipe\MoXu-spike-{}-{stamp}", std::process::id());
-            let mut pipe = Pipe::create(&name, &sid)?;
-            let mut child = ChildGuard(
-                Command::new(executable)
-                    .arg("bridge")
-                    .arg(&name)
-                    .arg(std::process::id().to_string())
-                    .spawn()?,
+            return moxu_ipc_spike::bridge_fixture::run(
+                std::path::Path::new(&executable),
+                |_| Ok(()),
             );
-            pipe.connect()?;
-            pipe.verify_client(child.0.id())?;
-            // Both sides use the original synthetic fixture. The service
-            // holds the immutable set and its real dictionary identity.
-            use moxu_core::{input::Eligibility, snapshot::VersionedEngine};
-            use moxu_ipc_spike::query::{snapshot_page, snapshot_service};
-            let lex = Lexicon::from_tsv(include_str!("../../../resources/fixtures/lexicon.tsv"))?;
-            let generation = std::num::NonZeroU32::new(7).unwrap();
-            let engine = VersionedEngine::from_lexicon(generation, lex, &[]);
-            let mut session = snapshot_service::Session::new(1, generation)?;
-            pipe.reset_deadline(NORMAL);
-            let request = Frame::read_from(&mut pipe)?;
-            let begin = snapshot_service::Begin::decode(&request)?;
-            assert_eq!(request.request_id, 4);
-            assert_eq!(begin.raw, "ming");
-            assert_eq!(begin.mode, InputMode::Pinyin);
-            let initial = session.dispatch(&request, Eligibility::Allowed, |q| {
-                Ok(engine.query(q.scope.stamp.revision, &q.raw, q.mode))
-            })?;
-            std::thread::sleep(Duration::from_millis(150));
-            initial.write_to(&mut pipe)?;
-            pipe.reset_deadline(NORMAL);
-            let request = Frame::read_from(&mut pipe)?;
-            let page = snapshot_page::Request::decode(&request)?;
-            assert_eq!(request.request_id, 5);
-            assert_eq!(page.scope, begin.scope);
-            session
-                .dispatch(&request, Eligibility::Allowed, |_| {
-                    panic!("paging re-queried engine")
-                })?
-                .write_to(&mut pipe)?;
-            pipe.reset_deadline(NORMAL);
-            let request = Frame::read_from(&mut pipe)?;
-            let choice = snapshot_service::Choice::decode(&request)?;
-            assert_eq!(request.request_id, 6);
-            assert_eq!(choice.scope, page.scope);
-            assert_eq!(choice.index, 1);
-            let (reservation, event) = session.control(&request, Eligibility::Allowed)?;
-            assert!(event.is_none());
-            assert_eq!(
-                selection::Receipt::accept(&reservation, 6, 6)?,
-                selection::Receipt::Reserved
-            );
-            pipe.deadline = pipe.deadline.min(
-                session
-                    .pending_deadline()
-                    .ok_or("missing reservation deadline")?,
-            );
-            std::thread::sleep(Duration::from_millis(150));
-            reservation.write_to(&mut pipe)?;
-            pipe.reset_deadline(NORMAL);
-            pipe.deadline = pipe.deadline.min(
-                session
-                    .pending_deadline()
-                    .ok_or("missing reservation deadline")?,
-            );
-            let request = Frame::read_from(&mut pipe)?;
-            assert_eq!(request.request_id, 7);
-            let ack = selection::Ack::decode(&request)?;
-            assert_eq!(ack.selection_id, 6);
-            assert_eq!(ack.outcome, selection::Outcome::Applied);
-            let (recorded, event) = session.control(&request, Eligibility::Allowed)?;
-            assert_eq!(
-                selection::Receipt::accept(&recorded, 7, 6)?,
-                selection::Receipt::Recorded
-            );
-            let confirmed = event.ok_or("missing confirmed reservation")?;
-            assert_eq!(confirmed.outcome, selection::Outcome::Applied);
-            assert_eq!(confirmed.reservation.stamp(), begin.scope.stamp);
-            assert_eq!(confirmed.reservation.item().candidate().surface, "名");
-            let expected = engine.query(begin.scope.stamp.revision, &begin.raw, begin.mode);
-            let expected = expected
-                .page(begin.scope.stamp, 1, 1)
-                .ok_or("expected row")?;
-            assert!(confirmed.reservation.item().dictionary_id().is_some());
-            assert_eq!(
-                confirmed.reservation.item().dictionary_id(),
-                expected.items[0].dictionary_id()
-            );
-            assert!(session.pending_deadline().is_none());
-            session.revoke();
-            recorded.write_to(&mut pipe)?;
-            assert!(child.0.wait()?.success());
-            println!("Verified child TSF fixture completed actual document commit and Applied wire receipt: PASS");
-            return Ok(());
         }
         if mode != "server" {
             return client(
@@ -1063,7 +736,7 @@ mod transport {
                     for _ in 0..16 {
                         pipe.reset_deadline(NORMAL);
                         if let Some(deadline) = service.pending_deadline() {
-                            pipe.deadline = pipe.deadline.min(deadline);
+                            pipe.cap_deadline(deadline);
                         }
                         let request = Frame::read_from(&mut pipe)?;
                         assert_eq!(request.request_id, expected_id);
@@ -1092,7 +765,7 @@ mod transport {
                             })?
                         };
                         if let Some(deadline) = service.pending_deadline() {
-                            pipe.deadline = pipe.deadline.min(deadline);
+                            pipe.cap_deadline(deadline);
                         }
                         response.write_to(&mut pipe)?;
                         if confirmed {
@@ -1112,9 +785,9 @@ mod transport {
                 session.page(&q, &lex)?.write_to(&mut pipe)?;
                 let choice = Frame::read_from(&mut pipe)?;
                 let response = session.control(&choice)?;
-                pipe.deadline = session
+                pipe.cap_deadline(session
                     .pending_deadline()
-                    .ok_or("missing reservation deadline")?;
+                    .ok_or("missing reservation deadline")?);
                 response.write_to(&mut pipe)?;
                 let result = Frame::read_from(&mut pipe);
                 assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
@@ -1129,7 +802,7 @@ mod transport {
                 for id in 1..=7 {
                     pipe.reset_deadline(NORMAL);
                     if let Some(deadline) = session.pending_deadline() {
-                        pipe.deadline = pipe.deadline.min(deadline);
+                        pipe.cap_deadline(deadline);
                     }
                     let request = Frame::read_from(&mut pipe)?;
                     if request.request_id != id {
@@ -1141,7 +814,7 @@ mod transport {
                         session.control(&request)?
                     };
                     if let Some(deadline) = session.pending_deadline() {
-                        pipe.deadline = pipe.deadline.min(deadline);
+                        pipe.cap_deadline(deadline);
                     }
                     response.write_to(&mut pipe)?;
                 }

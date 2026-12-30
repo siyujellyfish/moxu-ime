@@ -61,7 +61,10 @@ try {
             Invoke-Fixture 'spikes/ipc/target/release/moxu-ipc-spike.exe' @('server') 60000
         }
         $hostFixture = (Resolve-Path -LiteralPath 'target/release/examples/tsf_composition_smoke.exe').Path
-        Invoke-Fixture 'spikes/ipc/target/release/moxu-ipc-spike.exe' @('server-bridge', ('"' + $hostFixture + '"')) 60000
+        # Replace (do not duplicate) the previous host bridge invocation.
+        # The same authenticated TSF fixture now consumes its reservation in SQLite.
+        Invoke-Cargo @('build','--manifest-path','spikes/learning/Cargo.toml','--example','host_bridge','--release','--locked')
+        Invoke-Fixture 'spikes/learning/target/release/examples/host_bridge.exe' @(('"' + $hostFixture + '"')) 60000
     }
     Write-Output 'Windows local subsystem regression: PASS'
 } finally {
