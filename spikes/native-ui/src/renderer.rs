@@ -123,7 +123,9 @@ impl Resources {
             DWRITE_MEASURING_MODE_NATURAL,
         );
         for (index, item) in model.items.iter().enumerate() {
-            let cell = model.cell(client, header_px, index as u32).ok_or_else(fail)?;
+            let cell = model
+                .cell(client, header_px, index as u32)
+                .ok_or_else(fail)?;
             let rect = D2D_RECT_F {
                 left: cell.left as f32 * dip_per_pixel + 4.0,
                 top: cell.top as f32 * dip_per_pixel + 2.0,

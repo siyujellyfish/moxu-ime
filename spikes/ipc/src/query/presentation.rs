@@ -94,7 +94,10 @@ impl Presenter {
             request_id,
             offset: view.offset,
         };
-        let surfaces: Vec<_> = rows.iter().map(|row| row.candidate.surface.clone()).collect();
+        let surfaces: Vec<_> = rows
+            .iter()
+            .map(|row| row.candidate.surface.clone())
+            .collect();
         moxu_ui_spike::Model::from_view(stamp, self.total, &surfaces, view)
             .map(Some)
             .map_err(|_| invalid())

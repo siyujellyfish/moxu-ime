@@ -159,8 +159,12 @@ impl Model {
             || !(1..=9).contains(&view.rows)
             || !(1..=4).contains(&view.columns)
             || view.selected < view.offset
-            || view.offset.checked_add(view.count).is_none_or(|end| view.selected >= end)
-            || (view.expanded && view.count.div_ceil(u32::from(view.rows)) != u32::from(view.columns))
+            || view
+                .offset
+                .checked_add(view.count)
+                .is_none_or(|end| view.selected >= end)
+            || (view.expanded
+                && view.count.div_ceil(u32::from(view.rows)) != u32::from(view.columns))
             || (!view.expanded && (view.columns != 1 || view.count > u32::from(view.rows)))
         {
             return Err(fail());
@@ -203,18 +207,21 @@ impl Model {
             .iter()
             .enumerate()
             .map(|(i, s)| {
-                let number = view.map_or(Some((i + 1) as u8), |v| v.number(stamp.offset + i as u32));
+                let number =
+                    view.map_or(Some((i + 1) as u8), |v| v.number(stamp.offset + i as u32));
                 number.map_or_else(|| format!("  {s}"), |n| format!("{n} {s}"))
             })
             .collect::<Vec<_>>();
         let mut text = format!("{header}\n");
         for (i, item) in items.iter().enumerate() {
             if i > 0 {
-                text.push_str(if view.is_some_and(|v| v.expanded) || orientation == Orientation::Vertical {
-                    "\n"
-                } else {
-                    "    "
-                });
+                text.push_str(
+                    if view.is_some_and(|v| v.expanded) || orientation == Orientation::Vertical {
+                        "\n"
+                    } else {
+                        "    "
+                    },
+                );
             }
             text.push_str(item);
         }
@@ -261,8 +268,10 @@ impl Model {
         }
         (0..self.count).find(|&index| {
             self.cell(client, header, index).is_some_and(|cell| {
-                point.x >= cell.left && point.x < cell.right
-                    && point.y >= cell.top && point.y < cell.bottom
+                point.x >= cell.left
+                    && point.x < cell.right
+                    && point.y >= cell.top
+                    && point.y < cell.bottom
             })
         })
     }
@@ -405,9 +414,7 @@ unsafe extern "system" fn window_proc(
             let index = if let Some(model) = model {
                 if GetClientRect(hwnd, &mut client).is_ok() {
                     let dpi = GetDpiForWindow(hwnd);
-                    scale_dip(24, dpi).and_then(|header| {
-                        model.hit_test(client, point, header)
-                    })
+                    scale_dip(24, dpi).and_then(|header| model.hit_test(client, point, header))
                 } else {
                     None
                 }
@@ -446,9 +453,7 @@ unsafe extern "system" fn window_proc(
             let released = if let Some(model) = model {
                 if GetClientRect(hwnd, &mut client).is_ok() {
                     let dpi = GetDpiForWindow(hwnd);
-                    scale_dip(24, dpi).and_then(|header| {
-                        model.hit_test(client, point, header)
-                    })
+                    scale_dip(24, dpi).and_then(|header| model.hit_test(client, point, header))
                 } else {
                     None
                 }
@@ -509,7 +514,9 @@ unsafe extern "system" fn window_proc(
                 if GetClientRect(hwnd, &mut rect).is_ok() {
                     let model = ACTIVE_MODEL.with(|active| active.borrow().clone());
                     if let Some(model) = model {
-                        let selected = SELECTED_INDEX.with(Cell::get).or_else(|| model.initial_selection());
+                        let selected = SELECTED_INDEX
+                            .with(Cell::get)
+                            .or_else(|| model.initial_selection());
                         backend = RENDERER
                             .try_with(|r| {
                                 r.try_borrow_mut().ok().and_then(|mut renderer| {
@@ -678,7 +685,10 @@ impl Popup {
             return Err(fail());
         }
         let (width_dip, height_dip) = if let Some(view) = model.view.filter(|view| view.expanded) {
-            (180 * i32::from(view.columns), 40 + 32 * i32::from(view.rows))
+            (
+                180 * i32::from(view.columns),
+                40 + 32 * i32::from(view.rows),
+            )
         } else {
             match model.orientation {
                 Orientation::Horizontal => (640, 120),
@@ -697,8 +707,14 @@ impl Popup {
             } else {
                 (1, view.count as i32)
             };
-            let min_width = scale_dip(48, dpi).ok_or_else(fail)?.checked_mul(columns).ok_or_else(fail)?;
-            let min_height = scale_dip(24, dpi).ok_or_else(fail)?.checked_mul(rows + 1).ok_or_else(fail)?;
+            let min_width = scale_dip(48, dpi)
+                .ok_or_else(fail)?
+                .checked_mul(columns)
+                .ok_or_else(fail)?;
+            let min_height = scale_dip(24, dpi)
+                .ok_or_else(fail)?
+                .checked_mul(rows + 1)
+                .ok_or_else(fail)?;
             if placement.rect.right - placement.rect.left < min_width
                 || placement.rect.bottom - placement.rect.top < min_height
             {
@@ -1195,7 +1211,12 @@ mod tests {
         assert_eq!(model.initial_selection(), Some(8));
         assert_eq!(model.items[0], "  候選0");
         assert_eq!(model.items[8], "2 候選8");
-        let client = RECT { left: 0, top: 0, right: 400, bottom: 234 };
+        let client = RECT {
+            left: 0,
+            top: 0,
+            right: 400,
+            bottom: 234,
+        };
         let cell = model.cell(client, 24, 8).unwrap();
         assert_eq!(cell.left, 200);
         assert_eq!(cell.top, 54);
@@ -1203,7 +1224,10 @@ mod tests {
         assert!(Model::from_view(Stamp { offset: 1, ..stamp }, 20, &surfaces, active).is_err());
         let tail = navigation::View { count: 9, ..active };
         let tail_model = Model::from_view(stamp, 9, &surfaces[..9], tail).unwrap();
-        assert_eq!(tail_model.hit_test(client, POINT { x: 201, y: 100 }, 24), None);
+        assert_eq!(
+            tail_model.hit_test(client, POINT { x: 201, y: 100 }, 24),
+            None
+        );
         assert!(matches!(
             vertical.key(active.token, Key::Digit(2)),
             Action::Selected(selection) if selection.absolute_index == 8
