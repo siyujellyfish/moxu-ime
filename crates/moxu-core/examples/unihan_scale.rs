@@ -116,6 +116,13 @@ fn compile(source: &str, output: &str) -> Result<(), Box<dyn std::error::Error>>
         }
     }
     File::create(output)?.write_all(&binary)?;
+    let index = lex.index_binary();
+    let indexed = Lexicon::from_indexed_binary(&binary, &index)?;
+    if !lex.entries().eq(indexed.entries()) || lex.index_stats() != indexed.index_stats() {
+        return Err("precompiled index mismatch".into());
+    }
+    File::create(format!("{output}.mxf"))?.write_all(&index)?;
+    println!("precompiled_index_bytes={}", index.len());
     println!("source_records={total} regional_pairs={regional} unsupported={skipped} normalized={} rows={} binary_bytes={} compile_verify_ms={}",total-skipped,rows.len(),binary.len(),start.elapsed().as_millis());
     Ok(())
 }
@@ -147,9 +154,15 @@ fn benchmark(path: &str) -> Result<(), Box<dyn std::error::Error>> {
     File::open(path)?
         .take(MAX_RESOURCE_BYTES as u64 + 1)
         .read_to_end(&mut binary)?;
-    let lex = Lexicon::from_binary(&binary)?;
+    let mut index = Vec::new();
+    File::open(format!("{path}.mxf"))?
+        .take(moxu_core::lexicon::MAX_INDEX_BYTES as u64 + 1)
+        .read_to_end(&mut index)?;
+    let lex = Lexicon::from_indexed_binary(&binary, &index)?;
+    drop(index);
     drop(binary);
     println!("load_us={}", start.elapsed().as_micros());
+    println!("fst_index={:?}", lex.index_stats());
     let mut groups = BTreeMap::<String, usize>::new();
     for e in lex.entries() {
         *groups.entry(e.key.clone()).or_default() += 1;

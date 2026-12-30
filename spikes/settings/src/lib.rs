@@ -27,6 +27,33 @@ pub enum Orientation {
     Horizontal,
     Vertical,
 }
+/// A/C are persistent orientation preferences; expanded D is transient UI state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Density {
+    #[default]
+    Standard,
+    Compact,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HintLevel {
+    Off,
+    #[default]
+    Basic,
+    Full,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -35,6 +62,15 @@ pub struct Settings {
     pub orientation: Orientation,
     pub page_size: u8,
     pub font_size: u8,
+    #[serde(default)]
+    pub theme: Theme,
+    #[serde(default)]
+    pub density: Density,
+    #[serde(default)]
+    pub hints: HintLevel,
+    /// None follows the system accent; an explicit color is #RRGGBB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
     pub learning: bool,
     pub translation: bool,
 }
@@ -46,6 +82,10 @@ impl Default for Settings {
             orientation: Orientation::Horizontal,
             page_size: 9,
             font_size: 18,
+            theme: Theme::System,
+            density: Density::Standard,
+            hints: HintLevel::Basic,
+            accent: None,
             learning: false,
             translation: false,
         }
@@ -76,7 +116,21 @@ impl Settings {
         if !(1..=16).contains(&settings.page_size) || !(12..=36).contains(&settings.font_size) {
             return Err(LoadError::Range);
         }
+        if settings.accent.as_ref().is_some_and(|color| {
+            color.len() != 7
+                || !color.starts_with('#')
+                || !color.as_bytes()[1..].iter().all(u8::is_ascii_hexdigit)
+        }) {
+            return Err(LoadError::Invalid);
+        }
         Ok(settings)
+    }
+
+    /// A single numbered column never exposes keys above 9. Preserve the
+    /// configured value (including old 10–16 settings); the presenter
+    /// must paginate the complete candidate list using this effective size.
+    pub fn numbered_rows(&self) -> u8 {
+        self.page_size.min(9)
     }
 }
 
@@ -168,6 +222,11 @@ mod tests {
             VALID.replace("font_size = 18", "font_size = 99"),
             VALID.replace("auto", "unknown"),
             format!("{VALID}\ntelemetry = true"),
+            format!("{VALID}\ntheme = \"unknown\""),
+            format!("{VALID}\ndensity = \"expanded\""),
+            format!("{VALID}\nhints = \"verbose\""),
+            format!("{VALID}\naccent = \"#12345G\""),
+            format!("{VALID}\naccent = \"#12345678\""),
             format!("{VALID}\npage_size = 8"),
             "schema = 1".into(),
         ] {
@@ -196,6 +255,24 @@ mod tests {
         assert_eq!(before.settings.orientation, Orientation::Horizontal);
         assert_eq!(before.revision, 1);
         assert!(!store.reload_bytes(updated.as_bytes()).unwrap());
+
+        let appearance = format!(
+            "{}\ntheme = \"dark\"\ndensity = \"compact\"\nhints = \"off\"\naccent = \"#4779B8\"",
+            VALID.replace("page_size = 9", "page_size = 16")
+        );
+        assert!(store.reload_bytes(appearance.as_bytes()).unwrap());
+        let current = store.snapshot().unwrap();
+        assert_eq!(current.settings.page_size, 16);
+        assert_eq!(current.settings.numbered_rows(), 9);
+        assert_eq!(current.settings.theme, Theme::Dark);
+        assert_eq!(current.settings.density, Density::Compact);
+        assert_eq!(current.settings.hints, HintLevel::Off);
+        assert_eq!(current.settings.accent.as_deref(), Some("#4779B8"));
+        assert_eq!(next.settings.hints, HintLevel::Basic);
+        assert_eq!(
+            Settings::parse(toml::to_string(&current.settings).unwrap().as_bytes()).unwrap(),
+            current.settings
+        );
     }
 
     #[test]

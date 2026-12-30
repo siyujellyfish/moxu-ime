@@ -1,9 +1,13 @@
-//! Bounded deterministic dictionary compiler and byte-trie feasibility prototype.
-//! Not the final mmap/FST format or statistical language model.
-use std::collections::{BTreeMap, BTreeSet};
+//! Bounded deterministic dictionary compiler and minimal FST index.
+//! MXD1 remains the canonical row format; MXF1 stores the validated FST index.
+use crate::fst::{Cursor, Index};
+use std::collections::BTreeSet;
+
+pub use crate::fst::IndexStats;
 
 const MAGIC: &[u8; 4] = b"MXD1";
 pub const MAX_RESOURCE_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ROWS: usize = 100_000;
 const MAX_NODES: usize = 250_000;
 const MAX_KEY: usize = 256;
@@ -62,27 +66,19 @@ impl std::error::Error for InvalidResource {}
 
 type Result<T> = std::result::Result<T, InvalidResource>;
 
-#[derive(Default)]
-struct Node {
-    edges: BTreeMap<u8, usize>,
-    entries: Vec<usize>,
-}
-
 pub struct Lexicon {
     entries: Vec<Entry>,
-    nodes: Vec<Node>,
-    roots: BTreeMap<Mode, usize>,
+    index: Index,
 }
 
 impl Lexicon {
-    fn new(mut entries: Vec<Entry>) -> Result<Self> {
+    fn validate_rows(entries: &[Entry]) -> Result<()> {
         if entries.len() > MAX_ROWS {
             return Err(InvalidResource);
         }
-        entries.sort();
         let mut seen = BTreeSet::new();
         let mut bytes = 8usize;
-        for entry in &entries {
+        for entry in entries {
             if entry.key.is_empty()
                 || entry.key.len() > MAX_KEY
                 || entry.surface.is_empty()
@@ -99,42 +95,20 @@ impl Lexicon {
                 return Err(InvalidResource);
             }
         }
-        let mut nodes: Vec<Node> = Vec::new();
-        let mut roots = BTreeMap::new();
-        for (idx, entry) in entries.iter().enumerate() {
-            let mut node = *roots.entry(entry.mode).or_insert_with(|| {
-                nodes.push(Node::default());
-                nodes.len() - 1
-            });
-            for &byte in entry.key.as_bytes() {
-                if let Some(&next) = nodes[node].edges.get(&byte) {
-                    node = next;
-                } else {
-                    if nodes.len() >= MAX_NODES {
-                        return Err(InvalidResource);
-                    }
-                    let next = nodes.len();
-                    nodes.push(Node::default());
-                    nodes[node].edges.insert(byte, next);
-                    node = next;
-                }
-            }
-            nodes[node].entries.push(idx);
-        }
-        // Rank exact-key groups once, at load time; paging then only slices IDs.
-        for node in &mut nodes {
-            node.entries.sort_unstable_by(|&a, &b| {
-                entries[b]
-                    .score
-                    .cmp(&entries[a].score)
-                    .then_with(|| entries[a].surface.cmp(&entries[b].surface))
-            });
-        }
-        Ok(Self {
-            entries,
-            nodes,
-            roots,
-        })
+        Ok(())
+    }
+
+    fn new(mut entries: Vec<Entry>) -> Result<Self> {
+        entries.sort();
+        Self::validate_rows(&entries)?;
+        // One extra unified root relative to the old per-mode trie limit.
+        let index = Index::build(&entries, MAX_NODES + 1)?;
+        Ok(Self { entries, index })
+    }
+
+    /// Structural index counts, not heap or working-set measurements.
+    pub fn index_stats(&self) -> IndexStats {
+        self.index.stats()
     }
 
     pub fn from_tsv(tsv: &str) -> Result<Self> {
@@ -188,7 +162,35 @@ impl Lexicon {
         out
     }
 
-    pub fn from_binary(mut bytes: &[u8]) -> Result<Self> {
+    pub fn from_binary(bytes: &[u8]) -> Result<Self> {
+        Self::new(Self::decode_rows(bytes)?)
+    }
+
+    pub fn index_binary(&self) -> Vec<u8> {
+        self.index.encode()
+    }
+
+    /// Load canonical rows and a precompiled index, without building a trie.
+    pub fn from_indexed_binary(rows: &[u8], index: &[u8]) -> Result<Self> {
+        if index.len() > MAX_INDEX_BYTES {
+            return Err(InvalidResource);
+        }
+        Self::from_indexed_binary_owned(rows, index.to_vec())
+    }
+
+    /// Consume private, verified MXF1 bytes without duplicating the image.
+    /// Structural validation is identical to the borrowed entrypoint.
+    pub fn from_indexed_binary_owned(rows: &[u8], index: Vec<u8>) -> Result<Self> {
+        if index.len() > MAX_INDEX_BYTES {
+            return Err(InvalidResource);
+        }
+        let entries = Self::decode_rows(rows)?;
+        Self::validate_rows(&entries)?;
+        let index = Index::decode_owned(index, &entries, MAX_NODES + 1)?;
+        Ok(Self { entries, index })
+    }
+
+    fn decode_rows(mut bytes: &[u8]) -> Result<Vec<Entry>> {
         fn take<'a>(bytes: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
             if n > bytes.len() {
                 return Err(InvalidResource);
@@ -245,7 +247,7 @@ impl Lexicon {
         if !bytes.is_empty() {
             return Err(InvalidResource);
         }
-        Self::new(entries)
+        Ok(entries)
     }
 
     /// Iterate validated rows for offline index construction, not a keystroke scan.
@@ -262,26 +264,21 @@ impl Lexicon {
             .and_then(|index| u32::try_from(index + 1).ok())
     }
 
-    fn node_for(&self, mode: Mode, key: &str) -> Option<usize> {
+    fn node_for(&self, mode: Mode, key: &str) -> Option<Cursor> {
         if key.len() > MAX_KEY {
             return None;
         }
-        let mut node = *self.roots.get(&mode)?;
-        for byte in key.bytes() {
-            node = *self.nodes[node].edges.get(&byte)?;
-        }
-        Some(node)
+        self.index.find(mode, key)
     }
 
     pub fn lookup(&self, mode: Mode, key: &str, limit: usize) -> Vec<&Entry> {
         let Some(node) = self.node_for(mode, key) else {
             return Vec::new();
         };
-        self.nodes[node]
-            .entries
-            .iter()
+        self.index
+            .exact(node)
             .take(limit.min(MAX_RESULTS))
-            .map(|&id| &self.entries[id])
+            .map(|id| &self.entries[id])
             .collect()
     }
 
@@ -296,16 +293,17 @@ impl Lexicon {
                 entries: Vec::new(),
             };
         };
-        let ids = &self.nodes[node].entries;
+        let ids = self.index.exact(node);
         let total = ids.len();
         let start = offset.min(total);
         let end = start.saturating_add(limit.min(MAX_RESULTS)).min(total);
         Page {
             total,
             next_offset: (end > start && end < total).then_some(end),
-            entries: ids[start..end]
-                .iter()
-                .map(|&id| &self.entries[id])
+            entries: ids
+                .skip(start)
+                .take(end - start)
+                .map(|id| &self.entries[id])
                 .collect(),
         }
     }
@@ -317,13 +315,7 @@ impl Lexicon {
         let Some(root) = self.node_for(mode, key) else {
             return Vec::new();
         };
-        let mut stack = vec![root];
-        let mut ids = Vec::new();
-        while let Some(node) = stack.pop() {
-            ids.extend(self.nodes[node].entries.iter().copied());
-            stack.extend(self.nodes[node].edges.values().copied());
-        }
-        self.rank(ids, limit)
+        self.rank(self.index.prefix(root), limit)
     }
 
     fn rank(&self, ids: impl IntoIterator<Item = usize>, limit: usize) -> Vec<&Entry> {
@@ -349,7 +341,7 @@ impl Lexicon {
         {
             return None;
         }
-        let root = *self.roots.get(&mode)?;
+        let root = self.index.mode(mode)?;
         let n = raw.len();
         let mut dp: Vec<Option<Path>> = vec![None; n + 1];
         dp[n] = Some(Path {
@@ -360,7 +352,7 @@ impl Lexicon {
         for start in (0..n).rev() {
             let mut node = root;
             for (offset, byte) in raw.as_bytes()[start..].iter().enumerate() {
-                let Some(&next) = self.nodes[node].edges.get(byte) else {
+                let Some(next) = self.index.step(node, *byte) else {
                     break;
                 };
                 node = next;
@@ -369,7 +361,7 @@ impl Lexicon {
                     continue;
                 };
                 let mut best = dp[start].clone();
-                for &id in &self.nodes[node].entries {
+                for id in self.index.exact(node) {
                     let e = &self.entries[id];
                     let candidate = Path {
                         text: format!("{}{}", e.surface, tail.text),
@@ -414,6 +406,85 @@ impl Path {
 mod tests {
     use super::*;
     const FIXTURE: &str = include_str!("../../../resources/fixtures/lexicon.tsv");
+
+    #[test]
+    fn precompiled_index_roundtrip_and_rejection() {
+        let d = Lexicon::from_tsv(FIXTURE).unwrap();
+        let rows = d.to_binary();
+        let index = d.index_binary();
+        let loaded = Lexicon::from_indexed_binary(&rows, &index).unwrap();
+        assert_eq!(loaded.index_binary(), index);
+        assert_eq!(loaded.to_binary(), rows);
+        assert_eq!(loaded.index_stats(), d.index_stats());
+        let owned = Lexicon::from_indexed_binary_owned(&rows, index.clone()).unwrap();
+        assert_eq!(owned.index_binary(), index);
+        assert_eq!(owned.index_stats(), loaded.index_stats());
+        assert_eq!(
+            owned.lookup_page(Mode::Pinyin, "ming", 1, 1).entries,
+            loaded.lookup_page(Mode::Pinyin, "ming", 1, 1).entries
+        );
+        assert_eq!(
+            loaded.lookup(Mode::Pinyin, "ming", 64),
+            d.lookup(Mode::Pinyin, "ming", 64)
+        );
+        assert_eq!(
+            loaded.prefix(Mode::Pinyin, "m", 64),
+            d.prefix(Mode::Pinyin, "m", 64)
+        );
+        for n in 0..index.len() {
+            assert!(Lexicon::from_indexed_binary(&rows, &index[..n]).is_err());
+        }
+        let mut bad = index.clone();
+        bad[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(Lexicon::from_indexed_binary(&rows, &bad).is_err());
+        let mut bad = index.clone();
+        let end = bad.len();
+        bad[end - 4..].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(Lexicon::from_indexed_binary(&rows, &bad).is_err());
+        let other = Lexicon::from_tsv("pinyin\tother\t甲\t1").unwrap();
+        assert!(Lexicon::from_indexed_binary(&other.to_binary(), &index).is_err());
+        let empty = Lexicon::from_tsv("").unwrap();
+        assert!(Lexicon::from_indexed_binary(&empty.to_binary(), &empty.index_binary()).is_ok());
+    }
+
+    #[test]
+    fn minimized_suffixes_preserve_mode_prefix_and_posting_identity() {
+        let d = Lexicon::from_tsv(
+            "pinyin\tab\t乙\t2\npinyin\tab\t甲\t3\npinyin\tcb\t丙\t4\npinyin\ta\t丁\t1\npinyin\tcd\t戊\t2\nzhuyin\tab\t己\t7\nsymbol\t星星\t🌟\t5",
+        ).unwrap();
+        let stats = d.index_stats();
+        assert!(stats.states < stats.trie_nodes);
+        assert_eq!(stats.groups, 6);
+        assert_eq!(stats.postings, 7);
+        for mode in [Mode::Zhuyin, Mode::Pinyin, Mode::Translation, Mode::Symbol] {
+            for key in ["a", "ab", "c", "cb", "cd", "x", "星", "星星"] {
+                let mut expected: Vec<_> = d
+                    .entries()
+                    .filter(|e| e.mode == mode && e.key.starts_with(key))
+                    .collect();
+                expected.sort_unstable_by(|a, b| {
+                    b.score
+                        .cmp(&a.score)
+                        .then_with(|| a.surface.cmp(&b.surface))
+                        .then_with(|| a.key.cmp(&b.key))
+                });
+                assert_eq!(d.prefix(mode, key, 64), expected);
+                expected.retain(|e| e.key == key);
+                assert_eq!(d.lookup(mode, key, 64), expected);
+                assert_eq!(d.lookup_page(mode, key, 0, 64).entries, expected);
+            }
+        }
+        assert_eq!(d.best_path(Mode::Pinyin, "abcb").unwrap().text, "甲丙");
+        let rebuilt = Lexicon::from_binary(&d.to_binary()).unwrap();
+        assert_eq!(rebuilt.index_stats(), stats);
+        assert_eq!(
+            rebuilt.entry_id(rebuilt.lookup(Mode::Pinyin, "cb", 1)[0]),
+            d.entry_id(d.lookup(Mode::Pinyin, "cb", 1)[0])
+        );
+        let empty = Lexicon::from_tsv("").unwrap();
+        assert_eq!(empty.index_stats().groups, 0);
+        assert!(empty.lookup(Mode::Pinyin, "a", 1).is_empty());
+    }
 
     #[test]
     fn all_ranked_homophones_are_pageable() {

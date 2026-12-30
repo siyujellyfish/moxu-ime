@@ -1,9 +1,12 @@
 //! Platform-independent input-engine boundary.
 #![forbid(unsafe_code)]
 
+mod fst;
 pub mod input;
+pub mod language;
 pub mod lexicon;
 pub mod phonetic;
+pub mod snapshot;
 
 /// Product identifier shared by future adapters.
 pub const PRODUCT_NAME: &str = "MoXu IME";

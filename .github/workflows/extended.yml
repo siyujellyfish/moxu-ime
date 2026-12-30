@@ -3,8 +3,20 @@ on:
   schedule:
     - cron: '17 3 * * 1'
   workflow_dispatch:
+    inputs:
+      scope:
+        description: 'Full milestone or cumulative zone selection'
+        type: choice
+        options: [full, auto]
+        default: full
+  push:
+    branches: ['work/p3-*']
+    paths: ['docs/phase3/checkpoints/**']
 permissions:
   contents: read
+concurrency:
+  group: extended-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   extended:
     runs-on: windows-latest
@@ -38,6 +50,13 @@ jobs:
             git cat-file -e "$BASE^{commit}"
             git -c user.name=CI -c user.email=ci@example.invalid merge --no-edit --no-ff "$BASE"
           fi
+      - name: Classify cumulative validation scope
+        id: zones
+        shell: bash
+        env:
+          REQUESTED_SCOPE: ${{ github.event_name == 'push' && 'auto' || inputs.scope || 'full' }}
+          RESOURCE_SCALE: ${{ github.event_name == 'push' && contains(github.event.head_commit.message, '[resource-scale]') }}
+        run: bash tools/ci/classify-zones.sh
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: |
@@ -45,8 +64,156 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-rust-1.85.1-${{ hashFiles('**/Cargo.lock') }}
-      - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
-      - run: cargo test --workspace --release --locked
-      - run: cargo doc --workspace --no-deps --locked
+      - name: Check selected formatting before compilation
+        id: format
+        shell: pwsh
+        env:
+          FULL: ${{ steps.zones.outputs.full }}
+          CORE: ${{ steps.zones.outputs.core }}
+          RESOURCES: ${{ steps.zones.outputs.resources }}
+          LEARNING: ${{ steps.zones.outputs.learning }}
+          HOST_ZONE: ${{ steps.zones.outputs.host }}
+          SERVICE: ${{ steps.zones.outputs.service }}
+          UI: ${{ steps.zones.outputs.ui }}
+          TRANSLATION: ${{ steps.zones.outputs.translation }}
+        run: |
+          ./tools/ci/zone-validation.ps1 -Full:($env:FULL -eq 'true') -Core:($env:CORE -eq 'true') -Resources:($env:RESOURCES -eq 'true') -Learning:($env:LEARNING -eq 'true') -HostZone:($env:HOST_ZONE -eq 'true') -Service:($env:SERVICE -eq 'true') -UI:($env:UI -eq 'true') -Translation:($env:TRANSLATION -eq 'true') -FormatOnly
+      - name: Report canonical formatting on checkpoint failure
+        if: failure() && steps.format.outcome == 'failure' && github.event_name == 'push'
+        shell: bash
+        run: |
+          git diff --name-only -z -- '*.rs' | while IFS= read -r -d '' f; do
+            printf 'FMT_FILE_BEGIN %s\n' "$f"
+            base64 -w0 "$f"
+            printf '\nFMT_FILE_END\n'
+          done
+          exit 1
+      - if: steps.zones.outputs.full == 'true'
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - if: steps.zones.outputs.full == 'true'
+        run: cargo test --workspace --locked
+      - if: steps.zones.outputs.full == 'true'
+        run: cargo test --workspace --release --locked
+      - if: steps.zones.outputs.full == 'true'
+        run: cargo doc --workspace --no-deps --locked
+      - name: Validate selected zones
+        shell: pwsh
+        env:
+          FULL: ${{ steps.zones.outputs.full }}
+          CORE: ${{ steps.zones.outputs.core }}
+          RESOURCES: ${{ steps.zones.outputs.resources }}
+          LEARNING: ${{ steps.zones.outputs.learning }}
+          HOST_ZONE: ${{ steps.zones.outputs.host }}
+          SERVICE: ${{ steps.zones.outputs.service }}
+          UI: ${{ steps.zones.outputs.ui }}
+          TRANSLATION: ${{ steps.zones.outputs.translation }}
+        run: |
+          ./tools/ci/zone-validation.ps1 -Full:($env:FULL -eq 'true') -Core:($env:CORE -eq 'true') -Resources:($env:RESOURCES -eq 'true') -Learning:($env:LEARNING -eq 'true') -HostZone:($env:HOST_ZONE -eq 'true') -Service:($env:SERVICE -eq 'true') -UI:($env:UI -eq 'true') -Translation:($env:TRANSLATION -eq 'true')
+      - name: Offline resource compiler reproducibility
+        if: steps.zones.outputs.resources == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP ('moxu-resources-' + [guid]::NewGuid().ToString())
+          New-Item -ItemType Directory -Path $root | Out-Null
+          try {
+            $source = (Resolve-Path 'resources/fixtures/lexicon.tsv').Path
+            $a = Join-Path $root 'a'
+            $b = Join-Path $root 'b'
+            cargo run --locked --release -p moxu-resources --bin compile_resource -- $source $a fixture-1 original-fixture MIT
+            if ($LASTEXITCODE -ne 0) { throw 'First compilation failed' }
+            cargo run --locked --release -p moxu-resources --bin compile_resource -- $source $b fixture-1 original-fixture MIT
+            if ($LASTEXITCODE -ne 0) { throw 'Second compilation failed' }
+            $sha = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
+            $binary = (Get-FileHash -LiteralPath (Join-Path $a 'lexicon.mxd') -Algorithm SHA256).Hash.ToLowerInvariant()
+            $index = (Get-FileHash -LiteralPath (Join-Path $a 'lexicon.mxf') -Algorithm SHA256).Hash.ToLowerInvariant()
+            $manifest = Get-Content -LiteralPath (Join-Path $a 'manifest.mxr')
+            if ($manifest -cnotcontains ('source_sha256=' + $sha) -or $manifest -cnotcontains ('binary_sha256=' + $binary) -or $manifest -cnotcontains ('index_sha256=' + $index)) {
+              throw 'CNG manifest hash does not match independent file hash'
+            }
+            foreach ($name in @('manifest.mxr','lexicon.mxd','lexicon.mxf')) {
+              if ((Get-FileHash -LiteralPath (Join-Path $a $name)).Hash -ne (Get-FileHash -LiteralPath (Join-Path $b $name)).Hash) {
+                throw 'Non-deterministic output'
+              }
+            }
+            $exe = (Resolve-Path 'target/release/compile_resource.exe').Path
+            & $exe $source $a fixture-1 original-fixture MIT
+            if ($LASTEXITCODE -eq 0) { throw 'Existing output directory was accepted' }
+            if ((Get-FileHash -LiteralPath (Join-Path $a 'lexicon.mxd')).Hash.ToLowerInvariant() -ne $binary) {
+              throw 'Existing output changed'
+            }
+            $global:LASTEXITCODE = 0
+            Write-Output 'Offline resource compiler: independent SHA-256, deterministic build, no overwrite: PASS'
+          } finally {
+            Remove-Item -LiteralPath $root -Recurse -Force
+          }
+      - name: Pinned resource scale checkpoint (explicit opt-in)
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[resource-scale]')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tmp = Join-Path $env:RUNNER_TEMP ('moxu-scale-' + [guid]::NewGuid().ToString())
+          New-Item -ItemType Directory -Path $tmp | Out-Null
+          try {
+            $zip = Join-Path $tmp 'Unihan.zip'
+            Invoke-WebRequest https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip -OutFile $zip -TimeoutSec 120
+            if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne 'f7a48b2b545acfaa77b2d607ae28747404ce02baefee16396c5d2d7a8ef34b5e') { throw 'archive hash mismatch' }
+            Expand-Archive -LiteralPath $zip -DestinationPath $tmp
+            $data = Join-Path $tmp 'Unihan_Readings.txt'
+            if ((Get-FileHash -LiteralPath $data -Algorithm SHA256).Hash -ne '575e69c9ad85a4737a889a4f94cbd987042a90a1a6cc16dd3f4ed995c715b17c') { throw 'data hash mismatch' }
+            # Inspect the exact pinned source header; no automatic distribution approval.
+            Get-Content -LiteralPath $data -TotalCount 20 | ForEach-Object { Write-Output "SOURCE_HEADER: $_" }
+            cargo build -p moxu-resources --bin import_unihan --example unihan_catalog_scale --release --locked
+            if ($LASTEXITCODE -ne 0) { throw 'formal resource build failed' }
+            $stage = Join-Path $tmp 'formal'
+            $sourceHash = (Get-FileHash -LiteralPath $data -Algorithm SHA256).Hash.ToLowerInvariant()
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            & target/release/import_unihan.exe $data $sourceHash 'unicode-17.0.0' 'Unicode-3.0' $stage
+            if ($LASTEXITCODE -ne 0) { throw 'formal import failed' }
+            Write-Output "formal_compile_ms=$($clock.ElapsedMilliseconds)"
+            $catalogHash = (Get-FileHash -LiteralPath (Join-Path $stage 'catalog.mxu') -Algorithm SHA256).Hash.ToLowerInvariant()
+            $rows = 0L
+            foreach ($line in (Get-Content -LiteralPath (Join-Path $stage 'catalog.mxu') | Select-Object -Skip 3)) {
+              $fields = $line.Split("`t")
+              if ($fields.Length -ne 6) { throw 'invalid catalog row' }
+              $rows += [long]$fields[4]
+              $manifest = Join-Path (Join-Path $stage $fields[0]) 'manifest.mxr'
+              if ((Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash.ToLowerInvariant() -cne $fields[5]) { throw 'manifest hash mismatch' }
+            }
+            Write-Output "independent_catalog_sha256=$catalogHash catalog_rows=$rows"
+            $exe = (Resolve-Path 'target/release/examples/unihan_catalog_scale.exe').Path
+            $registry = Join-Path $tmp 'registry'
+            $p = Start-Process -FilePath $exe -ArgumentList @(('"' + $stage + '"'), $catalogHash, $sourceHash, ('"' + $registry + '"')) -NoNewWindow -PassThru
+            $peakWS = 0L
+            $peakPrivate = 0L
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            while (!$p.HasExited) {
+              try {
+                $p.Refresh()
+                $peakWS = [Math]::Max($peakWS, $p.PeakWorkingSet64)
+                $peakPrivate = [Math]::Max($peakPrivate, $p.PrivateMemorySize64)
+              } catch {
+                if (!$p.HasExited) { throw }
+              }
+              if ($clock.Elapsed.TotalSeconds -gt 120) { $p.Kill(); $p.WaitForExit(); throw 'benchmark timeout' }
+              Start-Sleep -Milliseconds 20
+            }
+            $p.WaitForExit()
+            if ($p.ExitCode -ne 0) { throw 'scale benchmark failed' }
+            Write-Output "benchmark_peak_ws_bytes=$peakWS sampled_peak_private_bytes=$peakPrivate"
+            Write-Output 'Pinned Unicode formal catalog scale regression: PASS'
+          } finally {
+            Remove-Item -LiteralPath $tmp -Recurse -Force
+          }
+
+      - name: NAER pinned word-source normalization (explicit opt-in)
+        if: github.event_name == 'push' && (contains(github.event.head_commit.message, '[word-source]') || contains(github.event.head_commit.message, '[context-source]'))
+        shell: pwsh
+        env:
+          CONTEXT_SOURCE: ${{ contains(github.event.head_commit.message, '[context-source]') }}
+        run: ./tools/ci/inspect-naer.ps1
+
+      - name: Unicode and CLDR symbol source (explicit opt-in)
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[symbol-source]')
+        shell: pwsh
+        run: ./tools/ci/inspect-symbols.ps1
