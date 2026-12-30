@@ -1201,37 +1201,59 @@ mod probe {
                     Ok(state.borrow().snapshot().revision == snap.revision
                         && lease.focused(manager, context)?)
                 };
-                let initial_id = request_id.checked_sub(1).ok_or_else(|| fail(E_UNEXPECTED))?;
+                let initial_id = request_id
+                    .checked_sub(1)
+                    .ok_or_else(|| fail(E_UNEXPECTED))?;
                 let response = exchange_fixture(
-                    manager, pipe, worker_stamp, wire(begin.encode(initial_id))?, validate,
+                    manager,
+                    pipe,
+                    worker_stamp,
+                    wire(begin.encode(initial_id))?,
+                    validate,
                 )?;
                 let meta = wire(begin.accept(&response, initial_id))?;
-                let lex = Lexicon::from_tsv(include_str!("../../../resources/fixtures/lexicon.tsv"))
-                    .map_err(|_| fail(E_UNEXPECTED))?;
+                let lex =
+                    Lexicon::from_tsv(include_str!("../../../resources/fixtures/lexicon.tsv"))
+                        .map_err(|_| fail(E_UNEXPECTED))?;
                 let oracle = VersionedEngine::from_lexicon(scope.stamp.generation, lex, &[]);
                 let expected = oracle.query(scope.stamp.revision, &begin.raw, begin.mode);
-                let local = expected.page(scope.stamp, 0, 16).ok_or_else(|| fail(E_UNEXPECTED))?;
-                if meta.total as usize != local.total || meta.truncated || local.truncated
+                let local = expected
+                    .page(scope.stamp, 0, 16)
+                    .ok_or_else(|| fail(E_UNEXPECTED))?;
+                if meta.total as usize != local.total
+                    || meta.truncated
+                    || local.truncated
                     || meta.rows.len() != 1
                     || &meta.rows[0].candidate != local.items[0].candidate()
                     || meta.rows[0].dictionary_id != local.items[0].dictionary_id()
                 {
                     return Err(fail(E_UNEXPECTED));
                 }
-                let q = snapshot_page::Request { scope, offset: 0, limit: 16 };
+                let q = snapshot_page::Request {
+                    scope,
+                    offset: 0,
+                    limit: 16,
+                };
                 let response = exchange_fixture(
-                    manager, pipe, worker_stamp, wire(q.encode(request_id))?, validate,
+                    manager,
+                    pipe,
+                    worker_stamp,
+                    wire(q.encode(request_id))?,
+                    validate,
                 )?;
                 let page = wire(snapshot_page::accept(&response, request_id, q))?;
-                if page.total != meta.total || page.truncated != meta.truncated
+                if page.total != meta.total
+                    || page.truncated != meta.truncated
                     || page.rows.len() != local.items.len()
                     || page.rows.len() != page.total as usize
                     || page.rows.iter().zip(local.items).any(|(a, b)| {
                         &a.candidate != b.candidate() || a.dictionary_id != b.dictionary_id()
                     })
-                    || page.rows.iter().enumerate().any(|(i, a)| {
-                        surfaces.get(i) != Some(&a.candidate.surface)
-                    })
+                    || page
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .any(|(i, a)| surfaces.get(i) != Some(&a.candidate.surface))
                 {
                     return Err(fail(E_UNEXPECTED));
                 }

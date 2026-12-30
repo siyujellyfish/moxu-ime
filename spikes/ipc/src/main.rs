@@ -938,7 +938,10 @@ mod transport {
             let page = snapshot_page::Request::decode(&request)?;
             assert_eq!(request.request_id, 5);
             assert_eq!(page.scope, begin.scope);
-            session.dispatch(&request, Eligibility::Allowed, |_| panic!("paging re-queried engine"))?
+            session
+                .dispatch(&request, Eligibility::Allowed, |_| {
+                    panic!("paging re-queried engine")
+                })?
                 .write_to(&mut pipe)?;
             pipe.reset_deadline(NORMAL);
             let request = Frame::read_from(&mut pipe)?;
@@ -953,13 +956,17 @@ mod transport {
                 selection::Receipt::Reserved
             );
             pipe.deadline = pipe.deadline.min(
-                session.pending_deadline().ok_or("missing reservation deadline")?,
+                session
+                    .pending_deadline()
+                    .ok_or("missing reservation deadline")?,
             );
             std::thread::sleep(Duration::from_millis(150));
             reservation.write_to(&mut pipe)?;
             pipe.reset_deadline(NORMAL);
             pipe.deadline = pipe.deadline.min(
-                session.pending_deadline().ok_or("missing reservation deadline")?,
+                session
+                    .pending_deadline()
+                    .ok_or("missing reservation deadline")?,
             );
             let request = Frame::read_from(&mut pipe)?;
             assert_eq!(request.request_id, 7);
@@ -976,9 +983,14 @@ mod transport {
             assert_eq!(confirmed.reservation.stamp(), begin.scope.stamp);
             assert_eq!(confirmed.reservation.item().candidate().surface, "名");
             let expected = engine.query(begin.scope.stamp.revision, &begin.raw, begin.mode);
-            let expected = expected.page(begin.scope.stamp, 1, 1).ok_or("expected row")?;
+            let expected = expected
+                .page(begin.scope.stamp, 1, 1)
+                .ok_or("expected row")?;
             assert!(confirmed.reservation.item().dictionary_id().is_some());
-            assert_eq!(confirmed.reservation.item().dictionary_id(), expected.items[0].dictionary_id());
+            assert_eq!(
+                confirmed.reservation.item().dictionary_id(),
+                expected.items[0].dictionary_id()
+            );
             assert!(session.pending_deadline().is_none());
             session.revoke();
             recorded.write_to(&mut pipe)?;
