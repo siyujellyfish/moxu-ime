@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn probe(exe: &Path, sid: Option<&str>, port: u16) -> String {
+fn probe(exe: &Path, sid: Option<&str>, mode: &str, port: u16) -> String {
     let context = Context {
         session: 1,
         revision: 2,
@@ -26,11 +26,9 @@ fn probe(exe: &Path, sid: Option<&str>, port: u16) -> String {
         focused: true,
         sensitivity: Sensitivity::Normal,
     };
-    let args = ["loopback-probe"];
+    let args = [mode];
     let mut process = match sid {
-        Some(sid) => {
-            Process::spawn_fixture_appcontainer(exe, &args, Direction::ZhEn, context, sid)
-        }
+        Some(sid) => Process::spawn_fixture_appcontainer(exe, &args, Direction::ZhEn, context, sid),
         None => Process::spawn_fixture(exe, &args, Direction::ZhEn, context),
     }
     .unwrap();
@@ -67,16 +65,22 @@ fn probe(exe: &Path, sid: Option<&str>, port: u16) -> String {
 fn appcontainer_loopback_positive_negative() {
     let exe = env::var("MOXU_PROBE_EXE").unwrap();
     let sid = env::var("MOXU_PROBE_SID").unwrap();
-    let listener = TcpListener::bind(([127, 0, 0, 1], 0)).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    assert_eq!(probe(Path::new(&exe), None, port), "connected");
-    let accepted = listener.accept().unwrap();
-    drop(accepted);
-    assert_eq!(probe(Path::new(&exe), Some(&sid), port), "access denied");
-    match listener.accept() {
-        Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-        _ => panic!("unexpected connection from isolated child"),
+    for (mode, address) in [("loopback-probe", "127.0.0.1:0"), ("loopback6-probe", "[::1]:0")] {
+        let listener = TcpListener::bind(address).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert_eq!(probe(Path::new(&exe), None, mode, port), "connected");
+        let accepted = listener.accept().unwrap();
+        drop(accepted);
+        assert_eq!(
+            probe(Path::new(&exe), Some(&sid), mode, port),
+            "access denied"
+        );
+        match listener.accept() {
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+            _ => panic!("unexpected connection from isolated child"),
+        }
+        println!("APPCONTAINER_NETWORK_PASS {mode} positive=true denied=true");
     }
-    println!("APPCONTAINER_PROBE_PASS positive=true denied=true token_sid=true reaped=true");
+    println!("APPCONTAINER_PROBE_PASS token_sid=true capabilities=0 reaped=true");
 }

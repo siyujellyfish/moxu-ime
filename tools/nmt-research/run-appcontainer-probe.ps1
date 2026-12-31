@@ -42,6 +42,9 @@ try {
     Copy-Item -LiteralPath (Join-Path $target 'debug/nmt-fixture.exe') -Destination $exe
     $sid = [MoxuProbeProfile]::Create($name)
     $created = $true
+    # Root traversal only; no inherited grant on the sibling build target.
+    & icacls $root /grant ("*" + $sid + ':(RX)')
+    if ($LASTEXITCODE -ne 0) { throw 'Probe root traversal grant failed' }
     & icacls $stage /grant ("*" + $sid + ':(OI)(CI)(RX)') /T
     if ($LASTEXITCODE -ne 0) { throw 'Fixture RX grant failed' }
     $env:MOXU_PROBE_EXE = $exe

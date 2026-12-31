@@ -21,7 +21,7 @@ use windows::Win32::{
     },
     Security::{
         Authorization::ConvertStringSidToSidW, EqualSid, GetTokenInformation,
-        TokenAppContainerSid, TokenIsAppContainer, PSID, SECURITY_ATTRIBUTES,
+        TokenAppContainerSid, TokenCapabilities, TokenIsAppContainer, PSID, SECURITY_ATTRIBUTES,
         SECURITY_CAPABILITIES, TOKEN_APPCONTAINER_INFORMATION, TOKEN_QUERY,
     },
     Storage::FileSystem::{
@@ -37,9 +37,9 @@ use windows::Win32::{
         Pipes::CreatePipe,
         Threading::{
             CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
-            InitializeProcThreadAttributeList, OpenProcessToken, UpdateProcThreadAttribute,
-            WaitForSingleObject,
-            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+            InitializeProcThreadAttributeList, OpenProcessToken, ResumeThread,
+            UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+            CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
             LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
             PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
             STARTF_USESTDHANDLES, STARTUPINFOEXW,
@@ -210,7 +210,37 @@ impl ProbeSid {
         // SAFETY: aligned initialized token information; the SID points into
         // storage, which remains live for EqualSid.
         let info = unsafe { &*storage.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>() };
-        unsafe { EqualSid(self.0, info.TokenAppContainer) }.map_err(win)
+        unsafe { EqualSid(self.0, info.TokenAppContainer) }.map_err(win)?;
+
+        // TOKEN_GROUPS starts with a DWORD GroupCount, followed by aligned
+        // SID_AND_ATTRIBUTES entries. Inspect only the count, not pointers.
+        let mut bytes = 0;
+        let _ = unsafe {
+            GetTokenInformation(handle(&token), TokenCapabilities, None, 0, &mut bytes)
+        };
+        if bytes < size_of::<u32>() as u32 || bytes > 65536 {
+            return Err(invalid());
+        }
+        let mut groups = vec![0_usize; (bytes as usize).div_ceil(size_of::<usize>())];
+        unsafe {
+            GetTokenInformation(
+                handle(&token),
+                TokenCapabilities,
+                Some(groups.as_mut_ptr().cast()),
+                bytes,
+                &mut length,
+            )
+        }
+        .map_err(win)?;
+        if length < size_of::<u32>() as u32 || length > bytes {
+            return Err(invalid());
+        }
+        // SAFETY: word-aligned initialized storage; at least a DWORD returned.
+        let count = unsafe { *groups.as_ptr().cast::<u32>() };
+        if count != 0 {
+            return Err(invalid());
+        }
+        Ok(())
     }
 }
 
@@ -390,6 +420,11 @@ impl JobChild {
         startup.StartupInfo.hStdOutput = inherited[1];
         startup.StartupInfo.hStdError = inherited[2];
         startup.lpAttributeList = attributes.ptr;
+        let mut flags =
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW;
+        if sid.is_some() {
+            flags |= CREATE_SUSPENDED;
+        }
         let mut info = PROCESS_INFORMATION::default();
         // SAFETY: explicit absolute application, writable UTF-16 command,
         // terminated environment/cwd, live attributes and owned stdio handles.
@@ -401,7 +436,7 @@ impl JobChild {
                 None,
                 None,
                 true,
-                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+                flags,
                 Some(environment.as_ptr().cast()),
                 PCWSTR(cwd.as_ptr()),
                 &startup.StartupInfo,
@@ -410,13 +445,20 @@ impl JobChild {
         }
         .map_err(win)?;
         let process = unsafe { own(info.hProcess) };
-        drop(unsafe { own(info.hThread) });
+        let initial_thread = unsafe { own(info.hThread) };
         if let Some(sid) = &sid {
             if let Err(error) = sid.verify_token(handle(&process)) {
                 let _ = unsafe { TerminateJobObject(handle(&job), 1) };
                 return Err(error);
             }
+            // Resume only after the suspended child's exact token checks.
+            // A previous suspend count other than one is not an accepted launch.
+            if unsafe { ResumeThread(handle(&initial_thread)) } != 1 {
+                let _ = unsafe { TerminateJobObject(handle(&job), 1) };
+                return Err(invalid());
+            }
         }
+        drop(initial_thread);
         drop(attributes);
         drop(child_input);
         drop(child_output);

@@ -46,3 +46,6 @@ Exact f36ecd8 Extended run 52965731910 / job 163989227100 succeeded: classifier 
 
 ## M8 one-shot scorer release selection
 52988142646 / 164063676723 exact 1817d1a9b120c886cfb5770d9f6d2d6bdb520a7b2d43e0242a9b16a74940998b: full scope success fmt/Clippy/Debug+Release/docs/zones/reproducibility. Advance baseline to that exact ancestor. Native 52988672648 failed historical cross-host parity only; verified 16 successful workers, 280/280 paired outputs, native 80/80, lower peak commit and warm WS all eight pairs. Adopt W16+move+release as development profile, not production approval. Full evidence archived; no new branch/PR, no lowered gate.
+
+## M8 AppContainer probe checkpoint
+2027-01-01: 53019972855 at 798f2426ce1fc508837ac0ed414c665eacaa2c1a0a77a31e4f6e0f8aaf52ab35 all zones success; baseline advanced to exact ancestor. Native 53019972916 selected build completed verified transport and memory; historical parity still failure, evidence saved. Include prior staged AppContainer launcher and new suspended token/capability check, IPv4/IPv6 paired loopback test, explicit [nmt-appcontainer] opt-in in existing Extended. Only disposable fixture, no model fetch, no global policy change, no full network isolation claim. Strict format/Clippy/locked/Windows regression unchanged; explicit probe must actually pass before claiming loopback denial. No new PR/workflow.

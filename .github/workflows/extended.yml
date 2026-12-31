@@ -217,3 +217,8 @@ jobs:
         if: github.event_name == 'push' && contains(github.event.head_commit.message, '[symbol-source]')
         shell: pwsh
         run: ./tools/ci/inspect-symbols.ps1
+
+      - name: NMT AppContainer loopback isolation (explicit opt-in)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/work/p3-translation' && contains(github.event.head_commit.message, '[nmt-appcontainer]')
+        shell: pwsh
+        run: ./tools/nmt-research/run-appcontainer-probe.ps1
