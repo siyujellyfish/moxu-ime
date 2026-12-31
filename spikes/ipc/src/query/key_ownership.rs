@@ -112,13 +112,7 @@ impl Ownership {
     /// Pure preview for OnTestKeyDown and fresh evaluation at OnKeyDown.
     /// None means untranslated/denied semantic intent. The owner must
     /// revoke before calling this on focus or privacy loss.
-    pub fn down(
-        &self,
-        epoch: u64,
-        vk: u32,
-        flags: u32,
-        intent: Option<(Press, Route)>,
-    ) -> Down {
+    pub fn down(&self, epoch: u64, vk: u32, flags: u32, intent: Option<(Press, Route)>) -> Down {
         if self.epoch != Some(epoch) {
             return Down::Host;
         }
