@@ -110,7 +110,9 @@ if ($TuneAllocator) {
                 $env:MOXU_NATIVE_DIRECTION = $direction
                 $env:MOXU_NATIVE_REFERENCE = Join-Path $Root "$engine-$direction.stdout"
                 try {
+                    if (Test-Path Env:MOXU_NATIVE_APPCONTAINER_SID) { throw 'Unexpected native isolation setting' }
                     Checked cargo @('test','--manifest-path','spikes/ipc/Cargo.toml','--locked','--test','nmt_native','--','--ignored','--nocapture')
+                    & (Join-Path $PSScriptRoot '../../tools/nmt-research/run-native-appcontainer.ps1') -Root $Root
                 } finally {
                     foreach ($key in @('MOXU_NATIVE_EXE','MOXU_NATIVE_MODELS','MOXU_NATIVE_EXE_BYTES','MOXU_NATIVE_DLL_BYTES','MOXU_NATIVE_EXE_SHA256','MOXU_NATIVE_DLL_SHA256','MOXU_NATIVE_DIRECTION','MOXU_NATIVE_REFERENCE')) {
                         Remove-Item "Env:$key" -ErrorAction SilentlyContinue

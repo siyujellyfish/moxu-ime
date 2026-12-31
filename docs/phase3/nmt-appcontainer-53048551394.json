@@ -1,0 +1,24 @@
+{
+  "run": 53048551394,
+  "job": 164265047900,
+  "head": "9171447e6bdb9d252bf951e2592925b9c673a91bb22d8642bf6d0c2345d1a0d5",
+  "conclusion": "success",
+  "scope": "synthetic dual-stack loopback and environment, not full network sandbox or native worker",
+  "lines": [
+    "full=true",
+    "test denied_launch_and_cancel_stalled_request ... ok",
+    "test one_owner_blocks_replacement_until_reap_and_uses_fresh_generation ... ok",
+    "test ready_result_expires_and_direction_change_retires ... ok",
+    "test ready_result_revoked_before_publication_and_never_replayed ... ok",
+    "Selected Windows zones: PASS",
+    "APPCONTAINER_WFP_PARSER_PASS v4=true v6=true",
+    "APPCONTAINER_ENV_PASS token_sid=true capabilities=0 reaped=true",
+    "APPCONTAINER_NETWORK_OBSERVED family=v4 port=64153 outcome=timeout controls=2",
+    "APPCONTAINER_NETWORK_OBSERVED family=v6 port=64158 outcome=timeout controls=2",
+    "APPCONTAINER_OBSERVATIONS_COMPLETE",
+    "APPCONTAINER_NETWORK_PASS v4 proof=wfp-appcontainer-loopback controls=2",
+    "APPCONTAINER_NETWORK_PASS v6 proof=wfp-appcontainer-loopback controls=2",
+    "APPCONTAINER_PROBE_PASS token_sid=true capabilities=0 reaped=true environment=true",
+    "APPCONTAINER_PROFILE_DELETED"
+  ]
+}
