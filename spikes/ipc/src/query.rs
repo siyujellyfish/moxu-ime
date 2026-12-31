@@ -14,6 +14,8 @@ pub mod key_policy;
 pub mod keyboard;
 #[cfg(windows)]
 pub mod presentation;
+#[cfg(windows)]
+pub mod settings_binding;
 pub mod snapshot_page;
 pub mod snapshot_service;
 
@@ -901,8 +903,14 @@ mod tests {
 
             // Actual settings Store: a new revision revokes an already
             // armed selection and a pending window, not just its colors.
-            let store = moxu_settings_spike::Store::default();
+            let store = std::sync::Arc::new(moxu_settings_spike::Store::default());
+            let binding = settings_binding::Binding::capture(store.clone()).unwrap();
             let before = store.snapshot().unwrap();
+            let bound_policy = Policy::from_settings(
+                &binding, policy.epoch, policy.session, policy.generation,
+            ).unwrap();
+            assert_eq!(bound_policy, policy);
+            assert!(!binding.preferences().unwrap().learning_requested);
             let mut configured = Presenter::from_settings(
                 token,
                 expected.total as u32,
@@ -933,7 +941,7 @@ mod tests {
             assert!(!controller.accept_composition(policy, composing, compose_key));
             assert_eq!(
                 controller
-                    .key_down(&mut configured, policy, composing, compose_key)
+                    .key_down_bound(&mut configured, policy, &binding, composing, compose_key)
                     .unwrap(),
                 Dispatch::Composition(compose_key.press.unwrap())
             );
@@ -945,13 +953,15 @@ mod tests {
                 b"schema = 1\nmode = 'auto'\norientation = 'vertical'\npage_size = 16\nfont_size = 12\ntheme = 'dark'\ndensity = 'compact'\nhints = 'off'\naccent = '#4779B8'\nlearning = false\ntranslation = false\n"
             ).unwrap());
             let after = store.snapshot().unwrap();
-            let changed_policy = Policy {
-                settings_revision: after.revision,
-                ..policy
-            };
+            assert!(binding.current().is_err());
+            let fresh_binding = settings_binding::Binding::capture(store.clone()).unwrap();
+            let changed_policy = Policy::from_settings(
+                &fresh_binding, policy.epoch + 1, policy.session, policy.generation,
+            ).unwrap();
+            assert_eq!(changed_policy.settings_revision, after.revision);
             assert_eq!(
                 controller
-                    .key_down(&mut configured, changed_policy, composing, compose_key)
+                    .key_down_bound(&mut configured, policy, &binding, composing, compose_key)
                     .unwrap(),
                 Dispatch::Host
             );

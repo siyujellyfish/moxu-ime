@@ -11,7 +11,10 @@ use moxu_core::{
     phonetic::ZhuyinLayout,
 };
 use moxu_ipc_spike::{
-    query::snapshot_service::{Begin, Choice, Session},
+    query::{
+        settings_binding::Binding,
+        snapshot_service::{Begin, Choice, Session},
+    },
     selection::Outcome,
     server::{AnyResult, Pipe, NORMAL},
     Frame,
@@ -39,6 +42,29 @@ pub struct Lease {
 }
 
 impl Lease {
+    /// Settings preference is necessary but never sufficient for learning.
+    /// The owner supplies independent eligibility, session and permission.
+    /// This binds the configured default mode, not an arbitrary wire mode.
+    pub fn from_settings(
+        binding: &Binding,
+        session: u64,
+        eligibility: Eligibility,
+        learning_authorized: bool,
+    ) -> io::Result<Self> {
+        let settings = binding.preferences()?;
+        let lease = Self {
+            session,
+            settings_revision: settings.revision,
+            eligibility,
+            mode: settings.default_mode,
+            learning: settings.learning_requested && learning_authorized,
+        };
+        if !lease.allowed() {
+            return Err(invalid());
+        }
+        Ok(lease)
+    }
+
     fn allowed(self) -> bool {
         self.session != 0
             && self.settings_revision != 0
@@ -166,6 +192,27 @@ impl Connection<'_> {
         self.session.revoke();
         self.initial = None;
         self.closed = true;
+    }
+
+    /// Resolve the exact bound snapshot at every dispatch, not from
+    /// client-provided settings revision or stale opt-in. The owner still
+    /// supplies independently verified current session and eligibility.
+    pub fn dispatch_bound(
+        &mut self,
+        frame: &Frame,
+        binding: &Binding,
+        session: u64,
+        eligibility: Eligibility,
+        learning_authorized: bool,
+        day: u32,
+    ) -> io::Result<Frame> {
+        match Lease::from_settings(binding, session, eligibility, learning_authorized) {
+            Ok(lease) => self.dispatch(frame, lease, day),
+            Err(error) => {
+                self.revoke();
+                Err(error)
+            }
+        }
     }
 
     /// Call only on the worker after obtaining a current trusted policy.

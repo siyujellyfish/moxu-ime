@@ -5,6 +5,7 @@ use super::{
     key_ownership::{Down, Ownership},
     key_policy::{Context, Press, Route},
     presentation::{Event, Presenter},
+    settings_binding::Binding,
 };
 use moxu_core::input::{Eligibility, InputMode};
 use moxu_ui_spike::navigation::Presentation;
@@ -22,6 +23,29 @@ pub struct Policy {
 }
 
 impl Policy {
+    /// The independent host owner supplies identity and actual focus
+    /// authorization. This constructor binds the configured default mode;
+    /// explicit per-context mode overrides are a future host concern.
+    pub fn from_settings(
+        binding: &Binding,
+        epoch: u64,
+        session: u64,
+        generation: u64,
+    ) -> io::Result<Self> {
+        let settings = binding.preferences()?;
+        let policy = Self {
+            epoch,
+            session,
+            generation,
+            settings_revision: settings.revision,
+            mode: settings.default_mode,
+        };
+        if !policy.valid() {
+            return Err(super::invalid());
+        }
+        Ok(policy)
+    }
+
     fn valid(self) -> bool {
         self.epoch != 0
             && self.session != 0
@@ -116,6 +140,27 @@ impl Controller {
             event.flags,
             Self::intent(presenter, context, event),
         )
+    }
+
+    /// Settings-bound dispatch for the default-mode host path. A stale
+    /// binding, lock contention, or mismatched policy revokes the UI and
+    /// pending ownership; never dispatch on a cached settings snapshot.
+    pub fn key_down_bound(
+        &mut self,
+        presenter: &mut Presenter,
+        current: Policy,
+        binding: &Binding,
+        context: Context<'_>,
+        event: KeyDown,
+    ) -> io::Result<Dispatch> {
+        if Policy::from_settings(binding, current.epoch, current.session, current.generation)
+            .ok() != Some(current)
+        {
+            self.revoke();
+            presenter.invalidate();
+            return Ok(Dispatch::Host);
+        }
+        self.key_down(presenter, current, context, event)
     }
 
     /// Revalidate independently supplied policy before any semantic action.

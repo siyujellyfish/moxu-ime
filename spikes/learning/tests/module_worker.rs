@@ -278,13 +278,14 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     let mut runtime =
         Runtime::open(bundle, Registry::open(&path).unwrap(), Some(&database)).unwrap();
     let generation = runtime.generation();
-    let lease = Lease {
-        session: 4,
-        settings_revision: 1,
-        eligibility: Eligibility::Allowed,
-        mode: InputMode::Auto,
-        learning: true,
-    };
+    use moxu_ipc_spike::query::settings_binding::{Binding, Store};
+    let settings = std::sync::Arc::new(Store::default());
+    let initial = b"schema = 1\nmode = 'auto'\norientation = 'horizontal'\npage_size = 9\nfont_size = 18\nlearning = true\ntranslation = false\n";
+    assert!(settings.reload_bytes(initial).unwrap());
+    let binding = Binding::capture(settings.clone()).unwrap();
+    let lease = Lease::from_settings(&binding, 4, Eligibility::Allowed, true).unwrap();
+    assert!(lease.learning);
+    assert!(!Lease::from_settings(&binding, 4, Eligibility::Allowed, false).unwrap().learning);
     let scope = Scope {
         session: lease.session,
         stamp: moxu_core::snapshot::Stamp {
@@ -301,7 +302,7 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     {
         let mut conn = runtime.connect(lease, &layout).unwrap();
         let reply = conn
-            .dispatch(&begin.encode(1).unwrap(), lease, 100)
+            .dispatch_bound(&begin.encode(1).unwrap(), &binding, 4, Eligibility::Allowed, true, 100)
             .unwrap();
         let meta = begin.accept(&reply, 1).unwrap();
         assert!(meta.total > 1);
@@ -320,13 +321,11 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
             selection_id: 3,
             outcome: Outcome::Applied,
         };
-        let changed = Lease {
-            settings_revision: 2,
-            ..lease
-        };
-        assert!(conn
-            .dispatch(&ack.encode(4).unwrap(), changed, 100)
-            .is_err());
+        let changed = std::str::from_utf8(initial).unwrap().replace("learning = true", "learning = false");
+        assert!(settings.reload_bytes(changed.as_bytes()).unwrap());
+        assert!(conn.dispatch_bound(
+            &ack.encode(4).unwrap(), &binding, 4, Eligibility::Allowed, true, 100,
+        ).is_err());
         assert!(conn.pending_deadline().is_none());
         assert!(conn.dispatch(&ack.encode(5).unwrap(), lease, 100).is_err());
     }
@@ -337,11 +336,13 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         ..lease
     };
     assert!(runtime.connect(denied, &layout).is_err());
-    let lease = Lease {
-        session: 5,
-        settings_revision: 2,
-        ..lease
-    };
+    let disabled_binding = Binding::capture(settings.clone()).unwrap();
+    assert!(!Lease::from_settings(&disabled_binding, 5, Eligibility::Allowed, true).unwrap().learning);
+    assert!(settings.reload_bytes(initial).unwrap());
+    assert!(binding.current().is_err());
+    assert!(disabled_binding.current().is_err());
+    let binding = Binding::capture(settings.clone()).unwrap();
+    let lease = Lease::from_settings(&binding, 5, Eligibility::Allowed, true).unwrap();
     let scope = Scope {
         session: 5,
         ..scope
@@ -365,7 +366,9 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
             selection_id: 3,
             outcome: Outcome::Applied,
         };
-        let receipt = conn.dispatch(&ack.encode(4).unwrap(), lease, 100).unwrap();
+        let receipt = conn.dispatch_bound(
+            &ack.encode(4).unwrap(), &binding, 5, Eligibility::Allowed, true, 100,
+        ).unwrap();
         assert_eq!(Receipt::accept(&receipt, 4, 3).unwrap(), Receipt::Recorded);
         assert!(conn.dispatch(&ack.encode(5).unwrap(), lease, 100).is_err());
     }
