@@ -96,8 +96,8 @@ try {
     if (@($observations | Where-Object { $_ -ceq "NATIVE_SERVICE_PASS $direction requests=2 cold=true revoked=true reaped=true" }).Count -ne 1) { throw 'Missing isolated service completion marker' }
     & cargo run --manifest-path spikes/ipc/Cargo.toml --locked --bin moxu-ipc-spike -- server-nmt-native | Tee-Object -Variable pipeObservations
     if ($LASTEXITCODE -ne 0) { throw 'Isolated native pipe fixture failed' }
-    if (@($pipeObservations | Where-Object { $_ -ceq "NATIVE_PIPE_PASS $direction requests=2 parity=true revoked=true disconnected=true reaped=true" }).Count -ne 1) { throw 'Missing native pipe completion marker' }
-    "NATIVE_ISOLATION_PASS $direction requests=40 service_requests=2 pipe_requests=2"
+    if (@($pipeObservations | Where-Object { $_ -ceq "NATIVE_PIPE_PASS $direction requests=2 parity=true revoked=true disconnected=true pending_discarded=true reaped=true" }).Count -ne 1) { throw 'Missing native pipe completion marker' }
+    "NATIVE_ISOLATION_PASS $direction requests=40 service_requests=2 pipe_requests=2 pending_discarded=1"
 } finally {
     $env:MOXU_NATIVE_EXE = $originalExe
     $env:MOXU_NATIVE_MODELS = $originalModels

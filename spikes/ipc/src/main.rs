@@ -21,6 +21,7 @@ mod transport {
     use moxu_resources::{nmt::RuntimePin, parse_digest};
     use moxu_ui_spike::{Backend, Model, Orientation, Popup, RenderPolicy, Stamp};
     use std::{
+        cell::Cell,
         fs::OpenOptions,
         io::{self, Read, Write},
         os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
@@ -52,7 +53,7 @@ mod transport {
         System::{
             Pipes::{
                 ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId,
-                GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+                GetNamedPipeServerProcessId, PeekNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
                 PIPE_TYPE_BYTE, PIPE_WAIT,
             },
             Threading::{CreateEventW, GetCurrentProcess, OpenProcessToken, WaitForSingleObject},
@@ -245,6 +246,34 @@ mod transport {
             }
             Ok(())
         }
+        // Only on this local overlapped handle, outside outstanding pipe
+        // I/O. A request is already fully read: any additional bytes are
+        // forbidden pipelining. Latch every probe failure; never reauthorize
+        // a connection because a later probe happens to succeed.
+        fn nmt_snapshot(&self, revoked: &Cell<bool>) -> NmtContext {
+            if !revoked.get() {
+                let mut available = 0;
+                let result = unsafe {
+                    PeekNamedPipe(
+                        self.handle.0,
+                        None,
+                        0,
+                        None,
+                        Some(&mut available),
+                        None,
+                    )
+                };
+                if result.is_err() || available != 0 {
+                    revoked.set(true);
+                }
+            }
+            let mut host = nmt_host();
+            if revoked.get() {
+                host.focused = false;
+            }
+            host
+        }
+
         fn reset_deadline(&mut self, duration: Duration) {
             self.deadline = Instant::now() + duration;
         }
@@ -339,6 +368,33 @@ mod transport {
                 assert!(!accepted.text().is_empty());
             }
         }
+        // Fixture-only acknowledgment establishes that the third request
+        // reached Route::submit. It is NOT a translation response or a
+        // production control frame; discard the publication ticket.
+        let now = Instant::now();
+        let deadline = now + NORMAL;
+        let (_, frame) = HostTicket::begin(
+            44,
+            nmt_host(),
+            direction,
+            "synthetic disconnect",
+            now,
+            deadline,
+        )
+        .map_err(|_| "NMT disconnect request denied")?;
+        worker.submit(stamp, frame, deadline)?;
+        loop {
+            if let Some(ack) = worker.poll(stamp)? {
+                assert_eq!(ack.request_id, 44);
+                assert_eq!(ack.kind, 2);
+                assert_eq!(ack.payload, b"fixture-pending");
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err("NMT disconnect fixture expired".into());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
         worker.invalidate();
         let until = Instant::now() + NORMAL;
         while !worker.reap() {
@@ -413,6 +469,7 @@ mod transport {
         pipe.verify_client(child.0.id())?;
         let mut route =
             Route::new(nmt_host().session, installation).map_err(|_| "invalid NMT route")?;
+        let revoked = Cell::new(false);
         // One absolute broker deadline includes receiving the frame, resource
         // verification, launch, inference and response write.
         for (index, target) in expected.iter().enumerate() {
@@ -421,10 +478,13 @@ mod transport {
             assert_eq!(request.request_id, 42 + index as u64);
             let deadline = pipe.deadline;
             route
-                .submit(&request, nmt_host, deadline)
+                .submit(&request, || pipe.nmt_snapshot(&revoked), deadline)
                 .map_err(|_| "NMT native pipe submit failed")?;
             let reply = loop {
-                if let Some(frame) = route.poll(nmt_host).map_err(|_| "NMT pipe poll failed")? {
+                if let Some(frame) = route
+                    .poll(|| pipe.nmt_snapshot(&revoked))
+                    .map_err(|_| "NMT pipe poll failed")?
+                {
                     break frame;
                 }
                 if Instant::now() >= deadline {
@@ -439,15 +499,37 @@ mod transport {
                 "NMT native pipe parity mismatch"
             );
             assert_eq!(response.identity().id, request.request_id);
+            if !pipe.nmt_snapshot(&revoked).focused {
+                route.disconnect()?;
+                return Err("NMT peer revoked before response write".into());
+            }
             reply.write_to(&mut pipe)?;
         }
-        // The client closes after accepting one result and rejecting the
-        // second on revoked focus. No third request or document mutation.
+        // Third transaction: acknowledge dispatch only, then wait for the
+        // actual pipe closure without polling/consuming any model result.
         pipe.reset_deadline(NORMAL);
-        assert!(matches!(
-            Frame::read_from(&mut pipe).unwrap_err().kind(),
-            io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
-        ));
+        let request = Frame::read_from(&mut pipe)?;
+        assert_eq!(request.request_id, 44);
+        route
+            .submit(&request, || pipe.nmt_snapshot(&revoked), pipe.deadline)
+            .map_err(|_| "NMT pending-disconnect submit failed")?;
+        assert_eq!(route.state(), State::Active);
+        Frame {
+            kind: 2,
+            request_id: 44,
+            payload: b"fixture-pending".to_vec(),
+        }
+        .write_to(&mut pipe)?;
+        while pipe.nmt_snapshot(&revoked).focused {
+            if Instant::now() >= pipe.deadline {
+                return Err("NMT pending disconnect not observed".into());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        // The client may close after inference completes internally; the
+        // required property is no result ever accepted or published.
+        assert!(route.poll(|| pipe.nmt_snapshot(&revoked)).is_err());
+        assert_eq!(route.state(), State::Retiring);
         route.disconnect()?;
         let until = Instant::now() + Duration::from_secs(5);
         while !route.try_reap()? {
@@ -459,7 +541,7 @@ mod transport {
         assert_eq!(route.state(), State::Empty);
         assert!(child.0.wait()?.success());
         println!(
-            "NATIVE_PIPE_PASS {direction_name} requests=2 parity=true revoked=true disconnected=true reaped=true"
+            "NATIVE_PIPE_PASS {direction_name} requests=2 parity=true revoked=true disconnected=true pending_discarded=true reaped=true"
         );
         Ok(())
     }
