@@ -448,15 +448,26 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         worker::{Stamp as WorkerStamp, Worker},
         Frame,
     };
-    use std::{process::Command, time::{Duration, Instant}};
+    use std::{
+        process::Command,
+        time::{Duration, Instant},
+    };
     let endpoint = format!(r"\\.\pipe\MoXu-spike-runtime-{}", std::process::id());
-    let mut child = ChildGuard(Command::new(env!("CARGO_BIN_EXE_moxu-service"))
-        .arg("--disposable-fixture-pipe")
-        .arg(&root)
-        .args([hex(&catalog), hex(&words), hex(&symbols), hex(&bundle.context.digest)])
-        .arg(&endpoint)
-        .arg(std::process::id().to_string())
-        .spawn().unwrap());
+    let mut child = ChildGuard(
+        Command::new(env!("CARGO_BIN_EXE_moxu-service"))
+            .arg("--disposable-fixture-pipe")
+            .arg(&root)
+            .args([
+                hex(&catalog),
+                hex(&words),
+                hex(&symbols),
+                hex(&bundle.context.digest),
+            ])
+            .arg(&endpoint)
+            .arg(std::process::id().to_string())
+            .spawn()
+            .unwrap(),
+    );
     let end = Instant::now() + Duration::from_secs(5);
     let mut client = loop {
         match Client::open(&endpoint, child.0.id()) {
@@ -471,11 +482,21 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     };
     let mut worker = Worker::spawn_cancellable(1, move |frame, deadline, cancel| {
         client.exchange(frame, deadline, cancel)
-    }).unwrap();
-    let scope = Scope { session: 1, ..scope };
-    let stamp = WorkerStamp { connection: 1, revision: 1, generation: u64::from(generation.get()) };
+    })
+    .unwrap();
+    let scope = Scope {
+        session: 1,
+        ..scope
+    };
+    let stamp = WorkerStamp {
+        connection: 1,
+        revision: 1,
+        generation: u64::from(generation.get()),
+    };
     let mut exchange = |frame: Frame| {
-        worker.submit(stamp, frame, Instant::now() + Duration::from_secs(2)).unwrap();
+        worker
+            .submit(stamp, frame, Instant::now() + Duration::from_secs(2))
+            .unwrap();
         loop {
             if let Some(frame) = worker.poll(stamp).unwrap() {
                 break frame;
@@ -483,18 +504,37 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
             std::thread::sleep(Duration::from_millis(1));
         }
     };
-    let begin = Begin { scope, mode: InputMode::Auto, raw: "i".into() };
+    let begin = Begin {
+        scope,
+        mode: InputMode::Auto,
+        raw: "i".into(),
+    };
     let response = exchange(begin.encode(1).unwrap());
     let meta = begin.accept(&response, 1).unwrap();
     assert_eq!(meta.rows[0].candidate.surface, "一");
-    let page = Request { scope, offset: 0, limit: 9 };
+    let page = Request {
+        scope,
+        offset: 0,
+        limit: 9,
+    };
     let response = exchange(page.encode(2).unwrap());
     let page = moxu_ipc_spike::query::snapshot_page::accept(&response, 2, page).unwrap();
     assert_eq!(page.total, meta.total);
-    let index = page.rows.iter().position(|row| row.dictionary_id == target).unwrap() as u32;
+    let index = page
+        .rows
+        .iter()
+        .position(|row| row.dictionary_id == target)
+        .unwrap() as u32;
     let response = exchange(Choice { scope, index }.encode(3).unwrap());
     assert_eq!(Receipt::accept(&response, 3, 3).unwrap(), Receipt::Reserved);
-    let response = exchange(Ack { selection_id: 3, outcome: Outcome::NotApplied }.encode(4).unwrap());
+    let response = exchange(
+        Ack {
+            selection_id: 3,
+            outcome: Outcome::NotApplied,
+        }
+        .encode(4)
+        .unwrap(),
+    );
     assert_eq!(Receipt::accept(&response, 4, 3).unwrap(), Receipt::Recorded);
     worker.invalidate();
     let end = Instant::now() + Duration::from_secs(5);
