@@ -1,9 +1,10 @@
 name: Marian translation feasibility
 on:
   push:
-    branches: [work/translation-feasibility]
+    branches: [work/translation-feasibility, work/nmt-model-benchmark]
     paths:
       - 'spikes/marian/**'
+      - 'spikes/nmt-benchmark/**'
       - '.github/workflows/marian-spike.yml'
 permissions:
   contents: read
@@ -12,6 +13,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   translation:
+    if: github.ref == 'refs/heads/work/translation-feasibility'
     runs-on: windows-latest
     timeout-minutes: 30
     env:
@@ -100,3 +102,37 @@ jobs:
             }
           }
           if ($failures.Count -gt 0) { throw ($failures -join '; ') }
+
+  native-research:
+    if: github.ref == 'refs/heads/work/nmt-model-benchmark'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Fetch exact commit
+        shell: bash
+        env:
+          EXPECTED: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          EVENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          case "${#EXPECTED}" in
+            64) format=sha256 ;;
+            40) format=sha1 ;;
+            *) exit 1 ;;
+          esac
+          git init --object-format="$format" .
+          git remote add origin "https://github.com/$REPO.git"
+          git fetch --no-tags origin "$EVENT_REF"
+          git checkout --detach "$EXPECTED"
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+      - name: Stage pinned Mozilla models and run native research
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP ('moxu-nmt-benchmark-' + [guid]::NewGuid().ToString())
+          New-Item -ItemType Directory -Path $root | Out-Null
+          try {
+            ./spikes/nmt-benchmark/run-native.ps1 $root
+          } finally {
+            Remove-Item -LiteralPath $root -Recurse -Force
+          }
