@@ -329,7 +329,12 @@ impl Lease {
 
     /// Decode and authenticate before exposing text. Any malformed, duplicate,
     /// late or mismatched reply permanently retires this lease. Never replay.
-    pub fn finish(&mut self, current: Context, now: Instant, bytes: &[u8]) -> Result<Response, Error> {
+    pub fn finish(
+        &mut self,
+        current: Context,
+        now: Instant,
+        bytes: &[u8],
+    ) -> Result<Response, Error> {
         self.check(current, now)?;
         let response = Response::decode(bytes);
         match (self.pending.take(), response) {
@@ -398,7 +403,8 @@ mod tests {
         let decoded = Request::decode(&encoded).unwrap();
         assert_eq!(decoded.identity(), identity());
         assert_eq!(decoded.text(), request.text());
-        let response = Response::new(identity(), Outcome::Translated, "Traditional Chinese").unwrap();
+        let response =
+            Response::new(identity(), Outcome::Translated, "Traditional Chinese").unwrap();
         let encoded = response.encode();
         assert_eq!(Response::decode(&encoded).unwrap().text(), response.text());
         for offset in [0, 4, 5, 6, 7, 40] {

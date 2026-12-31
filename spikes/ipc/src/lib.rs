@@ -6,6 +6,8 @@
 pub mod client;
 use std::io::{self, Read, Write};
 
+#[cfg(windows)]
+pub mod nmt_process;
 pub mod paging;
 pub mod query;
 pub mod selection;
