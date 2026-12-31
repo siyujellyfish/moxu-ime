@@ -8,6 +8,7 @@ pub mod context;
 pub mod corpus;
 mod mapped;
 pub mod naer;
+pub mod nmt;
 pub mod symbols;
 pub mod translation;
 pub mod unihan;
