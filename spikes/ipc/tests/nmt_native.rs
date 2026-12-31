@@ -32,7 +32,10 @@ fn native_worker_same_host_parity_and_reap() {
     };
     let reference = fs::read_to_string(required("MOXU_NATIVE_REFERENCE")).unwrap();
     let mut expected = Vec::new();
-    for line in reference.lines().filter(|line| line.starts_with("OUTPUT\t")) {
+    for line in reference
+        .lines()
+        .filter(|line| line.starts_with("OUTPUT\t"))
+    {
         let fields: Vec<_> = line.split('\t').collect();
         assert_eq!(fields.len(), 4);
         assert_eq!(fields[1].parse::<usize>().unwrap(), expected.len());
@@ -74,7 +77,10 @@ fn native_worker_same_host_parity_and_reap() {
                 if let Some(response) = process.poll(context, Instant::now()).unwrap() {
                     assert_eq!(response.outcome(), Outcome::Translated);
                     // Avoid exposing text through a failed assertion or log.
-                    assert!(response.text() == *target, "native parity mismatch at ID {id}");
+                    assert!(
+                        response.text() == *target,
+                        "native parity mismatch at ID {id}"
+                    );
                     break;
                 }
                 assert!(Instant::now() < deadline);

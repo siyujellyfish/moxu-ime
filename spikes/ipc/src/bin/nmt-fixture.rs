@@ -33,8 +33,8 @@ fn main() {
                     }
                     Err(_) => "descendant blocked",
                 };
-                let response = Response::new(request.identity(), Outcome::Translated, message)
-                    .unwrap();
+                let response =
+                    Response::new(request.identity(), Outcome::Translated, message).unwrap();
                 if write_packet(&mut output, &response.encode()).is_err() {
                     return;
                 }

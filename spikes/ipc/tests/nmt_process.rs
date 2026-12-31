@@ -159,7 +159,10 @@ fn atomic_job_denies_descendants_and_idle_retires() {
     }
     let now = Instant::now() + Duration::from_secs(16);
     let result = process.poll(context(), now);
-    assert!(matches!(result, Err(ProcessError::Protocol(Error::Expired))));
+    assert!(matches!(
+        result,
+        Err(ProcessError::Protocol(Error::Expired))
+    ));
     assert!(process.is_retired());
     reap(&mut process);
 }

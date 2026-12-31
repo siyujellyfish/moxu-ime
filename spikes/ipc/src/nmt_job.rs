@@ -21,8 +21,8 @@ use windows::Win32::{
     },
     System::{
         JobObjects::{
-            CreateJobObjectW, SetInformationJobObject, TerminateJobObject,
-            JobObjectExtendedLimitInformation, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
             JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         Pipes::CreatePipe,
@@ -42,7 +42,10 @@ fn win(error: windows_core::Error) -> io::Error {
 }
 
 fn invalid() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, "invalid NMT launch configuration")
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "invalid NMT launch configuration",
+    )
 }
 
 fn handle(owned: &OwnedHandle) -> HANDLE {
@@ -149,10 +152,7 @@ pub(super) struct JobChild {
 }
 
 impl JobChild {
-    pub(super) fn spawn(
-        executable: &Path,
-        args: &[&str],
-    ) -> io::Result<(Self, File, File)> {
+    pub(super) fn spawn(executable: &Path, args: &[&str]) -> io::Result<(Self, File, File)> {
         if !executable.is_absolute() || !executable.is_file() {
             return Err(invalid());
         }
@@ -176,7 +176,9 @@ impl JobChild {
             environment.extend(terminated(OsStr::new(value))?);
         }
         environment.extend("SystemRoot=".encode_utf16());
-        environment.extend(terminated(&std::env::var_os("SystemRoot").ok_or_else(invalid)?)?);
+        environment.extend(terminated(
+            &std::env::var_os("SystemRoot").ok_or_else(invalid)?,
+        )?);
         environment.push(0);
 
         let job = unsafe { own(CreateJobObjectW(None, PCWSTR::null()).map_err(win)?) };
@@ -211,18 +213,16 @@ impl JobChild {
         }
         let null = terminated(OsStr::new("NUL"))?;
         let child_error = unsafe {
-            own(
-                CreateFileW(
-                    PCWSTR(null.as_ptr()),
-                    FILE_GENERIC_WRITE.0,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE,
-                    Some(&security),
-                    OPEN_EXISTING,
-                    FILE_ATTRIBUTE_NORMAL,
-                    None,
-                )
-                .map_err(win)?,
+            own(CreateFileW(
+                PCWSTR(null.as_ptr()),
+                FILE_GENERIC_WRITE.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                Some(&security),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
             )
+            .map_err(win)?)
         };
         let inherited = [
             handle(&child_input),
