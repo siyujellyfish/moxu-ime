@@ -154,3 +154,33 @@ fn denied_launch_and_cancel_stalled_request() {
     assert!(owner.take_ready(host(), Instant::now()).is_err());
     reap(&mut owner);
 }
+
+#[test]
+fn ready_result_expires_and_direction_change_retires() {
+    for expire in [false, true] {
+        let mut owner = Supervisor::default();
+        owner
+            .start_fixture(fixture(), "echo", Direction::ZhEn, host())
+            .unwrap();
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(3);
+        owner
+            .submit(host(), Direction::ZhEn, "synthetic", now, deadline)
+            .unwrap();
+        ready(&mut owner);
+        if expire {
+            assert!(matches!(
+                owner.take_ready(host(), deadline),
+                Err(ProcessError::Protocol(Error::Expired))
+            ));
+        } else {
+            assert!(matches!(
+                submit(&mut owner, Direction::EnZh),
+                Err(ProcessError::Protocol(Error::Stale))
+            ));
+        }
+        assert_eq!(owner.state(), State::Retiring);
+        assert!(owner.take_ready(host(), Instant::now()).is_err());
+        reap(&mut owner);
+    }
+}

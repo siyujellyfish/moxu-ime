@@ -31,6 +31,8 @@ struct Active {
     host: Context,
     wire: Context,
     last_id: u64,
+    direction: Direction,
+    deadline: Option<Instant>,
     ready: Option<Response>,
 }
 
@@ -76,6 +78,8 @@ impl Supervisor {
             host,
             wire,
             last_id: 0,
+            direction,
+            deadline: None,
             ready: None,
         });
         Ok(())
@@ -119,6 +123,13 @@ impl Supervisor {
             active.process.retire()?;
             return Err(Error::Stale.into());
         }
+        // The original deadline also bounds delayed publication, not just
+        // receipt. Do not retain a completed result beyond that authority.
+        if active.deadline.is_some_and(|deadline| now >= deadline) {
+            active.ready = None;
+            active.process.retire()?;
+            return Err(Error::Expired.into());
+        }
         match active.process.poll(active.wire, now) {
             Ok(response) => {
                 if active.process.is_retired() {
@@ -154,6 +165,11 @@ impl Supervisor {
     ) -> Result<u64, ProcessError> {
         self.tick(host, now)?;
         let active = self.active.as_mut().ok_or(Error::Retired)?;
+        if direction != active.direction {
+            active.ready = None;
+            active.process.retire()?;
+            return Err(Error::Stale.into());
+        }
         if active.ready.is_some() {
             return Err(Error::Busy.into());
         }
@@ -162,6 +178,7 @@ impl Supervisor {
             .process
             .submit(active.wire, direction, id, text, now, deadline)?;
         active.last_id = id;
+        active.deadline = Some(deadline);
         Ok(id)
     }
 
@@ -174,7 +191,13 @@ impl Supervisor {
         now: Instant,
     ) -> Result<Option<Response>, ProcessError> {
         self.tick(host, now)?;
-        Ok(self.active.as_mut().and_then(|active| active.ready.take()))
+        Ok(self.active.as_mut().and_then(|active| {
+            let result = active.ready.take();
+            if result.is_some() {
+                active.deadline = None;
+            }
+            result
+        }))
     }
 
     pub fn cancel(&mut self) -> io::Result<()> {

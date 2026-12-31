@@ -341,9 +341,21 @@ impl JobChild {
             return Err(invalid());
         }
 
-        // Explicit environment; no inherited credentials, PATH or user data.
-        // The native benchmark uses the same two-thread configuration.
+        // Explicit environment; never inherit arbitrary parent variables.
+        // AppContainer creation needs the broker's LOCALAPPDATA for Windows
+        // profile resolution; Windows redirects it into the container profile.
+        // Keep keys sorted, do not pass credentials, PATH or user content.
         let mut environment = Vec::new();
+        if probe_sid.is_some() {
+            let local = std::env::var_os("LOCALAPPDATA").ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "AppContainer LOCALAPPDATA missing")
+            })?;
+            if !Path::new(&local).is_absolute() {
+                return Err(invalid());
+            }
+            environment.extend("LOCALAPPDATA=".encode_utf16());
+            environment.extend(terminated(&local)?);
+        }
         for value in ["MKL_NUM_THREADS=2", "OMP_NUM_THREADS=2"] {
             environment.extend(terminated(OsStr::new(value))?);
         }
@@ -441,13 +453,13 @@ impl JobChild {
                 &mut info,
             )
         }
-        .map_err(win)?;
+        .map_err(|error| io::Error::other(format!("CreateProcessW: {error}")))?;
         let process = unsafe { own(info.hProcess) };
         let initial_thread = unsafe { own(info.hThread) };
         if let Some(sid) = &sid {
             if let Err(error) = sid.verify_token(handle(&process)) {
                 let _ = unsafe { TerminateJobObject(handle(&job), 1) };
-                return Err(error);
+                return Err(io::Error::other(format!("AppContainer token: {error}")));
             }
             // Resume only after the suspended child's exact token checks.
             // A previous suspend count other than one is not an accepted launch.

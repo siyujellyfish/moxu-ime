@@ -14,6 +14,15 @@ public static class MoxuProbeProfile {
     private static extern int CreateAppContainerProfile(string name, string display, string description, IntPtr caps, uint count, out IntPtr sid);
     [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
     private static extern int DeleteAppContainerProfile(string name);
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern int GetAppContainerFolderPath(string sid, out IntPtr path);
+    public static string Folder(string sid) {
+        IntPtr path;
+        int hr = GetAppContainerFolderPath(sid, out path);
+        if (hr != 0) Marshal.ThrowExceptionForHR(hr < 0 ? hr : unchecked((int)0x80004005));
+        try { return Marshal.PtrToStringUni(path); }
+        finally { Marshal.FreeCoTaskMem(path); }
+    }
     [DllImport("advapi32.dll")]
     private static extern IntPtr FreeSid(IntPtr sid);
     public static string Create(string name) {
@@ -49,10 +58,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Fixture RX grant failed' }
     $env:MOXU_PROBE_EXE = $exe
     $env:MOXU_PROBE_SID = $sid
+    $env:MOXU_PROBE_LOCALAPPDATA = [MoxuProbeProfile]::Folder($sid)
+    if (![IO.Path]::IsPathRooted($env:MOXU_PROBE_LOCALAPPDATA)) { throw 'Invalid profile folder' }
+    $env:MOXU_PROBE_SENTINEL = 'synthetic-not-inherited'
     & cargo test --manifest-path spikes/ipc/Cargo.toml --locked --target-dir $target --test nmt_appcontainer -- --ignored --nocapture
     if ($LASTEXITCODE -ne 0) { throw 'AppContainer probe failed' }
 } finally {
-    Remove-Item Env:MOXU_PROBE_EXE,Env:MOXU_PROBE_SID -ErrorAction SilentlyContinue
+    Remove-Item Env:MOXU_PROBE_EXE,Env:MOXU_PROBE_SID,Env:MOXU_PROBE_LOCALAPPDATA,Env:MOXU_PROBE_SENTINEL -ErrorAction SilentlyContinue
     try {
         if ($created) {
             [MoxuProbeProfile]::Delete($name)

@@ -40,6 +40,26 @@ fn main() {
                     return;
                 }
             }
+            "environment-probe" => {
+                // The supplied expected path is synthetic test metadata,
+                // never echoed or logged. Windows must redirect LOCALAPPDATA.
+                let local = std::env::var_os("LOCALAPPDATA");
+                let expected = std::path::Path::new(request.text());
+                let isolated = local
+                    .as_ref()
+                    .is_some_and(|path| std::path::Path::new(path) == expected)
+                    && std::env::var_os("MOXU_PROBE_SENTINEL").is_none();
+                let message = if isolated {
+                    "environment isolated"
+                } else {
+                    "environment mismatch"
+                };
+                let response =
+                    Response::new(request.identity(), Outcome::Translated, message).unwrap();
+                if write_packet(&mut output, &response.encode()).is_err() {
+                    return;
+                }
+            }
             "loopback-probe" | "loopback6-probe" => {
                 let Ok(port) = request.text().parse::<u16>() else {
                     return;

@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn probe(exe: &Path, sid: Option<&str>, mode: &str, port: u16) -> String {
+fn probe(exe: &Path, sid: Option<&str>, mode: &str, input: &str) -> String {
     let context = Context {
         session: 1,
         revision: 2,
@@ -31,18 +31,11 @@ fn probe(exe: &Path, sid: Option<&str>, mode: &str, port: u16) -> String {
         Some(sid) => Process::spawn_fixture_appcontainer(exe, &args, Direction::ZhEn, context, sid),
         None => Process::spawn_fixture(exe, &args, Direction::ZhEn, context),
     }
-    .unwrap();
+    .unwrap_or_else(|error| panic!("probe launch {mode}, isolated={}: {error:?}", sid.is_some()));
     let now = Instant::now();
     let deadline = now + Duration::from_secs(3);
     process
-        .submit(
-            context,
-            Direction::ZhEn,
-            1,
-            &port.to_string(),
-            now,
-            deadline,
-        )
+        .submit(context, Direction::ZhEn, 1, input, now, deadline)
         .unwrap();
     let result = loop {
         if let Some(response) = process.poll(context, Instant::now()).unwrap() {
@@ -71,12 +64,13 @@ fn appcontainer_loopback_positive_negative() {
     ] {
         let listener = TcpListener::bind(address).unwrap();
         listener.set_nonblocking(true).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        assert_eq!(probe(Path::new(&exe), None, mode, port), "connected");
+        let port = listener.local_addr().unwrap().port().to_string();
+        assert_eq!(probe(Path::new(&exe), None, mode, &port), "connected");
         let accepted = listener.accept().unwrap();
         drop(accepted);
+        println!("APPCONTAINER_POSITIVE_PASS {mode}");
         assert_eq!(
-            probe(Path::new(&exe), Some(&sid), mode, port),
+            probe(Path::new(&exe), Some(&sid), mode, &port),
             "access denied"
         );
         match listener.accept() {
@@ -85,5 +79,11 @@ fn appcontainer_loopback_positive_negative() {
         }
         println!("APPCONTAINER_NETWORK_PASS {mode} positive=true denied=true");
     }
-    println!("APPCONTAINER_PROBE_PASS token_sid=true capabilities=0 reaped=true");
+    let expected = env::var("MOXU_PROBE_LOCALAPPDATA").unwrap();
+    assert!(env::var_os("MOXU_PROBE_SENTINEL").is_some());
+    assert_eq!(
+        probe(Path::new(&exe), Some(&sid), "environment-probe", &expected),
+        "environment isolated"
+    );
+    println!("APPCONTAINER_PROBE_PASS token_sid=true capabilities=0 reaped=true environment=true");
 }
