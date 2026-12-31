@@ -6,6 +6,9 @@ use std::{collections::BTreeSet, io};
 #[cfg(windows)]
 pub mod key_policy;
 #[cfg(windows)]
+#[allow(unsafe_code)]
+pub mod keyboard;
+#[cfg(windows)]
 pub mod presentation;
 pub mod snapshot_page;
 pub mod snapshot_service;
@@ -533,6 +536,7 @@ mod tests {
             );
             fill(&mut ui, &mut id);
             assert_eq!(ui.visible().unwrap().1.len(), 9);
+            assert!(keyboard::fixture_current_layout());
             let plain = Modifiers::default();
             let down = 0x0002_0001;
             let digit = Press::from_windows_key_down(0x31, down, plain, Some('1')).unwrap();
