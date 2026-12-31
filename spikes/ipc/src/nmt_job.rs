@@ -29,11 +29,11 @@ use windows::Win32::{
         },
         Pipes::CreatePipe,
         Threading::{
-            CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, InitializeProcThreadAttributeList,
-            UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW,
-            CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
-            PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-            STARTF_USESTDHANDLES, STARTUPINFOEXW,
+            CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
+            InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject,
+            CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
+            LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            PROC_THREAD_ATTRIBUTE_JOB_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
         },
     },
 };
@@ -71,9 +71,8 @@ fn counters(process: HANDLE) -> io::Result<ProcessCounters> {
         ..Default::default()
     };
     // SAFETY: live process handle and exact writable ABI layout/size.
-    let ok = unsafe {
-        K32GetProcessMemoryInfo(process, &mut data, size_of::<ProcessCounters>() as u32)
-    };
+    let ok =
+        unsafe { K32GetProcessMemoryInfo(process, &mut data, size_of::<ProcessCounters>() as u32) };
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
