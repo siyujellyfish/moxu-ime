@@ -1,5 +1,8 @@
 //! Passive TSF activation. No document mutation.
-use crate::{privacy::{activation_hint, ActivationHint}, session_gate::{FocusSubscription, SessionGate}};
+use crate::{
+    privacy::{activation_hint, ActivationHint},
+    session_gate::{FocusSubscription, SessionGate},
+};
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
@@ -103,12 +106,12 @@ impl Processor_Impl {
             .active
             .try_borrow_mut()
             .map_err(|_| Error::from_hresult(E_UNEXPECTED))? = Some(Active {
-                keys,
-                tid,
-                _sink: sink,
-                gate,
-                focus,
-            });
+            keys,
+            tid,
+            _sink: sink,
+            gate,
+            focus,
+        });
         Ok(())
     }
 }
@@ -128,10 +131,12 @@ impl ITfTextInputProcessor_Impl for Processor_Impl {
         if let Some(mut active) = old {
             // Revoke before any external COM call, including failed detach.
             active.gate.invalidate();
-            let detached = active.focus.as_mut().map_or(Ok(()), FocusSubscription::detach);
-            let result = detached.and_then(|()| unsafe {
-                active.keys.UnadviseKeyEventSink(active.tid)
-            });
+            let detached = active
+                .focus
+                .as_mut()
+                .map_or(Ok(()), FocusSubscription::detach);
+            let result =
+                detached.and_then(|()| unsafe { active.keys.UnadviseKeyEventSink(active.tid) });
             if let Err(error) = result {
                 *self
                     .active

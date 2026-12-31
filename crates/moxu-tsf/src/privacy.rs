@@ -213,8 +213,14 @@ mod tests {
     #[test]
     fn com_scope_array_and_variant_types_are_conservative() {
         use ActivationHint::*;
-        assert_eq!(classify_activation(Some(0), Some(TF_TMF_ACTIVATED)), DesktopHint);
-        assert_eq!(classify_activation(None, Some(TF_TMF_ACTIVATED)), DesktopHint);
+        assert_eq!(
+            classify_activation(Some(0), Some(TF_TMF_ACTIVATED)),
+            DesktopHint
+        );
+        assert_eq!(
+            classify_activation(None, Some(TF_TMF_ACTIVATED)),
+            DesktopHint
+        );
         for flags in [
             TF_TMF_ACTIVATED | TF_TMF_COMLESS,
             TF_TMF_ACTIVATED | TF_TMF_UIELEMENTENABLEDONLY,
@@ -224,9 +230,18 @@ mod tests {
             assert_eq!(classify_activation(Some(0), Some(flags)), Unknown);
         }
         assert_eq!(classify_activation(Some(0), None), Unknown);
-        assert_eq!(classify_activation(Some(TF_TMAE_SECUREMODE), None), Restricted);
-        assert_eq!(classify_activation(None, Some(TF_TMF_SECUREMODE)), Restricted);
-        assert_eq!(classify_activation(Some(TF_TMAE_COMLESS), Some(TF_TMF_ACTIVATED)), Unknown);
+        assert_eq!(
+            classify_activation(Some(TF_TMAE_SECUREMODE), None),
+            Restricted
+        );
+        assert_eq!(
+            classify_activation(None, Some(TF_TMF_SECUREMODE)),
+            Restricted
+        );
+        assert_eq!(
+            classify_activation(Some(TF_TMAE_COMLESS), Some(TF_TMF_ACTIVATED)),
+            Unknown
+        );
         for (scopes, expected) in [
             (vec![IS_TEXT], ScopeHint::OrdinaryHint),
             (vec![IS_DEFAULT, IS_PASSWORD], ScopeHint::Restricted),

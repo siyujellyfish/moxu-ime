@@ -442,11 +442,7 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
 
     // The same child-process fixture now consumes the reusable supervisor,
     // rather than duplicating launch, readiness, cancellation and reaping.
-    use moxu_ipc_spike::{
-        supervisor::Supervisor,
-        worker::Stamp as WorkerStamp,
-        Frame,
-    };
+    use moxu_ipc_spike::{supervisor::Supervisor, worker::Stamp as WorkerStamp, Frame};
     use std::{
         process::Command,
         time::{Duration, Instant},
@@ -456,12 +452,16 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     command
         .arg("--disposable-fixture-pipe")
         .arg(&root)
-        .args([hex(&catalog), hex(&words), hex(&symbols), hex(&bundle.context.digest)])
+        .args([
+            hex(&catalog),
+            hex(&words),
+            hex(&symbols),
+            hex(&bundle.context.digest),
+        ])
         .arg(&endpoint)
         .arg(std::process::id().to_string());
-    let mut supervisor = Supervisor::start(
-        &mut command, endpoint, 1, Duration::from_secs(5),
-    ).unwrap();
+    let mut supervisor =
+        Supervisor::start(&mut command, endpoint, 1, Duration::from_secs(5)).unwrap();
     assert!(supervisor.worker_mut().is_err());
     while !supervisor.poll_ready().unwrap() {
         std::thread::sleep(Duration::from_millis(10));
