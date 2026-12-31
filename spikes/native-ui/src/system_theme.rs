@@ -2,7 +2,7 @@
 //! No registry writes, system setting changes, hooks or background polling.
 use crate::{appearance::Palette, system_palette};
 use windows::Win32::{
-    Foundation::{LocalFree, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HLOCAL},
+    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS},
     System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD},
     UI::{
         Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
@@ -36,12 +36,11 @@ impl SystemTheme {
                 SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
             )
         };
-        // The system may allocate the scheme-name buffer. We need only flags.
-        if !high.lpszDefaultScheme.0.is_null() {
-            unsafe {
-                let _ = LocalFree(Some(HLOCAL(high.lpszDefaultScheme.0.cast())));
-            }
-        }
+        // Only consume flags. Although the HIGHCONTRASTW reference says to
+        // free lpszDefaultScheme, WinForms' SystemParametersInfo wrapper
+        // explicitly documents that SPI_GETHIGHCONTRAST returns a stable
+        // system-owned pointer. Do not dereference, retain, or free it.
+        // https://source.dot.net/System.Private.Windows.Core/Windows/Win32/PInvokeCore.SystemParametersInfo.cs.html
         result?;
         if high.dwFlags.0 & HCF_HIGHCONTRASTON.0 != 0 {
             return Ok(Self {

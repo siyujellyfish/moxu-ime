@@ -497,7 +497,9 @@ mod transport {
                 }
                 // Reuse the popup after both leases. Query actual Windows
                 // appearance without setting it, then simulate notification.
+                println!("Theme fixture: reading Windows appearance");
                 let system = moxu_ui_spike::system_theme::SystemTheme::read()?;
+                println!("Theme fixture: appearance read");
                 let stamp = Stamp {
                     revision: 3,
                     generation: 7,
@@ -518,6 +520,7 @@ mod transport {
                 popup
                     .fixture_queue_click_candidate(stamp, 0)
                     .ok_or("queued theme click")?;
+                println!("Theme fixture: dispatching notification");
                 popup.fixture_theme_changed();
                 assert!(!popup.visible());
                 assert!(popup.pump_messages(stamp).is_none());
@@ -525,6 +528,7 @@ mod transport {
                 assert!(popup.present(stamp, theme_model).is_err());
                 assert!(popup.take_appearance_change());
                 assert!(!popup.take_appearance_change());
+                println!("Theme fixture: reading fresh appearance");
                 let refreshed = moxu_ui_spike::system_theme::SystemTheme::read()?;
                 let fresh_stamp = Stamp {
                     request_id: stamp.request_id.checked_add(1).ok_or("request ID")?,
@@ -829,7 +833,8 @@ mod transport {
                     assert!(confirmed);
                     service.revoke();
                 }
-                assert!(child.0.wait()?.success());
+                let status = child.0.wait()?;
+                assert!(status.success(), "client-page fixture exited: {status}");
                 continue;
             }
             if mode == "client-select-timeout" {
