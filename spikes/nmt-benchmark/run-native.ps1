@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Root)
+param([Parameter(Mandatory)][string]$Root, [switch]$TuneAllocator)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64') { throw 'Windows x64 CI required' }
 $src = Join-Path $Root 's'
@@ -22,6 +22,19 @@ $submodules = & git -c core.longpaths=true -C $src submodule status --recursive
 if ($LASTEXITCODE -ne 0 -or @($submodules | Where-Object { $_ -notmatch '^ [0-9a-f]{40} ' }).Count -ne 0) { throw 'Submodule checkout not exact' }
 Checked git @('-C',$src,'submodule','status','--recursive')
 if ((& git -C (Join-Path $src 'bergamot-translator') rev-parse HEAD) -cne '9271618ebbdc5d21ac4dc4df9e72beb7ce644774') { throw 'Bergamot source mismatch' }
+if ($TuneAllocator) {
+    # Research-only patch against the exact Marian gitlink. 128 MiB default
+    # rounds all smaller YAML workspace values to 128 MiB and grows cache similarly.
+    $marian = Join-Path $src 'bergamot-translator/3rd_party/marian-dev'
+    if ((& git -C $marian rev-parse HEAD) -cne '2781d735d4a10dca876d61be587afdab2726293c') { throw 'Marian pin mismatch' }
+    $header = Join-Path $marian 'src/tensors/tensor_allocator.h'
+    $text = [IO.File]::ReadAllText($header)
+    $old = 'const size_t CHUNK = 128;'
+    if ([regex]::Matches($text,[regex]::Escape($old)).Count -ne 1) { throw 'Allocator patch anchor mismatch' }
+    [IO.File]::WriteAllText($header,$text.Replace($old,'const size_t CHUNK = 16;'),[Text.UTF8Encoding]::new($false))
+    Checked git @('-C',$marian,'diff','--','src/tensors/tensor_allocator.h')
+    "ALLOCATOR_CHUNK_MIB 16 $((Get-FileHash -LiteralPath $header).Hash.ToLowerInvariant())"
+}
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'native-benchmark.cpp') -Destination (Join-Path $src 'native-sample/bergamot.cpp') -Force
 $toolchain = 'C:/vcpkg/scripts/buildsystems/vcpkg.cmake'
 if (!(Test-Path $toolchain)) { throw 'Expected runner vcpkg toolchain unavailable' }
@@ -38,15 +51,66 @@ $env:OMP_NUM_THREADS = '2'
 $env:MKL_NUM_THREADS = '2'
 . (Join-Path $PSScriptRoot 'measure.ps1')
 $failures = @()
-foreach ($direction in @('zh-Hant-en','en-zh-Hant')) {
-    try {
-        $dir = Join-Path $models $direction
-        Measure-Assets 'BERGAMOT' $direction $dir $Root
-        $config = Join-Path $dir 'config.yml'
-        Measure-Worker 'BERGAMOT' $direction $exe @(('"' + $config + '"'),('"' + $fixture + '"'),$direction) $Root
-    } catch {
-        $failures += "$direction : $_"
-        Write-Warning "$direction : $_"
+if ($TuneAllocator) {
+    $ref = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'evidence/52956538976.json') -Raw | ConvertFrom-Json
+    $h1 = (Resolve-Path (Join-Path $PSScriptRoot '../../docs/phase3/nmt-holdout-h1.tsv')).Path
+    "HOLDOUT_SHA256 $((Get-FileHash -LiteralPath $h1).Hash.ToLowerInvariant())"
+    $lines = @(Get-Content -LiteralPath $h1 -Encoding UTF8)
+    if ($lines.Count -ne 51) { throw 'H1 requires 50 rows plus header' }
+    $pairs = @()
+    for ($i=1; $i -lt $lines.Count; $i++) {
+        $cols = $lines[$i].Split([char]9)
+        if ($cols.Count -ne 5 -or $cols[0] -cne ('H{0:D3}' -f $i)) { throw 'Invalid H1 identity' }
+        $pairs += ($cols[2] + [char]9 + $cols[3])
+    }
+    $holdout = Join-Path $Root 'holdout.tsv'
+    [IO.File]::WriteAllLines($holdout,[string[]]$pairs,[Text.UTF8Encoding]::new($false))
+    # Hash actual projected two-column input, as well as the frozen annotated source.
+    "HOLDOUT_PROJECTED_SHA256 $((Get-FileHash -LiteralPath $holdout).Hash.ToLowerInvariant())"
+    foreach ($workspace in @(16,32)) {
+        foreach ($direction in @('zh-Hant-en','en-zh-Hant')) {
+            $engine = "BERGAMOT-W$workspace"
+            try {
+                $dir = Join-Path $models $direction
+                $baseConfig = [IO.File]::ReadAllText((Join-Path $dir 'config.yml'))
+                if ([regex]::Matches($baseConfig,'(?m)^workspace: 128\r?$').Count -ne 1) { throw 'Workspace config anchor mismatch' }
+                $config = Join-Path $dir "workspace-$workspace.yml"
+                [IO.File]::WriteAllText($config,([regex]::Replace($baseConfig,'(?m)^workspace: 128\r?$',"workspace: $workspace")),[Text.UTF8Encoding]::new($false))
+                Measure-Worker $engine $direction $exe @(('"' + $config + '"'),('"' + $fixture + '"'),$direction) $Root
+                $prior = @($ref.results | Where-Object { $_.engine -eq 'BERGAMOT' -and $_.direction -eq $direction })
+                if ($prior.Count -ne 1 -or $prior[0].outputs.Count -ne 20) { throw 'Missing reference outputs' }
+                $actual = @(Get-Content -LiteralPath (Join-Path $Root "$engine-$direction.stdout") -Encoding UTF8 | Where-Object { $_ -cmatch '^OUTPUT\t' })
+                if ($actual.Count -ne 20) { throw 'Incomplete parity results' }
+                $mismatch = 0
+                for ($i=0; $i -lt 20; $i++) {
+                    $fields = $actual[$i].Split([char]9)
+                    if ($fields.Count -ne 4 -or [int]$fields[1] -ne $i) { throw 'Output identity mismatch' }
+                    if ($fields[3] -cne $prior[0].outputs[$i].text) {
+                        $mismatch++
+                        "PARITY_DIFF $engine $direction id=$i expected=$($prior[0].outputs[$i].text) actual=$($fields[3])"
+                    }
+                }
+                "PARITY_RESULT $engine $direction matches=$($actual.Count-$mismatch)/20 reference_run=52956538976"
+                # Holdout is diagnostic; do not hide a divergence or skip holdout because of one.
+                Measure-Worker "$engine-H1" $direction $exe @(('"' + $config + '"'),('"' + $holdout + '"'),$direction) $Root
+                if ($mismatch -ne 0) { throw 'Cross-run output difference requires review' }
+            } catch {
+                $failures += "$engine $direction : $_"
+                Write-Warning "$engine $direction : $_"
+            }
+        }
+    }
+} else {
+    foreach ($direction in @('zh-Hant-en','en-zh-Hant')) {
+        try {
+            $dir = Join-Path $models $direction
+            Measure-Assets 'BERGAMOT' $direction $dir $Root
+            $config = Join-Path $dir 'config.yml'
+            Measure-Worker 'BERGAMOT' $direction $exe @(('"' + $config + '"'),('"' + $fixture + '"'),$direction) $Root
+        } catch {
+            $failures += "$direction : $_"
+            Write-Warning "$direction : $_"
+        }
     }
 }
 if ($failures.Count -gt 0) { throw ($failures -join '; ') }

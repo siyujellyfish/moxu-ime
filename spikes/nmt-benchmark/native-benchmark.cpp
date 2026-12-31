@@ -28,14 +28,15 @@ int main(int argc, char** argv) {
             if (tab == std::string::npos || tab == 0 || tab == line.size()-1) return 3;
             inputs.push_back(direction == "zh-Hant-en" ? line.substr(0, tab) : line.substr(tab+1));
         }
-        if (inputs.size() != 20) return 3;
+        if (inputs.size() != 20 && inputs.size() != 50) return 3;
+        const int warmRounds = 100 / static_cast<int>(inputs.size());
         const char* config = argv[1];
         auto start = Clock::now();
         std::unique_ptr<void, decltype(&translator_free)> model(translator_initialize(&config, 1), translator_free);
         if (!model) return 4;
         std::cout << "SETUP_US " << us(start) << std::endl;
         std::vector<long long> times;
-        for (int repeat = 0; repeat < 6; ++repeat) {
+        for (int repeat = 0; repeat <= warmRounds; ++repeat) {
             for (size_t i = 0; i < inputs.size(); ++i) {
                 const char* input = inputs[i].c_str();
                 start = Clock::now();
@@ -49,6 +50,7 @@ int main(int argc, char** argv) {
                 else times.push_back(elapsed);
             }
         }
+        if (times.size() != 100) return 7;
         std::sort(times.begin(), times.end());
         std::cout << "WARM_COUNT " << times.size() << " P50_US " << times[49]
                   << " P95_US " << times[94] << " P99_US " << times[98] << std::endl;

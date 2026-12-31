@@ -126,7 +126,7 @@ jobs:
           git fetch --no-tags origin "$EVENT_REF"
           git checkout --detach "$EXPECTED"
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-      - name: Compare pinned native and ONNX engines on same runner
+      - name: Tune pinned native allocator and measure frozen holdout
         shell: pwsh
         run: |
           $root = Join-Path $env:RUNNER_TEMP ('mb-' + [guid]::NewGuid().ToString('N').Substring(0,8))
@@ -134,14 +134,7 @@ jobs:
           try {
             Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors | Format-List
             Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,TotalVisibleMemorySize | Format-List
-            $failures = @()
-            try { ./spikes/nmt-benchmark/run-native.ps1 $root }
-            catch { $failures += "Bergamot : $_"; Write-Warning "Bergamot : $_" }
-            try { ./spikes/nmt-benchmark/run-baseline.ps1 $root }
-            catch { $failures += "OPUS : $_"; Write-Warning "OPUS : $_" }
-            try { ./spikes/nmt-benchmark/quality-diagnostic.ps1 $root }
-            catch { $failures += "Quality diagnostic : $_"; Write-Warning "Quality diagnostic : $_" }
-            if ($failures.Count -gt 0) { throw ($failures -join '; ') }
+            ./spikes/nmt-benchmark/run-native.ps1 $root -TuneAllocator
           } finally {
             Remove-Item -LiteralPath $root -Recurse -Force
           }
