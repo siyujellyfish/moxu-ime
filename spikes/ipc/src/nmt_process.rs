@@ -8,6 +8,7 @@ use moxu_core::{
     nmt::{self, Context, Lease, Request, Response, MAX_OUTPUT_BYTES},
     translation::Direction,
 };
+use moxu_resources::nmt::VerifiedNmt;
 use std::{
     io::{self, Read, Write},
     path::Path,
@@ -85,17 +86,50 @@ pub struct Process {
 impl Process {
     /// Service-thread operation, not a key callback. Executable and arguments
     /// come only from trusted local configuration, not an NMT request.
-    pub fn spawn(
+    pub fn spawn_verified(
+        verified: VerifiedNmt,
+        context: Context,
+    ) -> Result<Self, ProcessError> {
+        let direction = verified.direction();
+        let executable = verified.executable().to_owned();
+        let config = verified.config().to_str().ok_or_else(invalid)?.to_owned();
+        let name = match direction {
+            Direction::ZhEn => "zh-Hant-en",
+            Direction::EnZh => "en-zh-Hant",
+        };
+        let args = [config.as_str(), "--mxn1-worker", name];
+        Self::launch(&executable, &args, direction, context, Some(verified))
+    }
+
+    /// Synthetic integration fixture only; not a production launch route.
+    #[doc(hidden)]
+    pub fn spawn_fixture(
         executable: &Path,
         args: &[&str],
         direction: Direction,
         context: Context,
     ) -> Result<Self, ProcessError> {
+        if executable.file_name().and_then(|name| name.to_str()) != Some("nmt-fixture.exe") {
+            return Err(invalid().into());
+        }
+        Self::launch(executable, args, direction, context, None)
+    }
+
+    fn launch(
+        executable: &Path,
+        args: &[&str],
+        direction: Direction,
+        context: Context,
+        verified: Option<VerifiedNmt>,
+    ) -> Result<Self, ProcessError> {
         let lease = Lease::new(direction, context)?;
         if !executable.is_absolute() || !executable.is_file() {
             return Err(invalid().into());
         }
-        let (child, mut input, mut output) = JobChild::spawn(executable, args)?;
+        let (mut child, mut input, mut output) = JobChild::spawn(executable, args)?;
+        if let Some(verified) = verified {
+            child.retain_verified(verified);
+        }
         let (tx, jobs) = mpsc::sync_channel::<Vec<u8>>(1);
         let (replies, rx) = mpsc::sync_channel(1);
         let io_thread = thread::Builder::new()
@@ -273,6 +307,7 @@ impl Process {
                 .join()
                 .map_err(|_| io::Error::other("NMT pipe thread failed"))?;
         }
+        self.child.release_verified();
         self.reaped = true;
         Ok(true)
     }
@@ -280,8 +315,8 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
-        // Explicit retire/try_reap required for replacement. Drop never
-        // blocks; the non-inheritable kill-on-close Job is the fallback.
+        // Explicit retire/try_reap required for replacement. Verified child
+        // Drop may wait up to five seconds to preserve file locks.
         let _ = self.retire();
     }
 }

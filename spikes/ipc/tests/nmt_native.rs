@@ -8,6 +8,7 @@ use moxu_core::{
     translation::Direction,
 };
 use moxu_ipc_spike::nmt_process::Process;
+use moxu_resources::{nmt::{RuntimePin, VerifiedNmt}, parse_digest};
 use std::{
     env, fs,
     path::Path,
@@ -23,7 +24,7 @@ fn required(name: &str) -> String {
 #[ignore = "requires verified local native build and models"]
 fn native_worker_same_host_parity_and_reap() {
     let exe = required("MOXU_NATIVE_EXE");
-    let config = required("MOXU_NATIVE_CONFIG");
+    let models = required("MOXU_NATIVE_MODELS");
     let direction_name = required("MOXU_NATIVE_DIRECTION");
     let direction = match direction_name.as_str() {
         "zh-Hant-en" => Direction::ZhEn,
@@ -62,8 +63,21 @@ fn native_worker_same_host_parity_and_reap() {
         focused: true,
         sensitivity: Sensitivity::Normal,
     };
-    let args = [config.as_str(), "--mxn1-worker", direction_name.as_str()];
-    let mut process = Process::spawn(Path::new(&exe), &args, direction, context).unwrap();
+    let runtime = Path::new(&exe).parent().unwrap();
+    let exe_pin = RuntimePin {
+        bytes: required("MOXU_NATIVE_EXE_BYTES").parse().unwrap(),
+        hash: parse_digest(&required("MOXU_NATIVE_EXE_SHA256")).unwrap(),
+    };
+    let dll_pin = RuntimePin {
+        bytes: required("MOXU_NATIVE_DLL_BYTES").parse().unwrap(),
+        hash: parse_digest(&required("MOXU_NATIVE_DLL_SHA256")).unwrap(),
+    };
+    // Negative test: do not launch an altered runtime identity.
+    let mut wrong = exe_pin;
+    wrong.hash[0] ^= 1;
+    assert!(VerifiedNmt::load(runtime, Path::new(&models), direction, wrong, dll_pin).is_err());
+    let verified = VerifiedNmt::load(runtime, Path::new(&models), direction, exe_pin, dll_pin).unwrap();
+    let mut process = Process::spawn_verified(verified, context).unwrap();
     let mut id = 0;
     for _ in 0..2 {
         for (source, target) in inputs.iter().zip(&expected) {
@@ -94,5 +108,5 @@ fn native_worker_same_host_parity_and_reap() {
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(5));
     }
-    println!("NATIVE_WORKER_PASS {direction_name} requests={id} reaped=true");
+    println!("NATIVE_WORKER_PASS {direction_name} requests={id} reaped=true verified=true job=true");
 }

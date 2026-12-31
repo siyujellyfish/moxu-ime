@@ -1,6 +1,7 @@
 //! Audited Win32 launch boundary for NMT only. Windows 11 x64 target.
 //! Job association and explicit inherited handles are set at process creation.
 //! This is process-lifetime containment, not a restricted token or network sandbox.
+use moxu_resources::nmt::VerifiedNmt;
 use std::{
     ffi::OsStr,
     fs::File,
@@ -149,6 +150,7 @@ pub(super) struct JobChild {
     // Dropping the only non-inheritable job handle kills any remaining member.
     job: OwnedHandle,
     process: OwnedHandle,
+    verified: Option<VerifiedNmt>,
 }
 
 impl JobChild {
@@ -267,10 +269,22 @@ impl JobChild {
         drop(child_output);
         drop(child_error);
         Ok((
-            Self { job, process },
+            Self {
+                job,
+                process,
+                verified: None,
+            },
             File::from(parent_input),
             File::from(parent_output),
         ))
+    }
+
+    pub(super) fn retain_verified(&mut self, verified: VerifiedNmt) {
+        self.verified = Some(verified);
+    }
+
+    pub(super) fn release_verified(&mut self) {
+        self.verified = None;
     }
 
     pub(super) fn exited(&self) -> io::Result<bool> {
@@ -283,5 +297,23 @@ impl JobChild {
 
     pub(super) fn kill(&self) -> io::Result<()> {
         unsafe { TerminateJobObject(handle(&self.job), 1) }.map_err(win)
+    }
+}
+
+impl Drop for JobChild {
+    fn drop(&mut self) {
+        if let Some(verified) = self.verified.take() {
+            // Last-resort service-thread shutdown. Do not unlock verified
+            // files until actual process exit. Never call from TSF callbacks.
+            if !self.exited().unwrap_or(false) {
+                let _ = self.kill();
+                let status = unsafe { WaitForSingleObject(handle(&self.process), 5000) };
+                if status != WAIT_OBJECT_0 {
+                    // Fail closed: keep locks until parent exit rather than
+                    // permit replacement under a child whose exit is unknown.
+                    std::mem::forget(verified);
+                }
+            }
+        }
     }
 }

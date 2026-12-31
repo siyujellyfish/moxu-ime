@@ -23,7 +23,7 @@ fn context() -> Context {
 }
 
 fn spawn(mode: &str, direction: Direction) -> Process {
-    Process::spawn(
+    Process::spawn_fixture(
         Path::new(env!("CARGO_BIN_EXE_nmt-fixture")),
         &[mode],
         direction,

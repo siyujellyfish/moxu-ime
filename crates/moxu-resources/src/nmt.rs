@@ -3,7 +3,7 @@
 //! independently approved executable/DLL digests. No runtime model discovery.
 //! File handles deny ordinary writes/deletion while retained. This does not
 //! defend against privileged writers or untrusted ancestor directory swaps.
-use crate::{invalid, parse_digest, sha256, Digest};
+use crate::{invalid, nmt_hash, parse_digest, Digest};
 use moxu_core::translation::Direction;
 use std::{
     fs::{File, OpenOptions},
@@ -100,11 +100,11 @@ fn directory(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
-fn open_exact(path: &Path, expected: u64) -> io::Result<(File, Vec<u8>)> {
+fn open_exact(path: &Path, expected: u64) -> io::Result<File> {
     if !(1..=MAX_FILE).contains(&expected) {
         return Err(invalid());
     }
-    let mut file = OpenOptions::new()
+    let file = OpenOptions::new()
         .read(true)
         .share_mode(1)
         .custom_flags(OPEN_REPARSE_POINT)
@@ -116,19 +116,12 @@ fn open_exact(path: &Path, expected: u64) -> io::Result<(File, Vec<u8>)> {
     {
         return Err(invalid());
     }
-    // One file at a time, <=64 MiB transient; bytes dropped before worker
-    // launch. No claim that this is a streaming or zero-copy hash.
-    let mut bytes = Vec::with_capacity(expected as usize);
-    (&mut file).take(expected + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 != expected {
-        return Err(invalid());
-    }
-    Ok((file, bytes))
+    Ok(file)
 }
 
 fn verify_file(path: &Path, pin: RuntimePin) -> io::Result<File> {
-    let (file, bytes) = open_exact(path, pin.bytes)?;
-    if sha256(&bytes)? != pin.hash {
+    let mut file = open_exact(path, pin.bytes)?;
+    if nmt_hash::exact(&mut file, pin.bytes)? != pin.hash {
         return Err(invalid());
     }
     Ok(file)
@@ -148,7 +141,9 @@ fn verify_config(path: &Path, expected: &str) -> io::Result<File> {
     if length > 2048 {
         return Err(invalid());
     }
-    let (file, bytes) = open_exact(path, length)?;
+    let mut file = open_exact(path, length)?;
+    let mut bytes = vec![0; length as usize];
+    file.read_exact(&mut bytes)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
     let normalized = text.replace("\r\n", "\n");
     if normalized != expected && normalized.strip_suffix('\n') != Some(expected) {
@@ -250,7 +245,7 @@ mod tests {
         std::fs::write(&path, b"original").unwrap();
         let pin = RuntimePin {
             bytes: 8,
-            hash: sha256(b"original").unwrap(),
+            hash: crate::sha256(b"original").unwrap(),
         };
         let file = verify_file(&path, pin).unwrap();
         assert!(std::fs::write(&path, b"modified").is_err());

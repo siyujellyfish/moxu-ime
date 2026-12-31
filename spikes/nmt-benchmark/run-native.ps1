@@ -95,13 +95,19 @@ if ($TuneAllocator) {
                 # Holdout is diagnostic; do not hide a divergence or skip holdout because of one.
                 Measure-Worker "$engine-H1" $direction $exe @(('"' + $config + '"'),('"' + $holdout + '"'),$direction) $Root
                 $env:MOXU_NATIVE_EXE = $exe
-                $env:MOXU_NATIVE_CONFIG = $config
+                # Research-only same-build identities, NOT independent release approval.
+                $env:MOXU_NATIVE_MODELS = $models
+                $dll = Join-Path (Split-Path $exe) 'bergamot.dll'
+                $env:MOXU_NATIVE_EXE_BYTES = [string](Get-Item -LiteralPath $exe).Length
+                $env:MOXU_NATIVE_DLL_BYTES = [string](Get-Item -LiteralPath $dll).Length
+                $env:MOXU_NATIVE_EXE_SHA256 = (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
+                $env:MOXU_NATIVE_DLL_SHA256 = (Get-FileHash -LiteralPath $dll).Hash.ToLowerInvariant()
                 $env:MOXU_NATIVE_DIRECTION = $direction
                 $env:MOXU_NATIVE_REFERENCE = Join-Path $Root "$engine-$direction.stdout"
                 try {
                     Checked cargo @('test','--manifest-path','spikes/ipc/Cargo.toml','--locked','--test','nmt_native','--','--ignored','--nocapture')
                 } finally {
-                    foreach ($key in @('MOXU_NATIVE_EXE','MOXU_NATIVE_CONFIG','MOXU_NATIVE_DIRECTION','MOXU_NATIVE_REFERENCE')) {
+                    foreach ($key in @('MOXU_NATIVE_EXE','MOXU_NATIVE_MODELS','MOXU_NATIVE_EXE_BYTES','MOXU_NATIVE_DLL_BYTES','MOXU_NATIVE_EXE_SHA256','MOXU_NATIVE_DLL_SHA256','MOXU_NATIVE_DIRECTION','MOXU_NATIVE_REFERENCE')) {
                         Remove-Item "Env:$key" -ErrorAction SilentlyContinue
                     }
                 }

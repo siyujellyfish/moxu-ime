@@ -9,6 +9,7 @@ pub mod corpus;
 mod mapped;
 pub mod naer;
 pub mod nmt;
+mod nmt_hash;
 pub mod symbols;
 pub mod translation;
 pub mod unihan;
