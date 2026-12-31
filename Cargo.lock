@@ -11,6 +11,7 @@ name = "moxu-ipc-spike"
 version = "0.1.0"
 dependencies = [
  "moxu-core",
+ "moxu-resources",
  "moxu-ui-spike",
  "windows",
  "windows-core",
