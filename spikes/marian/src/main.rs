@@ -203,6 +203,64 @@ fn main() -> AnyResult<()> {
     if !traditional && direction != "zh-en" {
         return Err("invalid direction".into());
     }
+    // Research comparison mode. Keep the historical no-corpus fixture unchanged.
+    if let Some(corpus) = args.next() {
+        if args.next().is_some() {
+            return Err("unexpected arguments".into());
+        }
+        let content = std::fs::read_to_string(corpus)?;
+        let mut inputs = Vec::new();
+        for line in content.lines() {
+            let (zh, en) = line.split_once('\t').ok_or("invalid corpus row")?;
+            if zh.is_empty() || en.is_empty() || en.contains('\t') {
+                return Err("invalid corpus row".into());
+            }
+            inputs.push(if traditional { en } else { zh });
+        }
+        if inputs.len() != 20 {
+            return Err("expected 20 comparison pairs".into());
+        }
+        let start = Instant::now();
+        ort::init_from(dll.to_str().ok_or("non-Unicode DLL path")?)
+            .with_telemetry(false)
+            .commit()?;
+        let mut translator = Marian::load(&model, traditional, profile)?;
+        println!("SETUP_US {}", start.elapsed().as_micros());
+        let mut times = Vec::new();
+        let mut failures = 0;
+        for repeat in 0..6 {
+            for (i, sentence) in inputs.iter().enumerate() {
+                let start = Instant::now();
+                let output = translator.translate(sentence);
+                let elapsed = start.elapsed().as_micros();
+                match output {
+                    Ok(text) if !text.contains(['\r', '\n', '\t']) => {
+                        if repeat == 0 {
+                            println!("OUTPUT\t{i}\t{elapsed}\t{text}");
+                        } else {
+                            times.push(elapsed);
+                        }
+                    }
+                    _ => {
+                        failures += 1;
+                        println!("FAILED_OUTPUT\t{repeat}\t{i}\t{elapsed}");
+                    }
+                }
+            }
+        }
+        if failures != 0 || times.len() != 100 {
+            return Err(format!("comparison incomplete: {failures} failures").into());
+        }
+        times.sort_unstable();
+        println!(
+            "WARM_COUNT {} P50_US {} P95_US {} P99_US {}",
+            times.len(),
+            times[49],
+            times[94],
+            times[98]
+        );
+        return Ok(());
+    }
     let examples = if traditional {
         [
             "Hello.",
