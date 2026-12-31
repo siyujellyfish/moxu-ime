@@ -6,6 +6,8 @@ use std::{collections::BTreeSet, io};
 #[cfg(windows)]
 pub mod key_ownership;
 #[cfg(windows)]
+pub mod host_keys;
+#[cfg(windows)]
 pub mod key_policy;
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -793,7 +795,34 @@ mod tests {
                 ui.route_key(token, composing, Press::plain(PhysicalKey::Down)),
                 Route::Candidate(Key::Down)
             );
-            assert!(matches!(ui.key(token, Key::Down).unwrap(), Event::Load(_)));
+            // Use the same physical-key controller for actual navigation
+            // and selection. Test callbacks must not advance the window.
+            use host_keys::{Controller, Dispatch, KeyDown, Policy};
+            let policy = Policy {
+                epoch: 1,
+                session: token.session,
+                generation: token.generation,
+                settings_revision: token.settings_revision,
+                mode: composing.mode,
+            };
+            let mut controller = Controller::default();
+            assert!(controller.begin(policy));
+            let expand_key = KeyDown {
+                token,
+                vk: 0x28,
+                flags: 0x0150_0001,
+                press: Some(Press::plain(PhysicalKey::Down)),
+            };
+            assert_eq!(
+                controller.test_down(&ui, policy, composing, expand_key),
+                Down::Offer(Route::Candidate(Key::Down))
+            );
+            assert_eq!(ui.view().token, token);
+            assert!(matches!(
+                controller.key_down(&mut ui, policy, composing, expand_key).unwrap(),
+                Dispatch::Candidate(Event::Load(_))
+            ));
+            assert!(controller.key_up(policy, composing, 0x28, 0xc150_0001));
             assert!(ui.visible().is_none());
             assert_eq!(ui.key(token, Key::Confirm).unwrap(), Event::Ignored);
             fill(&mut ui, &mut id);
@@ -818,9 +847,32 @@ mod tests {
                 ui.route_key(active, selecting, Press::plain(PhysicalKey::Text('2'))),
                 Route::Candidate(Key::Digit(2))
             );
-            let Event::Selected(selection, row) = ui.key(active, Key::Digit(2)).unwrap() else {
+            let digit_key = KeyDown {
+                token: active,
+                vk: 0x32,
+                flags: 0x0003_0001,
+                press: Some(Press::plain(PhysicalKey::Text('2'))),
+            };
+            let stale = KeyDown { token: expanded, ..digit_key };
+            assert_eq!(controller.test_down(&ui, policy, selecting, stale), Down::Host);
+            assert_eq!(controller.key_down(&mut ui, policy, selecting, stale).unwrap(), Dispatch::Host);
+            let Dispatch::Candidate(Event::Selected(selection, row)) =
+                controller.key_down(&mut ui, policy, selecting, digit_key).unwrap()
+            else {
                 panic!("active column selection");
             };
+            let repeat = KeyDown {
+                flags: 0x4003_0001,
+                press: Some(Press { repeat: true, ..digit_key.press.unwrap() }),
+                ..digit_key
+            };
+            assert_eq!(
+                controller.key_down(&mut ui, policy, selecting, repeat).unwrap(),
+                Dispatch::Suppressed
+            );
+            assert!(controller.test_up(policy, selecting, 0x32, 0xc003_0001));
+            assert!(controller.key_up(policy, selecting, 0x32, 0xc003_0001));
+            assert!(!controller.key_up(policy, selecting, 0x32, 0xc003_0001));
             assert_eq!(selection.absolute_index, 10);
             let item = set.page(set.stamp(), 10, 1).unwrap();
             assert_eq!(&row.candidate, item.items[0].candidate());
@@ -851,10 +903,31 @@ mod tests {
                 .unwrap();
             assert_eq!(model.appearance().font_dip(), 18);
             assert!(configured.mouse_down(token, 0));
+            let mut controller = Controller::default();
+            assert!(controller.begin(policy));
+            let compose_key = KeyDown {
+                token,
+                vk: 0x31,
+                flags: 0x0002_0001,
+                press: Some(Press::plain(PhysicalKey::Text('1'))),
+            };
+            assert_eq!(
+                controller.key_down(&mut configured, policy, composing, compose_key).unwrap(),
+                Dispatch::Composition(compose_key.press.unwrap())
+            );
+            assert!(!controller.test_up(policy, composing, 0x31, 0xc002_0001));
+            assert!(controller.accept_composition(policy, composing, compose_key));
+            assert!(controller.test_up(policy, composing, 0x31, 0xc002_0001));
             assert!(store.reload_bytes(
                 b"schema = 1\nmode = 'auto'\norientation = 'vertical'\npage_size = 16\nfont_size = 12\ntheme = 'dark'\ndensity = 'compact'\nhints = 'off'\naccent = '#4779B8'\nlearning = false\ntranslation = false\n"
             ).unwrap());
             let after = store.snapshot().unwrap();
+            let changed_policy = Policy { settings_revision: after.revision, ..policy };
+            assert_eq!(
+                controller.key_down(&mut configured, changed_policy, composing, compose_key).unwrap(),
+                Dispatch::Host
+            );
+            assert!(!controller.test_up(policy, composing, 0x31, 0xc002_0001));
             assert!(configured
                 .model_from_settings(5, token, selecting, &after, system)
                 .unwrap()
