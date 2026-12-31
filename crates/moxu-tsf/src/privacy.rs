@@ -60,10 +60,15 @@ pub(crate) unsafe fn activation_hint(
     classify_activation(activation, thread)
 }
 
-fn classify_desktop(station: Option<&str>, desktop: Option<&str>, input: Option<bool>) -> ActivationHint {
+fn classify_desktop(
+    station: Option<&str>,
+    desktop: Option<&str>,
+    input: Option<bool>,
+) -> ActivationHint {
     match (station, desktop, input) {
         (Some(station), Some(desktop), Some(true))
-            if station.eq_ignore_ascii_case("WinSta0") && desktop.eq_ignore_ascii_case("Default") =>
+            if station.eq_ignore_ascii_case("WinSta0")
+                && desktop.eq_ignore_ascii_case("Default") =>
         {
             ActivationHint::DesktopHint
         }
@@ -83,7 +88,8 @@ unsafe fn object_name(handle: HANDLE) -> Option<String> {
         Some(buffer.as_mut_ptr().cast()),
         (buffer.len() * std::mem::size_of::<u16>()) as u32,
         Some(&mut needed),
-    ).ok()?;
+    )
+    .ok()?;
     if needed < 2 || needed % 2 != 0 || needed as usize > std::mem::size_of_val(&buffer) {
         return None;
     }
@@ -103,7 +109,8 @@ unsafe fn object_name(handle: HANDLE) -> Option<String> {
 /// # Safety
 /// Invoke on the owning host thread, never in a background worker.
 pub(crate) unsafe fn desktop_hint() -> ActivationHint {
-    let station = GetProcessWindowStation().ok()
+    let station = GetProcessWindowStation()
+        .ok()
         .and_then(|handle| object_name(HANDLE(handle.0)));
     let desktop = GetThreadDesktop(GetCurrentThreadId()).ok();
     let name = desktop.and_then(|handle| object_name(HANDLE(handle.0)));
@@ -115,7 +122,8 @@ pub(crate) unsafe fn desktop_hint() -> ActivationHint {
             Some((&mut receives_input as *mut i32).cast()),
             std::mem::size_of::<i32>() as u32,
             None,
-        ).ok()?;
+        )
+        .ok()?;
         Some(receives_input != 0)
     });
     classify_desktop(station.as_deref(), name.as_deref(), input)
@@ -279,12 +287,27 @@ mod tests {
     #[test]
     fn com_scope_array_and_variant_types_are_conservative() {
         use ActivationHint::*;
-        assert_eq!(classify_desktop(Some("WinSta0"), Some("Default"), Some(true)), DesktopHint);
-        assert_eq!(classify_desktop(Some("winsta0"), Some("default"), Some(false)), Restricted);
-        assert_eq!(classify_desktop(Some("WinSta0"), Some("Winlogon"), Some(true)), Restricted);
-        assert_eq!(classify_desktop(Some("Service"), Some("Default"), Some(true)), Restricted);
+        assert_eq!(
+            classify_desktop(Some("WinSta0"), Some("Default"), Some(true)),
+            DesktopHint
+        );
+        assert_eq!(
+            classify_desktop(Some("winsta0"), Some("default"), Some(false)),
+            Restricted
+        );
+        assert_eq!(
+            classify_desktop(Some("WinSta0"), Some("Winlogon"), Some(true)),
+            Restricted
+        );
+        assert_eq!(
+            classify_desktop(Some("Service"), Some("Default"), Some(true)),
+            Restricted
+        );
         assert_eq!(classify_desktop(None, Some("Default"), Some(true)), Unknown);
-        assert_eq!(classify_desktop(Some("WinSta0"), Some("Default"), None), Unknown);
+        assert_eq!(
+            classify_desktop(Some("WinSta0"), Some("Default"), None),
+            Unknown
+        );
         assert_eq!(
             classify_activation(Some(0), Some(TF_TMF_ACTIVATED)),
             DesktopHint

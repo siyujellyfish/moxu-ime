@@ -7,13 +7,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             FreeLibrary, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, S_FALSE, S_OK,
         },
         System::{
-            Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, IClassFactory, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED},
+            Com::{
+                CoCreateInstance, CoInitializeEx, CoUninitialize, IClassFactory,
+                CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+            },
             LibraryLoader::{
                 GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
                 LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
             },
         },
-        UI::TextServices::{CLSID_TF_ThreadMgr, ITfTextInputProcessor, ITfTextInputProcessorEx, ITfThreadMgr, TF_TMAE_SECUREMODE},
+        UI::TextServices::{
+            CLSID_TF_ThreadMgr, ITfTextInputProcessor, ITfTextInputProcessorEx, ITfThreadMgr,
+            TF_TMAE_SECUREMODE,
+        },
     };
     use windows_core::{s, IUnknown, Interface, GUID, HRESULT, PCWSTR};
     type GetFactory =
@@ -69,9 +75,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Exercise the actual DLL's passive activation and cleanup, without
         // profile registration or secure desktop switching. The secure flag
         // is synthetic metadata only, not a true secure-desktop test.
-        let manager: ITfThreadMgr = CoCreateInstance(
-            &CLSID_TF_ThreadMgr, None::<&IUnknown>, CLSCTX_INPROC_SERVER,
-        )?;
+        let manager: ITfThreadMgr =
+            CoCreateInstance(&CLSID_TF_ThreadMgr, None::<&IUnknown>, CLSCTX_INPROC_SERVER)?;
         let tid = manager.Activate()?;
         processor.Activate(&manager, tid)?;
         assert!(processor.Activate(&manager, tid).is_err());
