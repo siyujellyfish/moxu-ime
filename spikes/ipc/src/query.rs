@@ -4,9 +4,9 @@ use moxu_core::input::{Candidate, Engine, InputMode, Origin};
 use std::{collections::BTreeSet, io};
 
 #[cfg(windows)]
-pub mod key_ownership;
-#[cfg(windows)]
 pub mod host_keys;
+#[cfg(windows)]
+pub mod key_ownership;
 #[cfg(windows)]
 pub mod key_policy;
 #[cfg(windows)]
@@ -819,7 +819,9 @@ mod tests {
             );
             assert_eq!(ui.view().token, token);
             assert!(matches!(
-                controller.key_down(&mut ui, policy, composing, expand_key).unwrap(),
+                controller
+                    .key_down(&mut ui, policy, composing, expand_key)
+                    .unwrap(),
                 Dispatch::Candidate(Event::Load(_))
             ));
             assert!(controller.key_up(policy, composing, 0x28, 0xc150_0001));
@@ -853,21 +855,38 @@ mod tests {
                 flags: 0x0003_0001,
                 press: Some(Press::plain(PhysicalKey::Text('2'))),
             };
-            let stale = KeyDown { token: expanded, ..digit_key };
-            assert_eq!(controller.test_down(&ui, policy, selecting, stale), Down::Host);
-            assert_eq!(controller.key_down(&mut ui, policy, selecting, stale).unwrap(), Dispatch::Host);
-            let Dispatch::Candidate(Event::Selected(selection, row)) =
-                controller.key_down(&mut ui, policy, selecting, digit_key).unwrap()
+            let stale = KeyDown {
+                token: expanded,
+                ..digit_key
+            };
+            assert_eq!(
+                controller.test_down(&ui, policy, selecting, stale),
+                Down::Host
+            );
+            assert_eq!(
+                controller
+                    .key_down(&mut ui, policy, selecting, stale)
+                    .unwrap(),
+                Dispatch::Host
+            );
+            let Dispatch::Candidate(Event::Selected(selection, row)) = controller
+                .key_down(&mut ui, policy, selecting, digit_key)
+                .unwrap()
             else {
                 panic!("active column selection");
             };
             let repeat = KeyDown {
                 flags: 0x4003_0001,
-                press: Some(Press { repeat: true, ..digit_key.press.unwrap() }),
+                press: Some(Press {
+                    repeat: true,
+                    ..digit_key.press.unwrap()
+                }),
                 ..digit_key
             };
             assert_eq!(
-                controller.key_down(&mut ui, policy, selecting, repeat).unwrap(),
+                controller
+                    .key_down(&mut ui, policy, selecting, repeat)
+                    .unwrap(),
                 Dispatch::Suppressed
             );
             assert!(controller.test_up(policy, selecting, 0x32, 0xc003_0001));
@@ -913,7 +932,9 @@ mod tests {
             };
             assert!(!controller.accept_composition(policy, composing, compose_key));
             assert_eq!(
-                controller.key_down(&mut configured, policy, composing, compose_key).unwrap(),
+                controller
+                    .key_down(&mut configured, policy, composing, compose_key)
+                    .unwrap(),
                 Dispatch::Composition(compose_key.press.unwrap())
             );
             assert!(!controller.test_up(policy, composing, 0x31, 0xc002_0001));
@@ -924,9 +945,14 @@ mod tests {
                 b"schema = 1\nmode = 'auto'\norientation = 'vertical'\npage_size = 16\nfont_size = 12\ntheme = 'dark'\ndensity = 'compact'\nhints = 'off'\naccent = '#4779B8'\nlearning = false\ntranslation = false\n"
             ).unwrap());
             let after = store.snapshot().unwrap();
-            let changed_policy = Policy { settings_revision: after.revision, ..policy };
+            let changed_policy = Policy {
+                settings_revision: after.revision,
+                ..policy
+            };
             assert_eq!(
-                controller.key_down(&mut configured, changed_policy, composing, compose_key).unwrap(),
+                controller
+                    .key_down(&mut configured, changed_policy, composing, compose_key)
+                    .unwrap(),
                 Dispatch::Host
             );
             assert!(!controller.test_up(policy, composing, 0x31, 0xc002_0001));

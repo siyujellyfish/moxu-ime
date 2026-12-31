@@ -149,16 +149,24 @@ impl Controller {
                 let press = event.press.ok_or_else(super::invalid)?;
                 let result = presenter.key(event.token, key);
                 match result {
-                    Ok(Event::Ignored) => Ok(if self.ownership.down(
-                        current.epoch, event.vk, event.flags, None,
-                    ) == Down::Suppress {
-                        Dispatch::Suppressed
-                    } else {
-                        Dispatch::Host
-                    }),
+                    Ok(Event::Ignored) => Ok(
+                        if self
+                            .ownership
+                            .down(current.epoch, event.vk, event.flags, None)
+                            == Down::Suppress
+                        {
+                            Dispatch::Suppressed
+                        } else {
+                            Dispatch::Host
+                        },
+                    ),
                     Ok(action) => {
                         if !self.ownership.accept_down(
-                            current.epoch, event.vk, event.flags, press, route,
+                            current.epoch,
+                            event.vk,
+                            event.flags,
+                            press,
+                            route,
                         ) {
                             // Do not publish an action without a valid owner.
                             self.revoke();
@@ -196,28 +204,20 @@ impl Controller {
         }
         event.press.is_some_and(|press| {
             self.ownership.accept_down(
-                current.epoch, event.vk, event.flags, press, Route::Composition,
+                current.epoch,
+                event.vk,
+                event.flags,
+                press,
+                Route::Composition,
             )
         })
     }
 
-    pub fn test_up(
-        &self,
-        current: Policy,
-        context: Context<'_>,
-        vk: u32,
-        flags: u32,
-    ) -> bool {
+    pub fn test_up(&self, current: Policy, context: Context<'_>, vk: u32, flags: u32) -> bool {
         self.authorized(current, context) && self.ownership.test_up(current.epoch, vk, flags)
     }
 
-    pub fn key_up(
-        &mut self,
-        current: Policy,
-        context: Context<'_>,
-        vk: u32,
-        flags: u32,
-    ) -> bool {
+    pub fn key_up(&mut self, current: Policy, context: Context<'_>, vk: u32, flags: u32) -> bool {
         if !self.authorized(current, context) {
             self.revoke();
             return false;

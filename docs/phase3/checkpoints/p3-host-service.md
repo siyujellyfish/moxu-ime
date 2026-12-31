@@ -91,3 +91,5 @@ No registration or activation. Controlled Windows 11 x64 standard-user environme
 52908396703 stopped at strict rustfmt on ownership and grouped IPC regression; no compilation evidence. Retain canonical output and retry unchanged selected gate; verified baseline remains 1defd605. No automated TSF registration or gate relaxation.
 
 52912308062 at exact 35672cc passed strict fmt/Clippy and 62 selected tests (T03 11, T04 17, T05 18 including ownership, T06 UI 6/settings 10); same actual DLL passive activation E_INVALIDARG remains. No full-gate pass and no baseline advance. 40c404e adds candidate dispatch controller; harden composition ownership to consume only exact pending KeyDown offer once, retire on next actual down/up or revoke, never authorize edit. Reuse grouped regression and checkpoint cumulative affected zones; no additional test function, dependency, workflow or PR. No auto registration, active key sink, or claimed real Win11 acceptance.
+
+52913083057 stopped at strict rustfmt for host key controller and grouped regression before compilation. Retain canonical output; baseline unchanged. Retry existing affected zones, no weakened gate.
