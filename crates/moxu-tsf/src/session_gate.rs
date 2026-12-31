@@ -26,6 +26,18 @@ struct Epoch {
 /// No input text, cookie, or COM pointer is retained by this gate.
 pub struct SessionGate(Rc<Epoch>);
 
+/// Weak, revocation-only handle for the passive key sink. It cannot
+/// publish a lease or keep an old activation alive.
+pub(crate) struct FocusInvalidator(Weak<Epoch>);
+
+impl FocusInvalidator {
+    pub(crate) fn invalidate(&self) {
+        if let Some(epoch) = self.0.upgrade() {
+            epoch.active.set(None);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Lease {
     epoch: Weak<Epoch>,
@@ -43,6 +55,10 @@ impl Default for SessionGate {
 }
 
 impl SessionGate {
+    pub(crate) fn focus_invalidator(&self) -> FocusInvalidator {
+        FocusInvalidator(Rc::downgrade(&self.0))
+    }
+
     /// Every publish, including the same stamp after focus regain, creates a
     /// new epoch. Overflow fails permanently closed rather than wrapping.
     /// Call only after independent privacy and host eligibility checks.
@@ -304,6 +320,17 @@ mod tests {
             sink.OnPushContext(None::<&ITfContext>).unwrap();
         }
         assert!(!lease.current());
+        let passive = crate::key_sink::new_sink(gate.focus_invalidator());
+        let before_focus = gate.publish(stamp()).unwrap();
+        unsafe {
+            passive.OnSetFocus(windows_core::BOOL(0)).unwrap();
+        }
+        assert!(!before_focus.current());
+        let before_regain = gate.publish(stamp()).unwrap();
+        unsafe {
+            passive.OnSetFocus(windows_core::BOOL(1)).unwrap();
+        }
+        assert!(!before_regain.current());
         let fresh = gate.publish(stamp()).unwrap();
         lease.revoke();
         assert!(fresh.current());

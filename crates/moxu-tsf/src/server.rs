@@ -1,4 +1,5 @@
 //! Passive TSF activation. No document mutation.
+use crate::{privacy::{activation_hint, ActivationHint}, session_gate::{FocusSubscription, SessionGate}};
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
@@ -50,14 +51,28 @@ impl Drop for Transition<'_> {
     }
 }
 
+struct Active {
+    keys: ITfKeystrokeMgr,
+    tid: u32,
+    _sink: ITfKeyEventSink,
+    gate: SessionGate,
+    focus: Option<FocusSubscription>,
+}
+
 #[implement(ITfTextInputProcessorEx)]
 struct Processor {
     _life: Lifetime,
     transitioning: Cell<bool>,
-    active: RefCell<Option<(ITfKeystrokeMgr, u32, ITfKeyEventSink)>>,
+    active: RefCell<Option<Active>>,
 }
-impl ITfTextInputProcessor_Impl for Processor_Impl {
-    fn Activate(&self, manager: Ref<'_, ITfThreadMgr>, tid: u32) -> Result<()> {
+
+impl Processor_Impl {
+    fn activate_passive(
+        &self,
+        manager: Ref<'_, ITfThreadMgr>,
+        tid: u32,
+        flags: Option<u32>,
+    ) -> Result<()> {
         let _transition = Transition::enter(&self.transitioning)?;
         let manager = manager
             .as_ref()
@@ -71,7 +86,15 @@ impl ITfTextInputProcessor_Impl for Processor_Impl {
             return Err(Error::from_hresult(E_UNEXPECTED));
         }
         let keys: ITfKeystrokeMgr = manager.cast()?;
-        let sink = crate::key_sink::new_sink();
+        let gate = SessionGate::default();
+        // Subscribe only for the supported desktop hint. Failure leaves
+        // this activation passive; there is no lease publication path yet.
+        let focus = if unsafe { activation_hint(manager, flags) } == ActivationHint::DesktopHint {
+            unsafe { gate.subscribe(manager) }.ok()
+        } else {
+            None
+        };
+        let sink = crate::key_sink::new_sink(gate.focus_invalidator());
         // No RefCell borrow held during external COM calls.
         unsafe {
             keys.AdviseKeyEventSink(tid, &sink, true)?;
@@ -79,9 +102,22 @@ impl ITfTextInputProcessor_Impl for Processor_Impl {
         *self
             .active
             .try_borrow_mut()
-            .map_err(|_| Error::from_hresult(E_UNEXPECTED))? = Some((keys, tid, sink));
+            .map_err(|_| Error::from_hresult(E_UNEXPECTED))? = Some(Active {
+                keys,
+                tid,
+                _sink: sink,
+                gate,
+                focus,
+            });
         Ok(())
     }
+}
+
+impl ITfTextInputProcessor_Impl for Processor_Impl {
+    fn Activate(&self, manager: Ref<'_, ITfThreadMgr>, tid: u32) -> Result<()> {
+        self.activate_passive(manager, tid, None)
+    }
+
     fn Deactivate(&self) -> Result<()> {
         let _transition = Transition::enter(&self.transitioning)?;
         let old = self
@@ -89,12 +125,18 @@ impl ITfTextInputProcessor_Impl for Processor_Impl {
             .try_borrow_mut()
             .map_err(|_| Error::from_hresult(E_UNEXPECTED))?
             .take();
-        if let Some((keys, tid, sink)) = old {
-            if let Err(error) = unsafe { keys.UnadviseKeyEventSink(tid) } {
+        if let Some(mut active) = old {
+            // Revoke before any external COM call, including failed detach.
+            active.gate.invalidate();
+            let detached = active.focus.as_mut().map_or(Ok(()), FocusSubscription::detach);
+            let result = detached.and_then(|()| unsafe {
+                active.keys.UnadviseKeyEventSink(active.tid)
+            });
+            if let Err(error) = result {
                 *self
                     .active
                     .try_borrow_mut()
-                    .map_err(|_| Error::from_hresult(E_UNEXPECTED))? = Some((keys, tid, sink));
+                    .map_err(|_| Error::from_hresult(E_UNEXPECTED))? = Some(active);
                 return Err(error);
             }
         }
@@ -102,8 +144,8 @@ impl ITfTextInputProcessor_Impl for Processor_Impl {
     }
 }
 impl ITfTextInputProcessorEx_Impl for Processor_Impl {
-    fn ActivateEx(&self, manager: Ref<'_, ITfThreadMgr>, tid: u32, _flags: u32) -> Result<()> {
-        self.Activate(manager, tid)
+    fn ActivateEx(&self, manager: Ref<'_, ITfThreadMgr>, tid: u32, flags: u32) -> Result<()> {
+        self.activate_passive(manager, tid, Some(flags))
     }
 }
 

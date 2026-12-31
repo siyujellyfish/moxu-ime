@@ -17,6 +17,44 @@ pub enum ScopeHint {
     OrdinaryHint,
 }
 
+/// Conservative activation metadata, never an authorization. Only an
+/// ordinary activated desktop thread is eligible for further checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ActivationHint {
+    Restricted,
+    Unknown,
+    DesktopHint,
+}
+
+fn classify_activation(activation: Option<u32>, thread: Option<u32>) -> ActivationHint {
+    if activation.is_some_and(|flags| flags & TF_TMAE_SECUREMODE != 0)
+        || thread.is_some_and(|flags| flags & TF_TMF_SECUREMODE != 0)
+    {
+        return ActivationHint::Restricted;
+    }
+    // Unknown bits, COM-less, console, WOW16, UIElement-only and immersive
+    // modes are not admitted to the current desktop candidate architecture.
+    if activation.is_some_and(|flags| flags != 0) || thread != Some(TF_TMF_ACTIVATED) {
+        return ActivationHint::Unknown;
+    }
+    ActivationHint::DesktopHint
+}
+
+/// Read activation metadata only. A DesktopHint does not prove that the
+/// input desktop or focused field is safe, or authorize IPC or learning.
+/// # Safety
+/// Caller owns the current activated TSF apartment.
+pub(crate) unsafe fn activation_hint(
+    manager: &ITfThreadMgr,
+    activation: Option<u32>,
+) -> ActivationHint {
+    let thread = manager
+        .cast::<ITfThreadMgrEx>()
+        .ok()
+        .and_then(|manager| unsafe { manager.GetActiveFlags().ok() });
+    classify_activation(activation, thread)
+}
+
 fn classify(scopes: &[InputScope]) -> ScopeHint {
     if scopes.is_empty() || scopes.len() > 32 {
         return ScopeHint::Unknown;
@@ -174,6 +212,21 @@ mod tests {
 
     #[test]
     fn com_scope_array_and_variant_types_are_conservative() {
+        use ActivationHint::*;
+        assert_eq!(classify_activation(Some(0), Some(TF_TMF_ACTIVATED)), DesktopHint);
+        assert_eq!(classify_activation(None, Some(TF_TMF_ACTIVATED)), DesktopHint);
+        for flags in [
+            TF_TMF_ACTIVATED | TF_TMF_COMLESS,
+            TF_TMF_ACTIVATED | TF_TMF_UIELEMENTENABLEDONLY,
+            TF_TMF_ACTIVATED | TF_TMF_IMMERSIVEMODE,
+            0,
+        ] {
+            assert_eq!(classify_activation(Some(0), Some(flags)), Unknown);
+        }
+        assert_eq!(classify_activation(Some(0), None), Unknown);
+        assert_eq!(classify_activation(Some(TF_TMAE_SECUREMODE), None), Restricted);
+        assert_eq!(classify_activation(None, Some(TF_TMF_SECUREMODE)), Restricted);
+        assert_eq!(classify_activation(Some(TF_TMAE_COMLESS), Some(TF_TMF_ACTIVATED)), Unknown);
         for (scopes, expected) in [
             (vec![IS_TEXT], ScopeHint::OrdinaryHint),
             (vec![IS_DEFAULT, IS_PASSWORD], ScopeHint::Restricted),
