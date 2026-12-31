@@ -300,9 +300,9 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         raw: "i".into(),
     };
     {
-        let mut conn = runtime.connect(lease, &layout).unwrap();
+        let mut conn = runtime.connect_bound(lease, &binding, &layout).unwrap();
         let reply = conn
-            .dispatch_bound(&begin.encode(1).unwrap(), &binding, 4, Eligibility::Allowed, true, 100)
+            .dispatch(&begin.encode(1).unwrap(), lease, 100)
             .unwrap();
         let meta = begin.accept(&reply, 1).unwrap();
         assert!(meta.total > 1);
@@ -323,9 +323,7 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         };
         let changed = std::str::from_utf8(initial).unwrap().replace("learning = true", "learning = false");
         assert!(settings.reload_bytes(changed.as_bytes()).unwrap());
-        assert!(conn.dispatch_bound(
-            &ack.encode(4).unwrap(), &binding, 4, Eligibility::Allowed, true, 100,
-        ).is_err());
+        assert!(conn.dispatch(&ack.encode(4).unwrap(), lease, 100).is_err());
         assert!(conn.pending_deadline().is_none());
         assert!(conn.dispatch(&ack.encode(5).unwrap(), lease, 100).is_err());
     }
@@ -348,7 +346,7 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         ..scope
     };
     {
-        let mut conn = runtime.connect(lease, &layout).unwrap();
+        let mut conn = runtime.connect_bound(lease, &binding, &layout).unwrap();
         let begin = Begin { scope, ..begin };
         conn.dispatch(&begin.encode(1).unwrap(), lease, 100)
             .unwrap();
@@ -366,9 +364,7 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
             selection_id: 3,
             outcome: Outcome::Applied,
         };
-        let receipt = conn.dispatch_bound(
-            &ack.encode(4).unwrap(), &binding, 5, Eligibility::Allowed, true, 100,
-        ).unwrap();
+        let receipt = conn.dispatch(&ack.encode(4).unwrap(), lease, 100).unwrap();
         assert_eq!(Receipt::accept(&receipt, 4, 3).unwrap(), Receipt::Recorded);
         assert!(conn.dispatch(&ack.encode(5).unwrap(), lease, 100).is_err());
     }

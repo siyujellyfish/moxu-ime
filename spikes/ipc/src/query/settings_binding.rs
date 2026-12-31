@@ -15,6 +15,7 @@ pub struct Preferences {
 /// Hold the exact Store and snapshot. Replacing a snapshot and then
 /// restoring identical settings never revalidates this binding.
 /// Capture only from the caller's trusted local settings Store.
+#[derive(Clone)]
 pub struct Binding {
     store: Arc<Store>,
     snapshot: Arc<Snapshot>,

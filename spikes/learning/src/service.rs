@@ -123,8 +123,25 @@ impl Runtime {
             layout: layout.clone(),
             session,
             initial: None,
+            binding: None,
             closed: false,
         })
+    }
+
+    /// Bind the entire connection to a specific Store snapshot. The
+    /// independently authorized lease still has to match each dispatch.
+    pub fn connect_bound(
+        &mut self,
+        lease: Lease,
+        binding: &Binding,
+        layout: &ZhuyinLayout,
+    ) -> io::Result<Connection<'_>> {
+        if Lease::from_settings(binding, lease.session, lease.eligibility, lease.learning)? != lease {
+            return Err(invalid());
+        }
+        let mut connection = self.connect(lease, layout)?;
+        connection.binding = Some(binding.clone());
+        Ok(connection)
     }
 
     /// Serve one independently authorized connection using the existing
@@ -180,6 +197,7 @@ pub struct Connection<'a> {
     layout: ZhuyinLayout,
     session: Session,
     initial: Option<CommitPolicy>,
+    binding: Option<Binding>,
     closed: bool,
 }
 
@@ -191,28 +209,8 @@ impl Connection<'_> {
     pub fn revoke(&mut self) {
         self.session.revoke();
         self.initial = None;
+        self.binding = None;
         self.closed = true;
-    }
-
-    /// Resolve the exact bound snapshot at every dispatch, not from
-    /// client-provided settings revision or stale opt-in. The owner still
-    /// supplies independently verified current session and eligibility.
-    pub fn dispatch_bound(
-        &mut self,
-        frame: &Frame,
-        binding: &Binding,
-        session: u64,
-        eligibility: Eligibility,
-        learning_authorized: bool,
-        day: u32,
-    ) -> io::Result<Frame> {
-        match Lease::from_settings(binding, session, eligibility, learning_authorized) {
-            Ok(lease) => self.dispatch(frame, lease, day),
-            Err(error) => {
-                self.revoke();
-                Err(error)
-            }
-        }
     }
 
     /// Call only on the worker after obtaining a current trusted policy.
@@ -229,6 +227,13 @@ impl Connection<'_> {
     fn dispatch_inner(&mut self, frame: &Frame, current: Lease, day: u32) -> io::Result<Frame> {
         if self.closed || current != self.lease || !current.allowed() || day > MAX_DAY {
             return Err(invalid());
+        }
+        if let Some(binding) = &self.binding {
+            if Lease::from_settings(binding, current.session, current.eligibility, current.learning)?
+                != current
+            {
+                return Err(invalid());
+            }
         }
         let day = day.max(self.runtime.high_water_day);
         self.runtime.high_water_day = day;

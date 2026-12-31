@@ -84,6 +84,7 @@ pub enum Dispatch {
 #[derive(Default)]
 pub struct Controller {
     policy: Option<Policy>,
+    binding: Option<Binding>,
     ownership: Ownership,
     pending_composition: Option<KeyDown>,
 }
@@ -100,14 +101,36 @@ impl Controller {
         true
     }
 
+    /// Install the exact binding for the entire focus epoch. Every
+    /// preview, actual callback and composition acknowledgement checks
+    /// it; the caller cannot accidentally omit it on one event.
+    pub fn begin_bound(&mut self, policy: Policy, binding: &Binding) -> bool {
+        if Policy::from_settings(binding, policy.epoch, policy.session, policy.generation)
+            .ok() != Some(policy)
+        {
+            self.revoke();
+            return false;
+        }
+        if !self.begin(policy) {
+            return false;
+        }
+        self.binding = Some(binding.clone());
+        true
+    }
+
     pub fn revoke(&mut self) {
         self.policy = None;
+        self.binding = None;
         self.pending_composition = None;
         self.ownership.revoke();
     }
 
     fn authorized(&self, current: Policy, context: Context<'_>) -> bool {
         self.policy == Some(current)
+            && self.binding.as_ref().is_none_or(|binding| {
+                Policy::from_settings(binding, current.epoch, current.session, current.generation)
+                    .ok() == Some(current)
+            })
             && context.focused
             && context.eligibility == Eligibility::Allowed
             && context.mode == current.mode
@@ -140,27 +163,6 @@ impl Controller {
             event.flags,
             Self::intent(presenter, context, event),
         )
-    }
-
-    /// Settings-bound dispatch for the default-mode host path. A stale
-    /// binding, lock contention, or mismatched policy revokes the UI and
-    /// pending ownership; never dispatch on a cached settings snapshot.
-    pub fn key_down_bound(
-        &mut self,
-        presenter: &mut Presenter,
-        current: Policy,
-        binding: &Binding,
-        context: Context<'_>,
-        event: KeyDown,
-    ) -> io::Result<Dispatch> {
-        if Policy::from_settings(binding, current.epoch, current.session, current.generation)
-            .ok() != Some(current)
-        {
-            self.revoke();
-            presenter.invalidate();
-            return Ok(Dispatch::Host);
-        }
-        self.key_down(presenter, current, context, event)
     }
 
     /// Revalidate independently supplied policy before any semantic action.

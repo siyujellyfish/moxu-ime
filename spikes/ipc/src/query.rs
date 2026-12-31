@@ -931,7 +931,7 @@ mod tests {
             assert_eq!(model.appearance().font_dip(), 18);
             assert!(configured.mouse_down(token, 0));
             let mut controller = Controller::default();
-            assert!(controller.begin(policy));
+            assert!(controller.begin_bound(policy, &binding));
             let compose_key = KeyDown {
                 token,
                 vk: 0x31,
@@ -941,7 +941,7 @@ mod tests {
             assert!(!controller.accept_composition(policy, composing, compose_key));
             assert_eq!(
                 controller
-                    .key_down_bound(&mut configured, policy, &binding, composing, compose_key)
+                    .key_down(&mut configured, policy, composing, compose_key)
                     .unwrap(),
                 Dispatch::Composition(compose_key.press.unwrap())
             );
@@ -949,11 +949,20 @@ mod tests {
             assert!(controller.accept_composition(policy, composing, compose_key));
             assert!(!controller.accept_composition(policy, composing, compose_key));
             assert!(controller.test_up(policy, composing, 0x31, 0xc002_0001));
+            assert!(controller.key_up(policy, composing, 0x31, 0xc002_0001));
+            assert_eq!(
+                controller
+                    .key_down(&mut configured, policy, composing, compose_key)
+                    .unwrap(),
+                Dispatch::Composition(compose_key.press.unwrap())
+            );
             assert!(store.reload_bytes(
                 b"schema = 1\nmode = 'auto'\norientation = 'vertical'\npage_size = 16\nfont_size = 12\ntheme = 'dark'\ndensity = 'compact'\nhints = 'off'\naccent = '#4779B8'\nlearning = false\ntranslation = false\n"
             ).unwrap());
             let after = store.snapshot().unwrap();
             assert!(binding.current().is_err());
+            assert!(!controller.test_up(policy, composing, 0x31, 0xc002_0001));
+            assert!(!controller.accept_composition(policy, composing, compose_key));
             let fresh_binding = settings_binding::Binding::capture(store.clone()).unwrap();
             let changed_policy = Policy::from_settings(
                 &fresh_binding, policy.epoch + 1, policy.session, policy.generation,
@@ -961,7 +970,7 @@ mod tests {
             assert_eq!(changed_policy.settings_revision, after.revision);
             assert_eq!(
                 controller
-                    .key_down_bound(&mut configured, policy, &binding, composing, compose_key)
+                    .key_down(&mut configured, policy, composing, compose_key)
                     .unwrap(),
                 Dispatch::Host
             );
