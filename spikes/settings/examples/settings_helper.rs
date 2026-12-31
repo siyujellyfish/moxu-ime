@@ -21,7 +21,10 @@ fn watch(root: PathBuf, target: Watch) -> Result<(), ()> {
     let initial = store.snapshot().map_err(|_| ())?;
     let next = match target {
         Watch::Page { expected, next } => {
-            if expected != initial.settings.page_size || expected == next || !(1..=16).contains(&next) {
+            if expected != initial.settings.page_size
+                || expected == next
+                || !(1..=16).contains(&next)
+            {
                 return Err(());
             }
             (next, None)
@@ -49,7 +52,10 @@ fn watch(root: PathBuf, target: Watch) -> Result<(), ()> {
     loop {
         if let Ok(current) = store.snapshot() {
             let matches = current.settings.page_size == next.0
-                && next.1.as_ref().is_none_or(|settings| settings == &current.settings);
+                && next
+                    .1
+                    .as_ref()
+                    .is_none_or(|settings| settings == &current.settings);
             if current.revision > initial.revision && matches {
                 worker.shutdown().map_err(|_| ())?;
                 if initial.settings != original {
