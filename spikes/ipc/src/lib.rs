@@ -11,6 +11,8 @@ use std::io::{self, Read, Write};
 mod nmt_job;
 #[cfg(windows)]
 pub mod nmt_process;
+#[cfg(windows)]
+pub mod nmt_supervisor;
 pub mod paging;
 pub mod query;
 pub mod selection;
