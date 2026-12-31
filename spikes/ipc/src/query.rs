@@ -6,6 +6,8 @@ use std::{collections::BTreeSet, io};
 #[cfg(windows)]
 pub mod key_policy;
 #[cfg(windows)]
+pub mod key_ownership;
+#[cfg(windows)]
 #[allow(unsafe_code)]
 pub mod keyboard;
 #[cfg(windows)]
@@ -570,6 +572,42 @@ mod tests {
                 ..plain
             };
             assert!(Press::from_windows_key_down(0x31, down, control, Some('1')).is_none());
+            // Test callbacks are observational, only accepted down events
+            // acquire a physical key. Candidate revisions are independent.
+            use key_ownership::{Down, Ownership};
+            let mut owned = Ownership::default();
+            assert!(owned.begin(1));
+            let confirm = Route::Candidate(Key::Confirm);
+            let enter_down = 0x001c_0001;
+            let enter_up = 0xc01c_0001;
+            let repeated = Press { repeat: true, ..enter };
+            for _ in 0..2 {
+                assert_eq!(owned.down(1, 0x0d, enter_down, Some((enter, confirm))), Down::Offer(confirm));
+            }
+            assert!(!owned.test_up(1, 0x0d, enter_up));
+            assert!(!owned.up(1, 0x0d, enter_up));
+            assert_eq!(owned.down(1, 0x0d, 0x401c_0001, Some((repeated, confirm))), Down::Host);
+            assert!(owned.accept_down(1, 0x0d, enter_down, enter, confirm));
+            assert_eq!(owned.down(1, 0x0d, enter_down, Some((enter, confirm))), Down::Suppress);
+            assert_eq!(owned.down(1, 0x0d, 0x401c_0001, Some((repeated, Route::Composition))), Down::Suppress);
+            assert!(!owned.test_up(1, 0x0d, 0xc11c_0001));
+            assert!(owned.test_up(1, 0x0d, enter_up));
+            assert!(owned.test_up(1, 0x0d, enter_up));
+            assert!(owned.up(1, 0x0d, enter_up));
+            assert!(!owned.up(1, 0x0d, enter_up));
+            let arrow = Press::plain(PhysicalKey::Right);
+            let movement = Route::Candidate(Key::Right);
+            assert!(owned.accept_down(1, 0x27, 0x014d_0001, arrow, movement));
+            let repeated = Press { repeat: true, ..arrow };
+            assert_eq!(owned.down(1, 0x27, 0x414d_0001, Some((repeated, movement))), Down::Offer(movement));
+            assert_eq!(owned.down(1, 0x27, 0x414d_0001, Some((repeated, confirm))), Down::Suppress);
+            owned.revoke();
+            assert!(!owned.up(1, 0x27, 0xc14d_0001));
+            assert!(!owned.begin(1));
+            assert!(owned.begin(2));
+            assert_eq!(owned.down(1, 0x0d, enter_down, Some((enter, confirm))), Down::Host);
+            assert_eq!(owned.down(2, 0x0d, 0x401c_0001, Some((Press { repeat: true, ..enter }, confirm))), Down::Host);
+            assert!(!owned.accept_down(2, 0x0d, enter_down, enter, Route::Host));
             for digit in ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'] {
                 assert_eq!(
                     ui.route_key(token, composing, Press::plain(PhysicalKey::Text(digit))),
