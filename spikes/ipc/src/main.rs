@@ -495,6 +495,33 @@ mod transport {
                     assert!(popup.take_mouse_intent(stamp).is_none());
                     popup_id += 1;
                 }
+                // Reuse the popup after both leases. Query actual Windows
+                // appearance without setting it, then simulate notification.
+                let system = moxu_ui_spike::system_theme::SystemTheme::read()?;
+                let stamp = Stamp {
+                    revision: 3,
+                    generation: 7,
+                    request_id: popup_id,
+                    offset: 0,
+                };
+                let theme_model = moxu_ui_spike::Model::new(
+                    stamp,
+                    1,
+                    &["名".to_owned()],
+                    moxu_ui_spike::Orientation::Horizontal,
+                )?.with_appearance(moxu_ui_spike::appearance::Appearance::new(
+                    18, false, system.palette,
+                ).ok_or("system appearance")?);
+                popup.present(stamp, theme_model.clone())?;
+                popup.fixture_queue_click_candidate(stamp, 0).ok_or("queued theme click")?;
+                popup.fixture_theme_changed();
+                assert!(!popup.visible());
+                assert!(popup.pump_messages(stamp).is_none());
+                assert!(popup.select(stamp, 0).is_none());
+                assert!(popup.present(stamp, theme_model).is_err());
+                assert!(popup.take_appearance_change());
+                assert!(!popup.take_appearance_change());
+                println!("Read-only system theme and HWND notification stale-click revocation: PASS");
                 println!("D expanded Presenter -> HWND automatic/GDI, configured light/dark font/density, nonselectable hint footer, stale column click, drag rejection and exact final row: PASS");
                 println!(
                     "Q2/P2/C2/A1 over authenticated named pipe, NotApplied fixture receipt: PASS"

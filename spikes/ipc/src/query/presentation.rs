@@ -47,6 +47,15 @@ pub struct SystemAppearance {
     pub high_contrast: bool,
 }
 
+impl From<moxu_ui_spike::system_theme::SystemTheme> for SystemAppearance {
+    fn from(value: moxu_ui_spike::system_theme::SystemTheme) -> Self {
+        Self {
+            palette: value.palette,
+            high_contrast: value.high_contrast,
+        }
+    }
+}
+
 pub struct Presenter {
     nav: Navigation,
     total: u32,

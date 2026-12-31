@@ -6,6 +6,7 @@ use std::{
     rc::Rc,
 };
 pub mod appearance;
+pub mod system_theme;
 mod geometry;
 pub mod navigation;
 mod renderer;
@@ -15,6 +16,7 @@ use renderer::Renderer;
 thread_local! {
     static RENDERER: RefCell<Renderer> = RefCell::new(Renderer::default());
     static ACTIVE_MODEL: RefCell<Option<Model>> = const { RefCell::new(None) };
+    static APPEARANCE_DIRTY: Cell<bool> = const { Cell::new(false) };
     static CLICKED_INDEX: Cell<Option<u32>> = const { Cell::new(None) };
     static CLICK_ARMED: Cell<Option<u32>> = const { Cell::new(None) };
     static SELECTED_INDEX: Cell<Option<u32>> = const { Cell::new(None) };
@@ -651,6 +653,22 @@ unsafe extern "system" fn window_proc(
             SELECTED_INDEX.with(|selected| selected.set(None));
             LRESULT(0)
         }
+        WM_THEMECHANGED | WM_SYSCOLORCHANGE | WM_SETTINGCHANGE => {
+            // No registry reads or host callbacks from the WndProc.
+            APPEARANCE_DIRTY.with(|dirty| dirty.set(true));
+            ACTIVE_MODEL.with(|active| *active.borrow_mut() = None);
+            CLICK_ARMED.with(|armed| armed.set(None));
+            CLICKED_INDEX.with(|clicked| clicked.set(None));
+            SELECTED_INDEX.with(|selected| selected.set(None));
+            release_own_capture(hwnd);
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            let _ = RENDERER.try_with(|r| {
+                if let Ok(mut renderer) = r.try_borrow_mut() {
+                    renderer.invalidate_resources();
+                }
+            });
+            LRESULT(0)
+        }
         WM_DPICHANGED => {
             CLICK_ARMED.with(|armed| armed.set(None));
             CLICKED_INDEX.with(|clicked| clicked.set(None));
@@ -764,6 +782,7 @@ impl Popup {
             ) {
                 Ok(hwnd) => {
                     RENDERER.with(|r| r.borrow_mut().reset(RenderPolicy::Automatic));
+                    APPEARANCE_DIRTY.with(|dirty| dirty.set(false));
                     Ok(Self {
                         hwnd,
                         module,
@@ -791,6 +810,26 @@ impl Popup {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
             let _ = SetWindowTextW(self.hwnd, w!(""));
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
+        }
+    }
+
+    /// Consume a coalesced appearance change. The caller must invalidate
+    /// its Presenter and resolve a fresh system/settings snapshot before
+    /// publishing under a new presentation/request ID.
+    pub fn take_appearance_change(&mut self) -> bool {
+        if !APPEARANCE_DIRTY.with(Cell::get) {
+            return false;
+        }
+        self.hide();
+        APPEARANCE_DIRTY.with(|dirty| dirty.set(false));
+        true
+    }
+
+    /// Disposable fixture only: exercise the real notification handler,
+    /// without changing system settings.
+    pub fn fixture_theme_changed(&self) {
+        unsafe {
+            SendMessageW(self.hwnd, WM_THEMECHANGED, None, None);
         }
     }
 
@@ -830,7 +869,8 @@ impl Popup {
         self.present_at_inner(current, model, anchor)
     }
     fn present_at_inner(&mut self, current: Stamp, model: Model, anchor: RECT) -> Result<()> {
-        if model.stamp != current
+        if APPEARANCE_DIRTY.with(Cell::get)
+            || model.stamp != current
             || current.request_id <= self.last_request
             || anchor.right < anchor.left
             || anchor.bottom <= anchor.top
@@ -975,6 +1015,10 @@ impl Popup {
                 self.hide();
                 return Err(fail());
             }
+        }
+        if APPEARANCE_DIRTY.with(Cell::get) {
+            self.hide();
+            return Err(fail());
         }
         self.last_request = current.request_id;
         self.model = Some(model);
@@ -1229,6 +1273,10 @@ impl Popup {
     }
 
     pub fn select(&mut self, current: Stamp, local_index: u32) -> Option<Intent> {
+        if APPEARANCE_DIRTY.with(Cell::get) {
+            self.hide();
+            return None;
+        }
         let intent = self
             .model
             .as_ref()
