@@ -5,6 +5,7 @@ mod transport {
         input::{Engine, InputMode},
         lexicon::{Lexicon, Mode},
     };
+    use moxu_ipc_spike::server::{current_sid, AnyResult, ChildGuard, Pipe, NORMAL};
     use moxu_ipc_spike::{
         client::Client,
         paging,
@@ -25,7 +26,6 @@ mod transport {
         },
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
-    use moxu_ipc_spike::server::{current_sid, AnyResult, ChildGuard, Pipe, NORMAL};
     use windows::Win32::{
         Foundation::{HANDLE, POINT, RECT},
         System::Pipes::GetNamedPipeServerProcessId,
@@ -666,10 +666,9 @@ mod transport {
             if args.next().is_some() {
                 return Err("unexpected argument".into());
             }
-            return moxu_ipc_spike::bridge_fixture::run(
-                std::path::Path::new(&executable),
-                |_| Ok(()),
-            );
+            return moxu_ipc_spike::bridge_fixture::run(std::path::Path::new(&executable), |_| {
+                Ok(())
+            });
         }
         if mode != "server" {
             return client(
@@ -785,9 +784,11 @@ mod transport {
                 session.page(&q, &lex)?.write_to(&mut pipe)?;
                 let choice = Frame::read_from(&mut pipe)?;
                 let response = session.control(&choice)?;
-                pipe.cap_deadline(session
-                    .pending_deadline()
-                    .ok_or("missing reservation deadline")?);
+                pipe.cap_deadline(
+                    session
+                        .pending_deadline()
+                        .ok_or("missing reservation deadline")?,
+                );
                 response.write_to(&mut pipe)?;
                 let result = Frame::read_from(&mut pipe);
                 assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);

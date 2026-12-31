@@ -14,10 +14,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-pub fn run(
-    executable: &Path,
-    confirm: impl FnOnce(Confirmed) -> AnyResult<()>,
-) -> AnyResult<()> {
+pub fn run(executable: &Path, confirm: impl FnOnce(Confirmed) -> AnyResult<()>) -> AnyResult<()> {
     let sid = current_sid()?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let name = format!(r"\\.\pipe\MoXu-spike-{}-{stamp}", std::process::id());
@@ -33,8 +30,8 @@ pub fn run(
     pipe.verify_client(child.0.id())?;
     // Both sides use the original synthetic fixture. The service
     // holds the immutable set and its real dictionary identity.
-    use moxu_core::{input::Eligibility, snapshot::VersionedEngine};
     use crate::query::{snapshot_page, snapshot_service};
+    use moxu_core::{input::Eligibility, snapshot::VersionedEngine};
     let lex = Lexicon::from_tsv(include_str!("../../../resources/fixtures/lexicon.tsv"))?;
     let generation = std::num::NonZeroU32::new(7).unwrap();
     let engine = VersionedEngine::from_lexicon(generation, lex, &[]);

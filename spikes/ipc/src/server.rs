@@ -21,7 +21,8 @@ use windows::Win32::{
         TOKEN_USER,
     },
     Storage::FileSystem::{
-        ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX,
+        ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED,
+        PIPE_ACCESS_DUPLEX,
     },
     System::{
         Pipes::{
@@ -177,9 +178,8 @@ impl Pipe {
                 return Ok(0)
             }
             Err(error) if error.code() == HRESULT::from_win32(ERROR_IO_PENDING.0) => {
-                let status = unsafe {
-                    WaitForSingleObject(event.0, wait_ms(self.deadline).unwrap_or(0))
-                };
+                let status =
+                    unsafe { WaitForSingleObject(event.0, wait_ms(self.deadline).unwrap_or(0)) };
                 if status != WAIT_OBJECT_0 {
                     let wait_error = if status == WAIT_TIMEOUT {
                         timeout()
@@ -249,4 +249,3 @@ impl Write for Pipe {
         Ok(())
     }
 }
-

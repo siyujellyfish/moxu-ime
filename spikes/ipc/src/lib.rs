@@ -2,13 +2,13 @@
 #![deny(unsafe_code)]
 // Audited Win32 transport boundaries; wire and worker modules still deny unsafe.
 #[cfg(windows)]
+pub mod bridge_fixture;
+#[cfg(windows)]
 #[allow(unsafe_code)]
 pub mod client;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 pub mod server;
-#[cfg(windows)]
-pub mod bridge_fixture;
 use std::io::{self, Read, Write};
 
 pub mod paging;
