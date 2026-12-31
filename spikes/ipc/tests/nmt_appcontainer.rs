@@ -65,7 +65,10 @@ fn probe(exe: &Path, sid: Option<&str>, mode: &str, port: u16) -> String {
 fn appcontainer_loopback_positive_negative() {
     let exe = env::var("MOXU_PROBE_EXE").unwrap();
     let sid = env::var("MOXU_PROBE_SID").unwrap();
-    for (mode, address) in [("loopback-probe", "127.0.0.1:0"), ("loopback6-probe", "[::1]:0")] {
+    for (mode, address) in [
+        ("loopback-probe", "127.0.0.1:0"),
+        ("loopback6-probe", "[::1]:0"),
+    ] {
         let listener = TcpListener::bind(address).unwrap();
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();

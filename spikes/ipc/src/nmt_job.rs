@@ -20,9 +20,9 @@ use windows::Win32::{
         WAIT_TIMEOUT,
     },
     Security::{
-        Authorization::ConvertStringSidToSidW, EqualSid, GetTokenInformation,
-        TokenAppContainerSid, TokenCapabilities, TokenIsAppContainer, PSID, SECURITY_ATTRIBUTES,
-        SECURITY_CAPABILITIES, TOKEN_APPCONTAINER_INFORMATION, TOKEN_QUERY,
+        Authorization::ConvertStringSidToSidW, EqualSid, GetTokenInformation, TokenAppContainerSid,
+        TokenCapabilities, TokenIsAppContainer, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
+        TOKEN_APPCONTAINER_INFORMATION, TOKEN_QUERY,
     },
     Storage::FileSystem::{
         CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -39,10 +39,9 @@ use windows::Win32::{
             CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
             InitializeProcThreadAttributeList, OpenProcessToken, ResumeThread,
             UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
-            CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
-            LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-            PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
-            STARTF_USESTDHANDLES, STARTUPINFOEXW,
+            CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
+            PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESTDHANDLES, STARTUPINFOEXW,
         },
     },
 };
@@ -215,9 +214,8 @@ impl ProbeSid {
         // TOKEN_GROUPS starts with a DWORD GroupCount, followed by aligned
         // SID_AND_ATTRIBUTES entries. Inspect only the count, not pointers.
         let mut bytes = 0;
-        let _ = unsafe {
-            GetTokenInformation(handle(&token), TokenCapabilities, None, 0, &mut bytes)
-        };
+        let _ =
+            unsafe { GetTokenInformation(handle(&token), TokenCapabilities, None, 0, &mut bytes) };
         if bytes < size_of::<u32>() as u32 || bytes > 65536 {
             return Err(invalid());
         }
@@ -246,7 +244,7 @@ impl ProbeSid {
 
 impl Drop for ProbeSid {
     fn drop(&mut self) {
-        let _ = unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
+        let _ = unsafe { LocalFree(Some(HLOCAL(self.0 .0))) };
     }
 }
 
