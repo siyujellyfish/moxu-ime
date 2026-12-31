@@ -76,6 +76,30 @@ impl NmtService {
     /// this call never queues, retries, or replays a request.
     pub fn request(
         &mut self,
+        snapshot: impl FnMut() -> Context,
+        direction: Direction,
+        text: &str,
+        deadline: Instant,
+    ) -> Result<u64, ProcessError> {
+        self.request_inner(None, snapshot, direction, text, deadline)
+    }
+
+    // The authenticated route binds its decoded request to the original
+    // trusted snapshot, including across the first service-side read.
+    pub(crate) fn request_bound(
+        &mut self,
+        expected: Context,
+        snapshot: impl FnMut() -> Context,
+        direction: Direction,
+        text: &str,
+        deadline: Instant,
+    ) -> Result<u64, ProcessError> {
+        self.request_inner(Some(expected), snapshot, direction, text, deadline)
+    }
+
+    fn request_inner(
+        &mut self,
+        expected: Option<Context>,
         mut snapshot: impl FnMut() -> Context,
         direction: Direction,
         text: &str,
@@ -84,6 +108,12 @@ impl NmtService {
         let host = snapshot();
         let now = Instant::now();
         self.owner.tick(host, now)?;
+        if let Some(expected) = expected {
+            if let Err(error) = recheck(expected, host, deadline, now) {
+                self.owner.cancel()?;
+                return Err(error.into());
+            }
+        }
         authorize(host, direction, text, now, deadline)?;
         if self.owner.state() != State::Empty {
             // Warm requests also need a fresh snapshot at the send boundary.
@@ -220,7 +250,7 @@ mod tests {
         for text in ["", "invalid\ntext", &"a".repeat(MAX_INPUT_BYTES + 1)] {
             assert!(matches!(
                 service.request(
-                    || host(),
+                    host,
                     direction,
                     text,
                     Instant::now() + MAX_REQUEST_TIME
