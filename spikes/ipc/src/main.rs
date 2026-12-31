@@ -4,20 +4,27 @@ mod transport {
     use moxu_core::{
         input::{Engine, InputMode},
         lexicon::{Lexicon, Mode},
+        nmt::{Context as NmtContext, Response as NmtResponse, Sensitivity},
+        translation::Direction,
     };
     use moxu_ipc_spike::{
         client::Client,
+        nmt_route::{HostTicket, Route},
+        nmt_service::Installation,
+        nmt_supervisor::State,
         paging,
         query::{accept, reply, Query},
         selection,
         worker::{Stamp as WorkerStamp, Worker},
         Frame,
     };
+    use moxu_resources::{nmt::RuntimePin, parse_digest};
     use moxu_ui_spike::{Backend, Model, Orientation, Popup, RenderPolicy, Stamp};
     use std::{
         fs::OpenOptions,
         io::{self, Read, Write},
         os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
+        path::Path,
         process::{Child, Command},
         sync::{
             atomic::{AtomicBool, Ordering},
@@ -266,9 +273,202 @@ mod transport {
         }
     }
 
+    // Disposable native integration only. The synthetic host snapshot is
+    // deliberately not an authority for a real desktop field.
+    fn nmt_host() -> NmtContext {
+        NmtContext {
+            session: 1,
+            revision: 2,
+            generation: 7,
+            enabled: true,
+            focused: true,
+            sensitivity: Sensitivity::Normal,
+        }
+    }
+
+    fn nmt_inputs(direction: Direction) -> impl Iterator<Item = &'static str> {
+        include_str!("../../nmt-benchmark/corpus.tsv")
+            .lines()
+            .take(2)
+            .map(move |line| {
+                let (zh, en) = line.split_once('\t').expect("fixed fixture");
+                match direction {
+                    Direction::ZhEn => zh,
+                    Direction::EnZh => en,
+                }
+            })
+    }
+
+    fn nmt_client(client: Client, direction: Direction) -> AnyResult<()> {
+        let mut client = client;
+        let mut worker = Worker::spawn_cancellable(1, move |request, deadline, cancel| {
+            client.exchange(request, deadline, cancel)
+        })?;
+        let stamp = WorkerStamp {
+            connection: 1,
+            revision: 2,
+            generation: 7,
+        };
+        for (index, source) in nmt_inputs(direction).enumerate() {
+            let id = 42 + index as u64;
+            let now = Instant::now();
+            let deadline = now + NORMAL;
+            let (ticket, frame) =
+                HostTicket::begin(id, nmt_host(), direction, source, now, deadline)
+                    .map_err(|_| "NMT fixture request denied")?;
+            worker.submit(stamp, frame, deadline)?;
+            let reply = loop {
+                if let Some(frame) = worker.poll(stamp)? {
+                    break frame;
+                }
+                if Instant::now() >= deadline {
+                    return Err("NMT fixture reply expired".into());
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            };
+            let mut current = nmt_host();
+            if index == 1 {
+                current.focused = false;
+                assert!(ticket.accept(&reply, current, Instant::now()).is_err());
+            } else {
+                let accepted = ticket
+                    .accept(&reply, current, Instant::now())
+                    .map_err(|_| "NMT fixture publication denied")?;
+                assert_eq!(accepted.identity().id, id);
+                assert_eq!(accepted.identity().generation, current.generation);
+                assert!(!accepted.text().is_empty());
+            }
+        }
+        worker.invalidate();
+        let until = Instant::now() + NORMAL;
+        while !worker.reap() {
+            if Instant::now() >= until {
+                return Err("NMT fixture client not reaped".into());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Ok(())
+    }
+
+    fn native_pipe_fixture() -> AnyResult<()> {
+        if std::env::var("CI").as_deref() != Ok("true")
+            || std::env::var("RUNNER_OS").as_deref() != Ok("Windows")
+            || std::env::var("RUNNER_ARCH").as_deref() != Ok("X64")
+        {
+            return Err("disposable Windows x64 native fixture required".into());
+        }
+        let direction_name = std::env::var("MOXU_NATIVE_DIRECTION")?;
+        let (direction, mode) = match direction_name.as_str() {
+            "zh-Hant-en" => (Direction::ZhEn, "client-worker-nmt-zh"),
+            "en-zh-Hant" => (Direction::EnZh, "client-worker-nmt-en"),
+            _ => return Err("invalid native fixture direction".into()),
+        };
+        let exe = std::env::var("MOXU_NATIVE_EXE")?;
+        let runtime = Path::new(&exe).parent().ok_or("missing runtime parent")?;
+        let installation = Installation {
+            runtime: runtime.to_owned(),
+            models: std::env::var("MOXU_NATIVE_MODELS")?.into(),
+            executable: RuntimePin {
+                bytes: std::env::var("MOXU_NATIVE_EXE_BYTES")?.parse()?,
+                hash: parse_digest(&std::env::var("MOXU_NATIVE_EXE_SHA256")?)?,
+            },
+            library: RuntimePin {
+                bytes: std::env::var("MOXU_NATIVE_DLL_BYTES")?.parse()?,
+                hash: parse_digest(&std::env::var("MOXU_NATIVE_DLL_SHA256")?)?,
+            },
+            appcontainer_sid: std::env::var("MOXU_NATIVE_APPCONTAINER_SID")?,
+        };
+        let reference = std::fs::read_to_string(std::env::var("MOXU_NATIVE_REFERENCE")?)?;
+        let expected: Vec<_> = reference
+            .lines()
+            .filter(|line| line.starts_with("OUTPUT\t"))
+            .take(2)
+            .enumerate()
+            .map(|(index, line)| {
+                let fields: Vec<_> = line.split('\t').collect();
+                assert_eq!(fields.len(), 4);
+                assert_eq!(fields[1].parse::<usize>().unwrap(), index);
+                fields[3]
+            })
+            .collect();
+        assert_eq!(expected.len(), 2);
+
+        let sid = current_sid()?;
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        let name = format!(r"\\.\pipe\MoXu-spike-{}-{stamp}", std::process::id());
+        let mut pipe = Pipe::create(&name, &sid)?;
+        let mut child = ChildGuard(
+            Command::new(std::env::current_exe()?)
+                .arg(mode)
+                .arg(&name)
+                .arg(std::process::id().to_string())
+                .env_clear()
+                .env(
+                    "SystemRoot",
+                    std::env::var_os("SystemRoot").ok_or("missing SystemRoot")?,
+                )
+                .spawn()?,
+        );
+        pipe.connect()?;
+        pipe.verify_client(child.0.id())?;
+        let mut route =
+            Route::new(nmt_host().session, installation).map_err(|_| "invalid NMT route")?;
+        // One absolute broker deadline includes receiving the frame, resource
+        // verification, launch, inference and response write.
+        for (index, target) in expected.iter().enumerate() {
+            pipe.reset_deadline(NORMAL);
+            let request = Frame::read_from(&mut pipe)?;
+            assert_eq!(request.request_id, 42 + index as u64);
+            let deadline = pipe.deadline;
+            route
+                .submit(&request, nmt_host, deadline)
+                .map_err(|_| "NMT native pipe submit failed")?;
+            let reply = loop {
+                if let Some(frame) = route.poll(nmt_host).map_err(|_| "NMT pipe poll failed")? {
+                    break frame;
+                }
+                if Instant::now() >= deadline {
+                    return Err("NMT native pipe expired".into());
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            };
+            let response =
+                NmtResponse::decode(&reply.payload).map_err(|_| "invalid NMT pipe reply")?;
+            assert!(
+                response.text() == *target,
+                "NMT native pipe parity mismatch"
+            );
+            assert_eq!(response.identity().id, request.request_id);
+            reply.write_to(&mut pipe)?;
+        }
+        // The client closes after accepting one result and rejecting the
+        // second on revoked focus. No third request or document mutation.
+        pipe.reset_deadline(NORMAL);
+        assert!(matches!(
+            Frame::read_from(&mut pipe).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
+        ));
+        route.disconnect()?;
+        let until = Instant::now() + Duration::from_secs(5);
+        while !route.try_reap()? {
+            if Instant::now() >= until {
+                return Err("NMT native pipe worker not reaped".into());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(route.state(), State::Empty);
+        assert!(child.0.wait()?.success());
+        println!(
+            "NATIVE_PIPE_PASS {direction_name} requests=2 parity=true revoked=true disconnected=true reaped=true"
+        );
+        Ok(())
+    }
+
     fn worker_client(mode: &str, endpoint: &str, server_pid: u32) -> AnyResult<()> {
         let mut client = Client::open(endpoint, server_pid)?;
         match mode {
+            "client-worker-nmt-zh" => return nmt_client(client, Direction::ZhEn),
+            "client-worker-nmt-en" => return nmt_client(client, Direction::EnZh),
             "client-worker" => {
                 let mut worker = Worker::spawn_cancellable(1, move |request, deadline, cancel| {
                     client.exchange(request, deadline, cancel)
@@ -686,6 +886,12 @@ mod transport {
     pub fn run() -> AnyResult<()> {
         let mut args = std::env::args().skip(1);
         let mode = args.next().ok_or("expected server or client")?;
+        if mode == "server-nmt-native" {
+            if args.next().is_some() {
+                return Err("unexpected native fixture argument".into());
+            }
+            return native_pipe_fixture();
+        }
         if mode == "server-bridge" {
             let executable = args.next().ok_or("expected TSF fixture path")?;
             if args.next().is_some() {
