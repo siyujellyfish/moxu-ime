@@ -323,12 +323,12 @@ mod tests {
         let passive = crate::key_sink::new_sink(gate.focus_invalidator());
         let before_focus = gate.publish(stamp()).unwrap();
         unsafe {
-            passive.OnSetFocus(windows_core::BOOL(0)).unwrap();
+            passive.OnSetFocus(false).unwrap();
         }
         assert!(!before_focus.current());
         let before_regain = gate.publish(stamp()).unwrap();
         unsafe {
-            passive.OnSetFocus(windows_core::BOOL(1)).unwrap();
+            passive.OnSetFocus(true).unwrap();
         }
         assert!(!before_regain.current());
         let fresh = gate.publish(stamp()).unwrap();
