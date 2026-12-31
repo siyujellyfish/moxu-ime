@@ -249,12 +249,7 @@ mod tests {
         }
         for text in ["", "invalid\ntext", &"a".repeat(MAX_INPUT_BYTES + 1)] {
             assert!(matches!(
-                service.request(
-                    host,
-                    direction,
-                    text,
-                    Instant::now() + MAX_REQUEST_TIME
-                ),
+                service.request(host, direction, text, Instant::now() + MAX_REQUEST_TIME),
                 Err(ProcessError::Protocol(Error::Invalid))
             ));
         }

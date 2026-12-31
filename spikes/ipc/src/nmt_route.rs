@@ -89,12 +89,7 @@ impl HostTicket {
         Ok(())
     }
 
-    pub fn accept(
-        self,
-        frame: &Frame,
-        current: Context,
-        now: Instant,
-    ) -> Result<Response, Error> {
+    pub fn accept(self, frame: &Frame, current: Context, now: Instant) -> Result<Response, Error> {
         self.check(current, now)?;
         if frame.kind != 2 || frame.request_id != self.identity.id {
             return Err(Error::Stale);
