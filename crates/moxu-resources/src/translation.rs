@@ -26,15 +26,12 @@ impl VerifiedDictionary {
         Self::from_verified(&forward, &reverse)
     }
 
-    pub fn from_verified(
-        zh_en: &VerifiedResource,
-        en_zh: &VerifiedResource,
-    ) -> io::Result<Self> {
+    pub fn from_verified(zh_en: &VerifiedResource, en_zh: &VerifiedResource) -> io::Result<Self> {
         if zh_en.manifest_hash == en_zh.manifest_hash {
             return Err(invalid());
         }
-        let dictionary = Dictionary::new(zh_en.lexicon.clone(), en_zh.lexicon.clone())
-            .map_err(|_| invalid())?;
+        let dictionary =
+            Dictionary::new(zh_en.lexicon.clone(), en_zh.lexicon.clone()).map_err(|_| invalid())?;
         Ok(Self {
             dictionary,
             pins: [zh_en.manifest_hash, en_zh.manifest_hash],

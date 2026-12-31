@@ -58,14 +58,8 @@ impl Dictionary {
     /// resource modes, empty dictionaries and noncanonical source keys.
     /// Direction is explicit; this validates structure, not semantic quality
     /// or corpus licensing.
-    pub fn new(
-        zh_en: Arc<Lexicon>,
-        en_zh: Arc<Lexicon>,
-    ) -> Result<Self, InvalidResource> {
-        for (direction, lexicon) in [
-            (Direction::ZhEn, &zh_en),
-            (Direction::EnZh, &en_zh),
-        ] {
+    pub fn new(zh_en: Arc<Lexicon>, en_zh: Arc<Lexicon>) -> Result<Self, InvalidResource> {
+        for (direction, lexicon) in [(Direction::ZhEn, &zh_en), (Direction::EnZh, &en_zh)] {
             if lexicon.entries().next().is_none() {
                 return Err(InvalidResource);
             }

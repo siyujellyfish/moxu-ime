@@ -561,13 +561,21 @@ mod tests {
         let dictionary = VerifiedDictionary::load(&forward, zh_pin, &reverse, en_pin).unwrap();
         assert_eq!(dictionary.pins(), [zh_pin, en_pin]);
         assert_eq!(
-            dictionary.dictionary().lookup(Direction::EnZh, "TEST", 1).unwrap()[0].surface,
+            dictionary
+                .dictionary()
+                .lookup(Direction::EnZh, "TEST", 1)
+                .unwrap()[0]
+                .surface,
             "測試"
         );
         std::fs::write(reverse.join("lexicon.mxf"), b"bad").unwrap();
         assert!(VerifiedDictionary::load(&forward, zh_pin, &reverse, en_pin).is_err());
         assert_eq!(
-            dictionary.dictionary().lookup(Direction::ZhEn, "測試", 1).unwrap()[0].surface,
+            dictionary
+                .dictionary()
+                .lookup(Direction::ZhEn, "測試", 1)
+                .unwrap()[0]
+                .surface,
             "test"
         );
         std::fs::remove_dir_all(root).unwrap();

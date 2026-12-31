@@ -563,10 +563,8 @@ mod tests {
                 .unwrap(),
         );
         let reverse = Arc::new(
-            Lexicon::from_tsv(
-                "translation\ttest\t測試\t100\ntranslation\tgood morning\t早安\t90",
-            )
-            .unwrap(),
+            Lexicon::from_tsv("translation\ttest\t測試\t100\ntranslation\tgood morning\t早安\t90")
+                .unwrap(),
         );
         let dictionary = Dictionary::new(forward.clone(), reverse.clone()).unwrap();
         assert_eq!(
@@ -574,30 +572,39 @@ mod tests {
             "test"
         );
         assert_eq!(
-            dictionary.lookup(Direction::EnZh, "  GOOD   MORNING ", 1).unwrap()[0].surface,
+            dictionary
+                .lookup(Direction::EnZh, "  GOOD   MORNING ", 1)
+                .unwrap()[0]
+                .surface,
             "早安"
         );
         assert_eq!(
             dictionary.lookup(Direction::EnZh, "TEST", 1).unwrap()[0].surface,
             "測試"
         );
-        assert!(dictionary.lookup(Direction::EnZh, "trial", 1).unwrap().is_empty());
-        assert!(dictionary.lookup(Direction::ZhEn, "测试", 1).unwrap().is_empty());
+        assert!(dictionary
+            .lookup(Direction::EnZh, "trial", 1)
+            .unwrap()
+            .is_empty());
+        assert!(dictionary
+            .lookup(Direction::ZhEn, "测试", 1)
+            .unwrap()
+            .is_empty());
         for invalid in ["", " ", "test\n", "test\t", "test\u{3000}"] {
             assert!(dictionary.lookup(Direction::EnZh, invalid, 1).is_err());
         }
-        assert!(dictionary.lookup(Direction::EnZh, &"x".repeat(257), 1).is_err());
+        assert!(dictionary
+            .lookup(Direction::EnZh, &"x".repeat(257), 1)
+            .is_err());
         assert!(dictionary.lookup(Direction::EnZh, "test", 0).is_err());
         assert!(dictionary.lookup(Direction::EnZh, "test", 17).is_err());
         assert!(Dictionary::new(Arc::new(d), reverse.clone()).is_err());
         assert!(Dictionary::new(
             forward.clone(),
             Arc::new(Lexicon::from_tsv("translation\tTEST\t測試\t1").unwrap())
-        ).is_err());
-        assert!(Dictionary::new(
-            forward,
-            Arc::new(Lexicon::from_tsv("").unwrap())
-        ).is_err());
+        )
+        .is_err());
+        assert!(Dictionary::new(forward, Arc::new(Lexicon::from_tsv("").unwrap())).is_err());
     }
 
     #[test]
