@@ -59,6 +59,16 @@ jobs:
           if ($LASTEXITCODE -eq 0) { throw 'stale whole-settings ticket accepted' }
           $actual = (& $helper $root read-appearance)
           if ($LASTEXITCODE -ne 0 -or $actual -cne $saved) { throw 'stale save changed settings' }
+          $full = (& $helper $root read-full)
+          if ($LASTEXITCODE -ne 0 -or $full -notmatch '\|auto\|false\|false$') { throw 'full default read' }
+          $fullTicket = $full.Split('|')[0]
+          & $helper $root save-full $fullTicket vertical 7 20 dark compact full '#4779B8' unknown true false
+          if ($LASTEXITCODE -eq 0) { throw 'invalid mode accepted' }
+          $savedFull = (& $helper $root save-full $fullTicket vertical 7 20 dark compact full '#4779B8' pinyin true false)
+          if ($LASTEXITCODE -ne 0 -or $savedFull -notmatch '\|pinyin\|true\|false$') { throw 'full save' }
+          & $helper $root save-full $fullTicket vertical 7 20 dark compact full '#4779B8' auto false false
+          if ($LASTEXITCODE -eq 0) { throw 'stale full ticket accepted' }
+          if ((& $helper $root read-full) -cne $savedFull -or $LASTEXITCODE -ne 0) { throw 'stale full save changed state' }
           "Settings helper read/save/conflict: PASS"
       - name: Fetch pinned GPUI source and upstream lock
         shell: bash
@@ -122,6 +132,8 @@ jobs:
             if ($page -ne "7" -or !$ack) { throw "GPUI save not acknowledged" }
             $appearance = (& $helper $root read-appearance)
             if ($LASTEXITCODE -ne 0 -or $appearance -notmatch '\|vertical\|7\|20\|light\|compact\|full\|#4779B8$') { throw 'GPUI appearance values not persisted' }
+            $full = (& $helper $root read-full)
+            if ($LASTEXITCODE -ne 0 -or $full -notmatch '\|vertical\|7\|20\|light\|compact\|full\|#4779B8\|zhuyin\|true\|true$') { throw 'GPUI full settings not persisted' }
             if ((Get-Content (Join-Path $root "settings.previous.toml") -Raw) -notmatch "page_size = 9") { throw "previous settings missing" }
             if (!$watch.WaitForExit(5000) -or $watch.ExitCode -ne 0) { throw "reload watcher failed" }
             if ((Get-Content $watchLog -Raw) -notmatch "watch observed page_size=7") { throw "reload evidence missing" }

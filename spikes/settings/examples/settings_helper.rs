@@ -95,11 +95,7 @@ fn appearance_record(current: Option<&Settings>) -> Result<String, ()> {
     ))
 }
 
-fn appearance_update(
-    root: &std::path::Path,
-    current: Option<&Settings>,
-    args: &[String],
-) -> Result<String, ()> {
+fn appearance_settings(current: Option<&Settings>, args: &[String]) -> Result<Settings, ()> {
     use moxu_settings_spike::{Density, HintLevel, Orientation, Theme};
     let [expected, orientation, page, font, theme, density, hints, accent] = args else {
         return Err(());
@@ -135,12 +131,61 @@ fn appearance_update(
         accent: (accent != "system").then(|| accent.clone()),
         ..current.cloned().unwrap_or_default()
     };
-    persistence::save(root, current, &next).map_err(|_| ())?;
-    let saved = persistence::load(root).map_err(|_| ())?;
-    if saved.as_ref() != Some(&next) {
+    Ok(next)
+}
+
+fn save_checked(
+    root: &std::path::Path,
+    current: Option<&Settings>,
+    next: &Settings,
+) -> Result<Settings, ()> {
+    persistence::save(root, current, next).map_err(|_| ())?;
+    let saved = persistence::load(root).map_err(|_| ())?.ok_or(())?;
+    if &saved != next {
         return Err(());
     }
-    appearance_record(saved.as_ref())
+    Ok(saved)
+}
+
+fn full_record(current: Option<&Settings>) -> Result<String, ()> {
+    use moxu_settings_spike::Mode;
+    let defaults = Settings::default();
+    let settings = current.unwrap_or(&defaults);
+    let mode = match settings.mode {
+        Mode::Auto => "auto",
+        Mode::Zhuyin => "zhuyin",
+        Mode::Pinyin => "pinyin",
+        Mode::English => "english",
+    };
+    Ok(format!(
+        "{}|{mode}|{}|{}",
+        appearance_record(current)?,
+        settings.learning,
+        settings.translation,
+    ))
+}
+
+fn full_update(
+    root: &std::path::Path,
+    current: Option<&Settings>,
+    args: &[String],
+) -> Result<String, ()> {
+    use moxu_settings_spike::Mode;
+    if args.len() != 11 {
+        return Err(());
+    }
+    let mut next = appearance_settings(current, &args[..8])?;
+    next.mode = match args[8].as_str() {
+        "auto" => Mode::Auto,
+        "zhuyin" => Mode::Zhuyin,
+        "pinyin" => Mode::Pinyin,
+        "english" => Mode::English,
+        _ => return Err(()),
+    };
+    next.learning = args[9].parse().map_err(|_| ())?;
+    next.translation = args[10].parse().map_err(|_| ())?;
+    let saved = save_checked(root, current, &next)?;
+    full_record(Some(&saved))
 }
 
 fn run() -> Result<(), ()> {
@@ -163,6 +208,21 @@ fn run() -> Result<(), ()> {
         return watch(root, expected, next);
     }
     let current = persistence::load(&root).map_err(|_| ())?;
+    if command == "read-full" {
+        if args.next().is_some() {
+            return Err(());
+        }
+        println!("{}", full_record(current.as_ref())?);
+        return Ok(());
+    }
+    if command == "save-full" {
+        let fields = args
+            .take(12)
+            .map(|arg| arg.into_string().map_err(|_| ()))
+            .collect::<Result<Vec<_>, _>>()?;
+        println!("{}", full_update(&root, current.as_ref(), &fields)?);
+        return Ok(());
+    }
     if command == "read-appearance" {
         if args.next().is_some() {
             return Err(());
@@ -175,7 +235,9 @@ fn run() -> Result<(), ()> {
             .take(9)
             .map(|arg| arg.into_string().map_err(|_| ()))
             .collect::<Result<Vec<_>, _>>()?;
-        println!("{}", appearance_update(&root, current.as_ref(), &fields)?);
+        let next = appearance_settings(current.as_ref(), &fields)?;
+        let saved = save_checked(&root, current.as_ref(), &next)?;
+        println!("{}", appearance_record(Some(&saved))?);
         return Ok(());
     }
     if command == "read" {

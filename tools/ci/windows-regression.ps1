@@ -28,6 +28,19 @@ function Invoke-Fixture([string] $Exe, [string[]] $FixtureArgs, [int] $DeadlineM
         $process.Dispose()
     }
 }
+# Required fixtures remain required. Independent runtime fixtures collect
+# their failures so an unregistered DLL failure cannot hide UI/IPC results.
+# Build failures still stop dependent execution; no continue-on-error gate.
+$script:fixtureFailures = [System.Collections.Generic.List[string]]::new()
+function Invoke-RequiredFixture([string] $Exe, [string[]] $FixtureArgs, [int] $DeadlineMs) {
+    try {
+        Invoke-Fixture $Exe $FixtureArgs $DeadlineMs
+        Write-Output "Required fixture PASS: $Exe"
+    } catch {
+        $script:fixtureFailures.Add("$Exe : $($_.Exception.Message)")
+        Write-Warning "Required fixture FAIL: $Exe"
+    }
+}
 Push-Location (Join-Path $PSScriptRoot '../..')
 try {
     if ('host' -in $Zones -or 'service' -in $Zones) {
@@ -37,8 +50,8 @@ try {
     }
     if ('host' -in $Zones) {
         $dll = (Resolve-Path -LiteralPath 'target/release/moxu_tsf.dll').Path
-        Invoke-Fixture 'target/release/examples/tsf_dll_smoke.exe' @(('"' + $dll + '"')) 30000
-        Invoke-Fixture 'target/release/examples/tsf_composition_smoke.exe' @() 30000
+        Invoke-RequiredFixture 'target/release/examples/tsf_dll_smoke.exe' @(('"' + $dll + '"')) 30000
+        Invoke-RequiredFixture 'target/release/examples/tsf_composition_smoke.exe' @() 30000
     }
     if (!$SkipUnit) {
         foreach ($name in @('settings','learning','ipc','native-ui')) {
@@ -58,13 +71,16 @@ try {
     if ('host' -in $Zones -or 'service' -in $Zones) {
         Invoke-Cargo @('build','--manifest-path','spikes/ipc/Cargo.toml','--release','--locked')
         if ('service' -in $Zones) {
-            Invoke-Fixture 'spikes/ipc/target/release/moxu-ipc-spike.exe' @('server') 60000
+            Invoke-RequiredFixture 'spikes/ipc/target/release/moxu-ipc-spike.exe' @('server') 60000
         }
         $hostFixture = (Resolve-Path -LiteralPath 'target/release/examples/tsf_composition_smoke.exe').Path
         # Replace (do not duplicate) the previous host bridge invocation.
         # The same authenticated TSF fixture now consumes its reservation in SQLite.
         Invoke-Cargo @('build','--manifest-path','spikes/learning/Cargo.toml','--example','host_bridge','--release','--locked')
-        Invoke-Fixture 'spikes/learning/target/release/examples/host_bridge.exe' @(('"' + $hostFixture + '"')) 60000
+        Invoke-RequiredFixture 'spikes/learning/target/release/examples/host_bridge.exe' @(('"' + $hostFixture + '"')) 60000
+    }
+    if ($script:fixtureFailures.Count -ne 0) {
+        throw ("Required Windows fixtures failed: " + ($script:fixtureFailures -join '; '))
     }
     Write-Output 'Windows local subsystem regression: PASS'
 } finally {
