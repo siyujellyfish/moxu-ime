@@ -509,11 +509,15 @@ mod transport {
                     1,
                     &["名".to_owned()],
                     moxu_ui_spike::Orientation::Horizontal,
-                )?.with_appearance(moxu_ui_spike::appearance::Appearance::new(
-                    18, false, system.palette,
-                ).ok_or("system appearance")?);
+                )?
+                .with_appearance(
+                    moxu_ui_spike::appearance::Appearance::new(18, false, system.palette)
+                        .ok_or("system appearance")?,
+                );
                 popup.present(stamp, theme_model.clone())?;
-                popup.fixture_queue_click_candidate(stamp, 0).ok_or("queued theme click")?;
+                popup
+                    .fixture_queue_click_candidate(stamp, 0)
+                    .ok_or("queued theme click")?;
                 popup.fixture_theme_changed();
                 assert!(!popup.visible());
                 assert!(popup.pump_messages(stamp).is_none());

@@ -2,11 +2,13 @@
 //! No registry writes, system setting changes, hooks or background polling.
 use crate::{appearance::Palette, system_palette};
 use windows::Win32::{
-    Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, LocalFree, HLOCAL},
+    Foundation::{LocalFree, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, HLOCAL},
     System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD},
     UI::{
-        Accessibility::{HIGHCONTRASTW, HCF_HIGHCONTRASTON},
-        WindowsAndMessaging::{SystemParametersInfoW, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS},
+        Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW},
+        WindowsAndMessaging::{
+            SystemParametersInfoW, SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+        },
     },
 };
 use windows_core::{w, Error, Result};
@@ -36,11 +38,16 @@ impl SystemTheme {
         };
         // The system may allocate the scheme-name buffer. We need only flags.
         if !high.lpszDefaultScheme.0.is_null() {
-            unsafe { let _ = LocalFree(Some(HLOCAL(high.lpszDefaultScheme.0.cast()))); }
+            unsafe {
+                let _ = LocalFree(Some(HLOCAL(high.lpszDefaultScheme.0.cast())));
+            }
         }
         result?;
         if high.dwFlags.0 & HCF_HIGHCONTRASTON.0 != 0 {
-            return Ok(Self { palette: system_palette(), high_contrast: true });
+            return Ok(Self {
+                palette: system_palette(),
+                high_contrast: true,
+            });
         }
         let mut value = 1u32;
         let mut size = std::mem::size_of::<u32>() as u32;
@@ -68,6 +75,9 @@ impl SystemTheme {
         } else {
             return Err(Error::from_hresult(status.to_hresult()));
         };
-        Ok(Self { palette, high_contrast: false })
+        Ok(Self {
+            palette,
+            high_contrast: false,
+        })
     }
 }

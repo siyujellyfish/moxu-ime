@@ -6,10 +6,10 @@ use std::{
     rc::Rc,
 };
 pub mod appearance;
-pub mod system_theme;
 mod geometry;
 pub mod navigation;
 mod renderer;
+pub mod system_theme;
 use appearance::{Appearance, Palette, Rgb};
 use geometry::{candidate_cell, expanded_cell, hit_test_candidate, place, scale_dip};
 use renderer::Renderer;
