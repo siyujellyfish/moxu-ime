@@ -35,7 +35,14 @@ fn spawn(mode: &str, direction: Direction) -> Process {
 fn submit(process: &mut Process, direction: Direction) {
     let now = Instant::now();
     process
-        .submit(context(), direction, 1, "測試 A-017", now, now + Duration::from_secs(2))
+        .submit(
+            context(),
+            direction,
+            1,
+            "測試 A-017",
+            now,
+            now + Duration::from_secs(2),
+        )
         .unwrap();
 }
 
@@ -104,7 +111,12 @@ fn expired_and_sensitive_context_kill_stalled_child() {
                 ..context()
             }
         };
-        let now = Instant::now() + if timeout { Duration::from_secs(3) } else { Duration::ZERO };
+        let now = Instant::now()
+            + if timeout {
+                Duration::from_secs(3)
+            } else {
+                Duration::ZERO
+            };
         let result = process.poll(current, now);
         assert!(result.is_err());
         assert!(process.is_retired());

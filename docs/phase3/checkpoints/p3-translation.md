@@ -21,3 +21,5 @@ Exact f36ecd8 Extended run 52965731910 / job 163989227100 succeeded: classifier 
 
 ## M8 direct child checkpoint
 52966644997 at 4f5752f failed strict rustfmt only (two differences in core/nmt.rs; no compilation); recover canonical file from CI base64 and verify whitespace/comma-only changes, keep baseline f36ecd8. Add direct-child process supervisor and Windows synthetic child tests in existing spikes/ipc. No external assets, no new Cargo dependencies, no new workflow, no actual production activation or sandbox claim. Request scoped Extended; new paths may conservatively route full. Native run 52965731979 parity failure retained with successful phase memory and dependency inventory evidence; see ../nmt-model-selection.md. No new native milestone triggered by this commit.
+
+2026-12-31: 52967732965 at 56f8196 failed only strict rustfmt (three files in IPC child supervisor/fixture/tests). Apply exact canonical outputs from CI, verify whitespace/comma-only changes. Core baseline unchanged f36ecd8; no claim of compilation or child fixture success. Trigger cumulative Extended before adding further native integration. No native rerun on format-only repair.

@@ -29,8 +29,7 @@ fn main() {
                 if mode == "wrong-id" {
                     identity.id = identity.id.wrapping_add(1);
                 }
-                let Ok(response) =
-                    Response::new(identity, Outcome::Translated, request.text())
+                let Ok(response) = Response::new(identity, Outcome::Translated, request.text())
                 else {
                     return;
                 };

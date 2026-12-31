@@ -117,8 +117,8 @@ impl Process {
             .name("moxu-nmt-pipe".into())
             .spawn(move || {
                 while let Ok(body) = jobs.recv() {
-                    let result = write_packet(&mut input, &body)
-                        .and_then(|()| read_packet(&mut output));
+                    let result =
+                        write_packet(&mut input, &body).and_then(|()| read_packet(&mut output));
                     let failed = result.is_err();
                     if replies.try_send(result).is_err() || failed {
                         break;
@@ -194,7 +194,10 @@ impl Process {
         deadline: Instant,
     ) -> Result<(), ProcessError> {
         self.check(context, now)?;
-        let request: Request = match self.lease.begin(context, direction, id, text, now, deadline) {
+        let request: Request = match self
+            .lease
+            .begin(context, direction, id, text, now, deadline)
+        {
             Ok(request) => request,
             Err(error) => {
                 if self.lease.is_retired() {
@@ -275,7 +278,9 @@ impl Process {
             return Ok(false);
         }
         if let Some(thread) = self.io_thread.take() {
-            thread.join().map_err(|_| io::Error::other("NMT pipe thread failed"))?;
+            thread
+                .join()
+                .map_err(|_| io::Error::other("NMT pipe thread failed"))?;
         }
         self.reaped = true;
         Ok(true)
