@@ -481,11 +481,7 @@ impl JobChild {
         drop(child_input);
         drop(child_output);
         drop(child_error);
-        Ok((
-            child,
-            File::from(parent_input),
-            File::from(parent_output),
-        ))
+        Ok((child, File::from(parent_input), File::from(parent_output)))
     }
 
     pub(super) fn release_verified(&mut self) {
