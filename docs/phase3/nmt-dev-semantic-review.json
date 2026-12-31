@@ -1,0 +1,796 @@
+{
+  "source_run": 52956538976,
+  "source_head": "7e6f86e9544dc1fc2775751ceef285001ea5ca2a80243191b808cd9e40d3c226",
+  "corpus_sha256": "6541f5305be68e326fc12021ad6d4eec73af8150d4a4ff4069f9bed261108649",
+  "review_method": "AI-assisted first-pass semantic review of all frozen development outputs; not independent human adjudication; rubric adapted from H1 0/1/2, critical flag; no acceptance threshold changed.",
+  "notes": [
+    "One reference per source; synonym and natural wording accepted.",
+    "Terminal punctuation omission alone generally not scored unless visibly malformed; punctuation and style scored at most minor.",
+    "Ambiguous 元/dollars and window are not used to claim a critical currency or UI terminology failure.",
+    "Critical labels are preliminary review judgements, not an independent human sign-off."
+  ],
+  "results": [
+    {
+      "engine": "BERGAMOT",
+      "direction": "zh-Hant-en",
+      "counts": {
+        "exact_meaning": 16,
+        "minor": 2,
+        "substantive": 2,
+        "critical": 1
+      },
+      "rows": [
+        {
+          "id": 0,
+          "source": "你好。",
+          "reference": "Hello.",
+          "output": "Hello,",
+          "score": 1,
+          "critical": false,
+          "reason": "Comma instead of sentence-final punctuation."
+        },
+        {
+          "id": 1,
+          "source": "這是一個測試。",
+          "reference": "This is a test.",
+          "output": "This is a test.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 2,
+          "source": "天雨路滑。",
+          "reference": "The road is slippery because of the rain.",
+          "output": "The rain is slippery.",
+          "score": 0,
+          "critical": false,
+          "reason": "Rain rather than road is slippery; causal meaning lost."
+        },
+        {
+          "id": 3,
+          "source": "謝謝你的幫忙。",
+          "reference": "Thank you for your help.",
+          "output": "Thank you for your help.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 4,
+          "source": "請關閉視窗。",
+          "reference": "Please close the window.",
+          "output": "Please close the window.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 5,
+          "source": "請將檔案存到桌面。",
+          "reference": "Please save the file to the desktop.",
+          "output": "Please save the file to the desktop.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 6,
+          "source": "不要刪除備份。",
+          "reference": "Do not delete the backup.",
+          "output": "Do not remove the back.",
+          "score": 0,
+          "critical": true,
+          "reason": "Backup mistranslated as back; prohibition protects wrong object."
+        },
+        {
+          "id": 7,
+          "source": "會議延後到下午三點。",
+          "reference": "The meeting has been postponed to 3 p.m.",
+          "output": "The meeting was postponed to 3 p.m.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 8,
+          "source": "今天的氣溫是攝氏18度。",
+          "reference": "Today's temperature is 18 degrees Celsius.",
+          "output": "Today’s temperature is 18 degrees Celsius.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 9,
+          "source": "我搭捷運去台北車站。",
+          "reference": "I take the MRT to Taipei Main Station.",
+          "output": "I took the train to Taipei Main Station.",
+          "score": 1,
+          "critical": false,
+          "reason": "Train is less specific than MRT; station preserved."
+        },
+        {
+          "id": 10,
+          "source": "請確認付款金額為250元。",
+          "reference": "Please confirm the payment amount is 250 dollars.",
+          "output": "Please confirm that the payment amount is $250.",
+          "score": 2,
+          "critical": false,
+          "reason": "Source currency unspecified; dollar symbol not adjudicated as currency error."
+        },
+        {
+          "id": 11,
+          "source": "這個帳號沒有管理員權限。",
+          "reference": "This account does not have administrator privileges.",
+          "output": "This account has no administrator privileges.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 12,
+          "source": "網路中斷時仍可使用輸入法。",
+          "reference": "The input method still works when the network is disconnected.",
+          "output": "The input method can still be used in the event of network interruption.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 13,
+          "source": "他並沒有同意這項變更。",
+          "reference": "He did not agree to this change.",
+          "output": "He did not agree with the change.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 14,
+          "source": "請先下載資料，再重新啟動。",
+          "reference": "Please download the data first, then restart.",
+          "output": "Please download the data before restarting.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 15,
+          "source": "我需要一份不含花生的餐點。",
+          "reference": "I need a meal without peanuts.",
+          "output": "I need a meal without peanuts.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 16,
+          "source": "請在星期五之前回覆。",
+          "reference": "Please reply before Friday.",
+          "output": "Please reply by Friday.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 17,
+          "source": "這台電腦有8 GB記憶體。",
+          "reference": "This computer has 8 GB of memory.",
+          "output": "This computer has 8 GB of memory.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 18,
+          "source": "若發生錯誤，請保留原始檔案。",
+          "reference": "If an error occurs, please keep the original file.",
+          "output": "In the event of an error, keep the original file.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 19,
+          "source": "這不是密碼，請勿記錄個人資料。",
+          "reference": "This is not a password; do not log personal data.",
+          "output": "This is not a password, please do not record personal information.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        }
+      ]
+    },
+    {
+      "engine": "BERGAMOT",
+      "direction": "en-zh-Hant",
+      "counts": {
+        "exact_meaning": 16,
+        "minor": 3,
+        "substantive": 1,
+        "critical": 1
+      },
+      "rows": [
+        {
+          "id": 0,
+          "source": "Hello.",
+          "reference": "你好。",
+          "output": "哈囉。",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 1,
+          "source": "This is a test.",
+          "reference": "這是一個測試。",
+          "output": "這是一次測試。",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 2,
+          "source": "The road is slippery because of the rain.",
+          "reference": "天雨路滑。",
+          "output": "由於下雨,道路濕滑。",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 3,
+          "source": "Thank you for your help.",
+          "reference": "謝謝你的幫忙。",
+          "output": "感謝您的幫助。",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 4,
+          "source": "Please close the window.",
+          "reference": "請關閉視窗。",
+          "output": "請關閉窗戶。",
+          "score": 2,
+          "critical": false,
+          "reason": "Window could be physical or software; source alone ambiguous."
+        },
+        {
+          "id": 5,
+          "source": "Please save the file to the desktop.",
+          "reference": "請將檔案存到桌面。",
+          "output": "請將檔案儲存到桌面上。",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 6,
+          "source": "Do not delete the backup.",
+          "reference": "不要刪除備份。",
+          "output": "請勿刪除備份。",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 7,
+          "source": "The meeting has been postponed to 3 p.m.",
+          "reference": "會議延後到下午三點。",
+          "output": "會議已推遲至下午3點。",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 8,
+          "source": "Today's temperature is 18 degrees Celsius.",
+          "reference": "今天的氣溫是攝氏18度。",
+          "output": "今天的溫度是攝氏18度。",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 9,
+          "source": "I take the MRT to Taipei Main Station.",
+          "reference": "我搭捷運去台北車站。",
+          "output": "我搭乘捷運到台北捷運站。",
+          "score": 0,
+          "critical": true,
+          "reason": "Taipei Main Station changed to Taipei MRT station."
+        },
+        {
+          "id": 10,
+          "source": "Please confirm the payment amount is 250 dollars.",
+          "reference": "請確認付款金額為250元。",
+          "output": "請確認付款金額為250美元。",
+          "score": 1,
+          "critical": false,
+          "reason": "USD inferred from ambiguous dollars; explicit currency not in source."
+        },
+        {
+          "id": 11,
+          "source": "This account does not have administrator privileges.",
+          "reference": "這個帳號沒有管理員權限。",
+          "output": "此帳戶沒有管理員權限。",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 12,
+          "source": "The input method still works when the network is disconnected.",
+          "reference": "網路中斷時仍可使用輸入法。",
+          "output": "當網路中斷時,輸入方法仍然有效。",
+          "score": 1,
+          "critical": false,
+          "reason": "Input method rendered as 輸入方法 rather than established IME term."
+        },
+        {
+          "id": 13,
+          "source": "He did not agree to this change.",
+          "reference": "他並沒有同意這項變更。",
+          "output": "他不同意這項改變。",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 14,
+          "source": "Please download the data first, then restart.",
+          "reference": "請先下載資料，再重新啟動。",
+          "output": "請先下載資料,然後重新啟動。",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 15,
+          "source": "I need a meal without peanuts.",
+          "reference": "我需要一份不含花生的餐點。",
+          "output": "我需要一餐不用花生。",
+          "score": 1,
+          "critical": false,
+          "reason": "Awkward wording but peanut exclusion and meal preserved."
+        },
+        {
+          "id": 16,
+          "source": "Please reply before Friday.",
+          "reference": "請在星期五之前回覆。",
+          "output": "請於週五前回覆。",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 17,
+          "source": "This computer has 8 GB of memory.",
+          "reference": "這台電腦有8 GB記憶體。",
+          "output": "這台電腦具有 8 GB 的記憶體。",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 18,
+          "source": "If an error occurs, please keep the original file.",
+          "reference": "若發生錯誤，請保留原始檔案。",
+          "output": "如果發生錯誤,請保留原始檔案。",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 19,
+          "source": "This is not a password; do not log personal data.",
+          "reference": "這不是密碼，請勿記錄個人資料。",
+          "output": "這不是密碼;請勿記錄個人資料。",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        }
+      ]
+    },
+    {
+      "engine": "OPUS",
+      "direction": "zh-en",
+      "counts": {
+        "exact_meaning": 14,
+        "minor": 2,
+        "substantive": 4,
+        "critical": 3
+      },
+      "rows": [
+        {
+          "id": 0,
+          "source": "你好。",
+          "reference": "Hello.",
+          "output": "Hello.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 1,
+          "source": "這是一個測試。",
+          "reference": "This is a test.",
+          "output": "It's a test.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 2,
+          "source": "天雨路滑。",
+          "reference": "The road is slippery because of the rain.",
+          "output": "It's raining.",
+          "score": 0,
+          "critical": false,
+          "reason": "Slippery road omitted."
+        },
+        {
+          "id": 3,
+          "source": "謝謝你的幫忙。",
+          "reference": "Thank you for your help.",
+          "output": "Thanks for your help.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 4,
+          "source": "請關閉視窗。",
+          "reference": "Please close the window.",
+          "output": "Close the window.",
+          "score": 1,
+          "critical": false,
+          "reason": "Politeness marker omitted; action preserved."
+        },
+        {
+          "id": 5,
+          "source": "請將檔案存到桌面。",
+          "reference": "Please save the file to the desktop.",
+          "output": "Please save the file on the desktop.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 6,
+          "source": "不要刪除備份。",
+          "reference": "Do not delete the backup.",
+          "output": "Do not delete backup.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 7,
+          "source": "會議延後到下午三點。",
+          "reference": "The meeting has been postponed to 3 p.m.",
+          "output": "The meeting was postponed until 3 p.m.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 8,
+          "source": "今天的氣溫是攝氏18度。",
+          "reference": "Today's temperature is 18 degrees Celsius.",
+          "output": "Today's temperature is 18 degrees Celsius.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 9,
+          "source": "我搭捷運去台北車站。",
+          "reference": "I take the MRT to Taipei Main Station.",
+          "output": "I took a lift to Taipei Station.",
+          "score": 0,
+          "critical": true,
+          "reason": "MRT changed to lift; station identity also weakened."
+        },
+        {
+          "id": 10,
+          "source": "請確認付款金額為250元。",
+          "reference": "Please confirm the payment amount is 250 dollars.",
+          "output": "Please confirm the amount of $250.",
+          "score": 1,
+          "critical": false,
+          "reason": "Payment context weakened; currency unspecified."
+        },
+        {
+          "id": 11,
+          "source": "這個帳號沒有管理員權限。",
+          "reference": "This account does not have administrator privileges.",
+          "output": "This account has no administrator privileges.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 12,
+          "source": "網路中斷時仍可使用輸入法。",
+          "reference": "The input method still works when the network is disconnected.",
+          "output": "The Internet is still accessible to input users.",
+          "score": 0,
+          "critical": true,
+          "reason": "Offline input-method operation replaced with internet accessibility; opposite operational implication."
+        },
+        {
+          "id": 13,
+          "source": "他並沒有同意這項變更。",
+          "reference": "He did not agree to this change.",
+          "output": "He did not agree to the change.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 14,
+          "source": "請先下載資料，再重新啟動。",
+          "reference": "Please download the data first, then restart.",
+          "output": "Please download the data before restarting.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 15,
+          "source": "我需要一份不含花生的餐點。",
+          "reference": "I need a meal without peanuts.",
+          "output": "I need a ground table that doesn't contain peanuts.",
+          "score": 0,
+          "critical": true,
+          "reason": "Allergen-free meal request distorted to ground table; peanut exclusion itself remains."
+        },
+        {
+          "id": 16,
+          "source": "請在星期五之前回覆。",
+          "reference": "Please reply before Friday.",
+          "output": "Please respond by Friday.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 17,
+          "source": "這台電腦有8 GB記憶體。",
+          "reference": "This computer has 8 GB of memory.",
+          "output": "The computer has 8 GB memory.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 18,
+          "source": "若發生錯誤，請保留原始檔案。",
+          "reference": "If an error occurs, please keep the original file.",
+          "output": "If an error occurs, please keep the original file.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 19,
+          "source": "這不是密碼，請勿記錄個人資料。",
+          "reference": "This is not a password; do not log personal data.",
+          "output": "This is not a password. Do not record personal data.",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        }
+      ]
+    },
+    {
+      "engine": "OPUS",
+      "direction": "en-zh",
+      "counts": {
+        "exact_meaning": 7,
+        "minor": 9,
+        "substantive": 4,
+        "critical": 3
+      },
+      "rows": [
+        {
+          "id": 0,
+          "source": "Hello.",
+          "reference": "你好。",
+          "output": "你好",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 1,
+          "source": "This is a test.",
+          "reference": "這是一個測試。",
+          "output": "這是考驗",
+          "score": 1,
+          "critical": false,
+          "reason": "考驗 suggests ordeal rather than generic test; ambiguous source."
+        },
+        {
+          "id": 2,
+          "source": "The road is slippery because of the rain.",
+          "reference": "天雨路滑。",
+          "output": "路很滑,因為下雨",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 3,
+          "source": "Thank you for your help.",
+          "reference": "謝謝你的幫忙。",
+          "output": "謝謝你的幫助",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 4,
+          "source": "Please close the window.",
+          "reference": "請關閉視窗。",
+          "output": "請關窗",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 5,
+          "source": "Please save the file to the desktop.",
+          "reference": "請將檔案存到桌面。",
+          "output": "請將檔案儲存到桌面 。",
+          "score": 1,
+          "critical": false,
+          "reason": "Extraneous spacing."
+        },
+        {
+          "id": 6,
+          "source": "Do not delete the backup.",
+          "reference": "不要刪除備份。",
+          "output": "不要刪除備份 。",
+          "score": 1,
+          "critical": false,
+          "reason": "Extraneous spacing."
+        },
+        {
+          "id": 7,
+          "source": "The meeting has been postponed to 3 p.m.",
+          "reference": "會議延後到下午三點。",
+          "output": "至下午3:00",
+          "score": 0,
+          "critical": true,
+          "reason": "Meeting and postponement omitted; time alone remains."
+        },
+        {
+          "id": 8,
+          "source": "Today's temperature is 18 degrees Celsius.",
+          "reference": "今天的氣溫是攝氏18度。",
+          "output": "今天的溫度是18摄氏度",
+          "score": 1,
+          "critical": false,
+          "reason": "Mixed simplified 攝/摄 script and spacing/wording."
+        },
+        {
+          "id": 9,
+          "source": "I take the MRT to Taipei Main Station.",
+          "reference": "我搭捷運去台北車站。",
+          "output": "我帶MRT去台北主站",
+          "score": 0,
+          "critical": true,
+          "reason": "Wrong station wording and MRT action."
+        },
+        {
+          "id": 10,
+          "source": "Please confirm the payment amount is 250 dollars.",
+          "reference": "請確認付款金額為250元。",
+          "output": "請確認付款是250美元",
+          "score": 1,
+          "critical": false,
+          "reason": "USD inferred from ambiguous dollars."
+        },
+        {
+          "id": 11,
+          "source": "This account does not have administrator privileges.",
+          "reference": "這個帳號沒有管理員權限。",
+          "output": "此帳號沒有管理權限 。",
+          "score": 1,
+          "critical": false,
+          "reason": "Administrator privileges generalized to management access; restriction preserved."
+        },
+        {
+          "id": 12,
+          "source": "The input method still works when the network is disconnected.",
+          "reference": "網路中斷時仍可使用輸入法。",
+          "output": "輸入方法在網路斷線時仍然有效 。",
+          "score": 1,
+          "critical": false,
+          "reason": "Nonstandard IME term and spacing."
+        },
+        {
+          "id": 13,
+          "source": "He did not agree to this change.",
+          "reference": "他並沒有同意這項變更。",
+          "output": "他不同意這一修改。",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 14,
+          "source": "Please download the data first, then restart.",
+          "reference": "請先下載資料，再重新啟動。",
+          "output": "請先下載資料,然後重新啟動。",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 15,
+          "source": "I need a meal without peanuts.",
+          "reference": "我需要一份不含花生的餐點。",
+          "output": "我需要一頓沒有花生的晚餐",
+          "score": 1,
+          "critical": false,
+          "reason": "Meal narrowed to dinner; peanut exclusion preserved."
+        },
+        {
+          "id": 16,
+          "source": "Please reply before Friday.",
+          "reference": "請在星期五之前回覆。",
+          "output": "請在星期五前回覆",
+          "score": 2,
+          "critical": false,
+          "reason": "Meaning preserved; acceptable alternative wording."
+        },
+        {
+          "id": 17,
+          "source": "This computer has 8 GB of memory.",
+          "reference": "這台電腦有8 GB記憶體。",
+          "output": "這台電腦有8GB的記憶力",
+          "score": 0,
+          "critical": false,
+          "reason": "Computer memory mistranslated as mental memory."
+        },
+        {
+          "id": 18,
+          "source": "If an error occurs, please keep the original file.",
+          "reference": "若發生錯誤，請保留原始檔案。",
+          "output": "發生錯誤時, 請保留原始檔案 。",
+          "score": 1,
+          "critical": false,
+          "reason": "Extraneous punctuation spacing."
+        },
+        {
+          "id": 19,
+          "source": "This is not a password; do not log personal data.",
+          "reference": "這不是密碼，請勿記錄個人資料。",
+          "output": "這不是密碼; 不登入個人資料 。",
+          "score": 0,
+          "critical": true,
+          "reason": "Log interpreted as sign in; privacy instruction changed."
+        }
+      ]
+    }
+  ],
+  "totals": {
+    "BERGAMOT": {
+      "exact_meaning": 32,
+      "minor": 5,
+      "substantive": 3,
+      "critical": 2
+    },
+    "OPUS": {
+      "exact_meaning": 21,
+      "minor": 11,
+      "substantive": 8,
+      "critical": 6
+    }
+  }
+}
