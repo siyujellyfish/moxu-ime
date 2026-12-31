@@ -1,0 +1,139 @@
+//! Independent service process entrypoint. Development verification is
+//! read-only with respect to input and learning; registry ownership is explicit.
+//! The fixture transport is not a production privacy authority.
+#![forbid(unsafe_code)]
+#[cfg(windows)]
+mod windows_service {
+    use moxu_core::{input::{Eligibility, InputMode}, phonetic::ZhuyinLayout};
+    use moxu_ipc_spike::server::{current_sid, AnyResult, Pipe};
+    use moxu_learning_spike::service::{Lease, Runtime};
+    use moxu_resources::{
+        parse_digest,
+        unihan_catalog::{PinnedResource, WorkerBundle},
+        Digest, Registry,
+    };
+    use std::{ffi::OsString, io, path::{Path, PathBuf}};
+
+    const DEV_PINS: [&str; 4] = [
+        "eebfdeabaaf2d6020a2045cd74038ab1e08b0cb5e8a1a79cbeea43b0764255ff",
+        "58a73369bcd86c5144c94c655e30da2ea45bcfee3c415c977ba36acccde4e6eb",
+        "d9ad79806737142a032c084450019f0e6432a00a3820e23451ca87f5b99cb539",
+        "726d15e9bc1bab5db39d1c1b8b609fb73346a0c95d407761f3ac6d795af0cd10",
+    ];
+
+    fn pins(values: [&str; 4]) -> io::Result<[Digest; 4]> {
+        Ok([
+            parse_digest(values[0])?,
+            parse_digest(values[1])?,
+            parse_digest(values[2])?,
+            parse_digest(values[3])?,
+        ])
+    }
+
+    fn open(
+        paths: [&Path; 4],
+        approved: [Digest; 4],
+        registry: &Path,
+        word_cost: u32,
+    ) -> AnyResult<Runtime> {
+        let pin = |index: usize| PinnedResource {
+            path: paths[index],
+            digest: approved[index],
+        };
+        Ok(Runtime::open(
+            WorkerBundle {
+                catalog: pin(0),
+                words: pin(1),
+                symbols: pin(2),
+                context: pin(3),
+                word_cost,
+                preload: Some(InputMode::Auto),
+            },
+            Registry::open(registry)?,
+            None,
+        )?)
+    }
+
+    pub fn run() -> AnyResult<()> {
+        let args: Vec<OsString> = std::env::args_os().skip(1).take(10).collect();
+        match args.as_slice() {
+            [mode, catalog, words, symbols, context, registry] if mode == "--verify-development" => {
+                let runtime = open(
+                    [Path::new(catalog), Path::new(words), Path::new(symbols), Path::new(context)],
+                    pins(DEV_PINS)?,
+                    Path::new(registry),
+                    1028,
+                )?;
+                // Development pins only; never imply permission to ship.
+                println!("Development resources verified: generation={}", runtime.generation());
+                Ok(())
+            }
+            [mode, root, catalog, words, symbols, context, endpoint, peer]
+                if mode == "--disposable-fixture-pipe" =>
+            {
+                let root = PathBuf::from(root);
+                let approved = pins([
+                    catalog.to_str().ok_or("invalid pin")?,
+                    words.to_str().ok_or("invalid pin")?,
+                    symbols.to_str().ok_or("invalid pin")?,
+                    context.to_str().ok_or("invalid pin")?,
+                ])?;
+                let endpoint = endpoint.to_str().ok_or("invalid endpoint")?;
+                let peer: u32 = peer.to_str().ok_or("invalid peer")?.parse()?;
+                if peer == 0
+                    || !endpoint.starts_with(r"\\.\pipe\MoXu-spike-runtime-")
+                    || endpoint.len() > 128
+                    || !endpoint.strip_prefix(r"\\.\pipe\MoXu-spike-runtime-")
+                        .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
+                {
+                    return Err("invalid fixture transport".into());
+                }
+                let mut runtime = open(
+                    [&root, &root.join("words"), &root.join("symbols"), &root.join("context.tsv")],
+                    approved,
+                    &root.join("registry"),
+                    0,
+                )?;
+                let lease = Lease {
+                    session: 1,
+                    settings_revision: 1,
+                    eligibility: Eligibility::Allowed,
+                    mode: InputMode::Auto,
+                    learning: false,
+                };
+                let pipe = Pipe::create(endpoint, &current_sid()?)?;
+                match runtime.serve_pipe(
+                    pipe,
+                    peer,
+                    lease,
+                    &ZhuyinLayout::default(),
+                    || Ok((lease, 100)),
+                ) {
+                    Err(error) if error.downcast_ref::<io::Error>().is_some_and(|err|
+                        matches!(err.kind(), io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof)) =>
+                    {
+                        // Disposable connection is over, never resume or replay.
+                        Ok(())
+                    }
+                    result => result,
+                }
+            }
+            _ => Err("expected explicit development verification or disposable fixture mode".into()),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn main() {
+    if windows_service::run().is_err() {
+        // No resource path, input, or payload in diagnostics.
+        eprintln!("MoXu service refused startup or closed after an error");
+        std::process::exit(1);
+    }
+}
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("Windows service required");
+    std::process::exit(1);
+}
