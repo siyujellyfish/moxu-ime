@@ -324,6 +324,7 @@ impl JobChild {
         executable: &Path,
         args: &[&str],
         probe_sid: Option<&str>,
+        verified: Option<VerifiedNmt>,
     ) -> io::Result<(Self, File, File)> {
         if !executable.is_absolute() || !executable.is_file() {
             return Err(invalid());
@@ -454,17 +455,24 @@ impl JobChild {
             )
         }
         .map_err(|error| io::Error::other(format!("CreateProcessW: {error}")))?;
-        let process = unsafe { own(info.hProcess) };
+        // Transfer the verified bundle as soon as a process exists, before
+        // any token/resume failure can unwind the launch. JobChild::drop
+        // preserves the locks until exit (or until parent exit if unknown).
+        let child = Self {
+            job,
+            process: unsafe { own(info.hProcess) },
+            verified,
+        };
         let initial_thread = unsafe { own(info.hThread) };
         if let Some(sid) = &sid {
-            if let Err(error) = sid.verify_token(handle(&process)) {
-                let _ = unsafe { TerminateJobObject(handle(&job), 1) };
+            if let Err(error) = sid.verify_token(handle(&child.process)) {
+                let _ = child.kill();
                 return Err(io::Error::other(format!("AppContainer token: {error}")));
             }
             // Resume only after the suspended child's exact token checks.
             // A previous suspend count other than one is not an accepted launch.
             if unsafe { ResumeThread(handle(&initial_thread)) } != 1 {
-                let _ = unsafe { TerminateJobObject(handle(&job), 1) };
+                let _ = child.kill();
                 return Err(invalid());
             }
         }
@@ -474,18 +482,10 @@ impl JobChild {
         drop(child_output);
         drop(child_error);
         Ok((
-            Self {
-                job,
-                process,
-                verified: None,
-            },
+            child,
             File::from(parent_input),
             File::from(parent_output),
         ))
-    }
-
-    pub(super) fn retain_verified(&mut self, verified: VerifiedNmt) {
-        self.verified = Some(verified);
     }
 
     pub(super) fn release_verified(&mut self) {

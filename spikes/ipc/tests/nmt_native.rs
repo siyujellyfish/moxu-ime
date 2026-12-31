@@ -7,7 +7,7 @@ use moxu_core::{
     nmt::{Context, Outcome, Sensitivity},
     translation::Direction,
 };
-use moxu_ipc_spike::nmt_process::Process;
+use moxu_ipc_spike::nmt_supervisor::{State, Supervisor};
 use moxu_resources::{
     nmt::{RuntimePin, VerifiedNmt},
     parse_digest,
@@ -81,7 +81,23 @@ fn native_worker_same_host_parity_and_reap() {
     assert!(VerifiedNmt::load(runtime, Path::new(&models), direction, wrong, dll_pin).is_err());
     let verified =
         VerifiedNmt::load(runtime, Path::new(&models), direction, exe_pin, dll_pin).unwrap();
-    let mut process = Process::spawn_verified(verified, context).unwrap();
+    let mut owner = Supervisor::default();
+    // Explicit research opt-in only; empty/malformed SID must fail rather
+    // than silently fall back to the conventional worker.
+    let sid = env::var("MOXU_NATIVE_APPCONTAINER_SID");
+    let isolated = match sid {
+        Ok(sid) => {
+            owner
+                .start_verified_appcontainer(verified, context, &sid)
+                .unwrap();
+            true
+        }
+        Err(env::VarError::NotPresent) => {
+            owner.start_verified(verified, context).unwrap();
+            false
+        }
+        Err(error) => panic!("invalid sandbox research setting: {error}"),
+    };
     let mut id = 0;
     let mut samples = 0_u64;
     let mut sum_ws = 0_u64;
@@ -95,11 +111,14 @@ fn native_worker_same_host_parity_and_reap() {
             id += 1;
             let now = Instant::now();
             let deadline = now + Duration::from_secs(3);
-            process
-                .submit(context, direction, id, source, now, deadline)
-                .unwrap();
+            assert_eq!(
+                owner
+                    .submit(context, direction, source, now, deadline)
+                    .unwrap(),
+                id
+            );
             loop {
-                let sample = process.memory_sample().unwrap();
+                let sample = owner.memory_sample().unwrap().unwrap();
                 samples += 1;
                 sum_ws = sum_ws.max(sample.parent_ws + sample.worker_ws);
                 sum_private = sum_private.max(sample.parent_private + sample.worker_private);
@@ -107,7 +126,9 @@ fn native_worker_same_host_parity_and_reap() {
                 parent_private = parent_private.max(sample.parent_private);
                 worker_peak_ws = worker_peak_ws.max(sample.worker_peak_ws);
                 worker_peak_commit = worker_peak_commit.max(sample.worker_peak_commit);
-                if let Some(response) = process.poll(context, Instant::now()).unwrap() {
+                if let Some(response) = owner.take_ready(context, Instant::now()).unwrap() {
+                    assert_eq!(response.identity().id, id);
+                    assert_eq!(response.identity().direction, direction);
                     assert_eq!(response.outcome(), Outcome::Translated);
                     // Avoid exposing text through a failed assertion or log.
                     assert!(
@@ -125,13 +146,15 @@ fn native_worker_same_host_parity_and_reap() {
     println!(
         "NATIVE_MEMORY {direction_name} samples={samples} paired_ws_bytes={sum_ws} paired_private_bytes={sum_private} parent_sampled_ws_bytes={parent_ws} parent_sampled_private_bytes={parent_private} worker_peak_ws_bytes={worker_peak_ws} worker_peak_commit_bytes={worker_peak_commit}"
     );
-    process.retire().unwrap();
+    owner.cancel().unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
-    while !process.try_reap().unwrap() {
+    while !owner.try_reap().unwrap() {
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(5));
     }
+    assert_eq!(owner.state(), State::Empty);
     println!(
         "NATIVE_WORKER_PASS {direction_name} requests={id} reaped=true verified=true job=true"
     );
+    println!("NATIVE_SUPERVISOR_PASS {direction_name} isolated={isolated}");
 }

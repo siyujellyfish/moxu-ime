@@ -184,3 +184,19 @@ fn ready_result_expires_and_direction_change_retires() {
         reap(&mut owner);
     }
 }
+
+#[test]
+fn failed_launch_poison_prevents_replacement() {
+    let mut owner = Supervisor::default();
+    let missing = fixture().with_file_name("not-an-approved-fixture.exe");
+    assert!(owner
+        .start_fixture(&missing, "echo", Direction::ZhEn, host())
+        .is_err());
+    assert_eq!(owner.state(), State::Poisoned);
+    assert!(owner.try_reap().is_err());
+    assert!(owner.take_ready(host(), Instant::now()).is_err());
+    assert!(matches!(
+        owner.start_fixture(fixture(), "echo", Direction::ZhEn, host()),
+        Err(ProcessError::Protocol(Error::Retired))
+    ));
+}

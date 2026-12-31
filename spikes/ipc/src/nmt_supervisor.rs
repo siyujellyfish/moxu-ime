@@ -24,6 +24,7 @@ pub enum State {
     Active,
     Ready,
     Retiring,
+    Poisoned,
 }
 
 struct Active {
@@ -39,10 +40,14 @@ struct Active {
 #[derive(Default)]
 pub struct Supervisor {
     active: Option<Active>,
+    poisoned: bool,
 }
 
 impl Supervisor {
     pub fn state(&self) -> State {
+        if self.poisoned {
+            return State::Poisoned;
+        }
         match &self.active {
             None => State::Empty,
             Some(active) if active.process.is_retired() => State::Retiring,
@@ -57,6 +62,11 @@ impl Supervisor {
         host: Context,
         spawn: impl FnOnce(Context) -> Result<Process, ProcessError>,
     ) -> Result<(), ProcessError> {
+        // A failed OS launch can leave uncertain cleanup. Never retry
+        // from this owner in that case; require service-process shutdown.
+        if self.poisoned {
+            return Err(Error::Retired.into());
+        }
         // Even a retired slot is occupied until explicit successful reap.
         if self.active.is_some() {
             return Err(Error::Busy.into());
@@ -72,7 +82,13 @@ impl Supervisor {
             generation: previous + 1,
             ..host
         };
-        let process = spawn(wire)?;
+        let process = match spawn(wire) {
+            Ok(process) => process,
+            Err(error) => {
+                self.poisoned = true;
+                return Err(error);
+            }
+        };
         self.active = Some(Active {
             process,
             host,
@@ -98,6 +114,20 @@ impl Supervisor {
         })
     }
 
+    /// Explicit isolated native research launch. Never downgrade on error.
+    #[doc(hidden)]
+    pub fn start_verified_appcontainer(
+        &mut self,
+        verified: VerifiedNmt,
+        host: Context,
+        sid: &str,
+    ) -> Result<(), ProcessError> {
+        let direction = verified.direction();
+        self.start(direction, host, |wire| {
+            Process::spawn_verified_appcontainer(verified, wire, sid)
+        })
+    }
+
     #[doc(hidden)]
     pub fn start_fixture(
         &mut self,
@@ -115,6 +145,9 @@ impl Supervisor {
     /// generation change is not masked by the independent wire generation.
     /// Retain a result privately until the publication boundary.
     pub fn tick(&mut self, host: Context, now: Instant) -> Result<(), ProcessError> {
+        if self.poisoned {
+            return Err(Error::Retired.into());
+        }
         let Some(active) = self.active.as_mut() else {
             return Ok(());
         };
@@ -211,6 +244,9 @@ impl Supervisor {
     /// Retain occupied slot on all cleanup errors. Caller retries on later
     /// service ticks; no replacement until actual process+pipe completion.
     pub fn try_reap(&mut self) -> io::Result<bool> {
+        if self.poisoned {
+            return Err(io::Error::other("NMT owner poisoned by failed launch"));
+        }
         if let Some(active) = self.active.as_mut() {
             if !active.process.try_reap()? {
                 return Ok(false);

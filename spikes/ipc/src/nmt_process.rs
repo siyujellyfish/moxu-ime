@@ -100,6 +100,25 @@ impl Process {
     /// Service-thread operation, not a key callback. Executable and arguments
     /// come only from trusted local configuration, not an NMT request.
     pub fn spawn_verified(verified: VerifiedNmt, context: Context) -> Result<Self, ProcessError> {
+        Self::launch_verified(verified, context, None)
+    }
+
+    /// Explicit native sandbox research route. The broker must provision the
+    /// profile and scoped asset ACLs; no fallback to an ordinary process.
+    #[doc(hidden)]
+    pub fn spawn_verified_appcontainer(
+        verified: VerifiedNmt,
+        context: Context,
+        sid: &str,
+    ) -> Result<Self, ProcessError> {
+        Self::launch_verified(verified, context, Some(sid))
+    }
+
+    fn launch_verified(
+        verified: VerifiedNmt,
+        context: Context,
+        sid: Option<&str>,
+    ) -> Result<Self, ProcessError> {
         let direction = verified.direction();
         let executable = verified.executable().to_owned();
         let config = verified.config().to_str().ok_or_else(invalid)?.to_owned();
@@ -108,7 +127,7 @@ impl Process {
             Direction::EnZh => "en-zh-Hant",
         };
         let args = [config.as_str(), "--mxn1-worker", name];
-        Self::launch(&executable, &args, direction, context, Some(verified), None)
+        Self::launch(&executable, &args, direction, context, Some(verified), sid)
     }
 
     /// Synthetic integration fixture only; not a production launch route.
@@ -152,10 +171,8 @@ impl Process {
         if !executable.is_absolute() || !executable.is_file() {
             return Err(invalid().into());
         }
-        let (mut child, mut input, mut output) = JobChild::spawn(executable, args, probe_sid)?;
-        if let Some(verified) = verified {
-            child.retain_verified(verified);
-        }
+        let (child, mut input, mut output) =
+            JobChild::spawn(executable, args, probe_sid, verified)?;
         let (tx, jobs) = mpsc::sync_channel::<Vec<u8>>(1);
         let (replies, rx) = mpsc::sync_channel(1);
         let io_thread = thread::Builder::new()
