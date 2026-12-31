@@ -20,8 +20,10 @@ function Test-MoxuLoopbackDrop {
         $loopback = $event.SelectSingleNode(".//*[local-name()='isLoopback']")
         $filterId = $event.SelectSingleNode(".//*[local-name()='filterId']")
         if (!$origin -or $origin.InnerText -notmatch '^AppContainer\s*Loopback$' -or !$loopback -or $loopback.InnerText -ine 'true' -or !$filterId -or $filterId.InnerText -notmatch '^(0x[0-9a-fA-F]+|[1-9]\d*)$') { continue }
-        $local = $header.SelectSingleNode("./*[local-name()='localAddrV4' or local-name()='localAddrV6']")
-        $remote = $header.SelectSingleNode("./*[local-name()='remoteAddrV4' or local-name()='remoteAddrV6']")
+        # The documented netevents XML uses dotted byteArray16 names for
+        # IPv6 addresses, not necessarily the native C union member names.
+        $local = $header.SelectSingleNode("./*[local-name()='localAddrV4' or local-name()='localAddrV6' or local-name()='localAddrV6.byteArray16']")
+        $remote = $header.SelectSingleNode("./*[local-name()='remoteAddrV4' or local-name()='remoteAddrV6' or local-name()='remoteAddrV6.byteArray16']")
         $localIp = $null
         $remoteIp = $null
         if (!$local -or !$remote -or ![Net.IPAddress]::TryParse($local.InnerText,[ref]$localIp) -or ![Net.IPAddress]::TryParse($remote.InnerText,[ref]$remoteIp)) { continue }
@@ -69,5 +71,10 @@ function Test-MoxuWfpParser {
     if (Test-MoxuLoopbackDrop -Events ([xml]$xmlText.Replace('AppContainer Loopback','Stealth')) -Address '127.0.0.1' -Port 49152 -Since $now.AddSeconds(-1)) { throw 'WFP parser accepted unrelated filter' }
     if (Test-MoxuLoopbackDrop -Events ([xml]$xmlText.Replace('<isLoopback>true','<isLoopback>false')) -Address '127.0.0.1' -Port 49152 -Since $now.AddSeconds(-1)) { throw 'WFP parser accepted nonloopback event' }
     if (Test-MoxuLoopbackDrop -Events ([xml]$xmlText.Replace('<ipProtocol>6','<ipProtocol>17')) -Address '127.0.0.1' -Port 49152 -Since $now.AddSeconds(-1)) { throw 'WFP parser accepted non-TCP event' }
-    'APPCONTAINER_WFP_PARSER_PASS'
+    $v6 = $xmlText.Replace('localAddrV4','localAddrV6.byteArray16').Replace('remoteAddrV4','remoteAddrV6.byteArray16').Replace('127.0.0.1','::1')
+    if (!(Test-MoxuLoopbackDrop -Events ([xml]$v6) -Address '::1' -Port 49152 -Since $now.AddSeconds(-1))) { throw 'WFP IPv6 dotted-field fixture failed' }
+    if (!(Test-MoxuLoopbackDrop -Events ([xml]$v6.Replace('::1','0:0:0:0:0:0:0:1')) -Address '::1' -Port 49152 -Since $now.AddSeconds(-1))) { throw 'WFP IPv6 expanded address fixture failed' }
+    if (Test-MoxuLoopbackDrop -Events ([xml]$v6) -Address '127.0.0.1' -Port 49152 -Since $now.AddSeconds(-1)) { throw 'WFP parser accepted wrong address family' }
+    if (Test-MoxuLoopbackDrop -Events ([xml]$v6.Replace('<remoteAddrV6.byteArray16>::1','<remoteAddrV6.byteArray16>::2')) -Address '::1' -Port 49152 -Since $now.AddSeconds(-1)) { throw 'WFP parser accepted wrong IPv6 peer' }
+    'APPCONTAINER_WFP_PARSER_PASS v4=true v6=true'
 }

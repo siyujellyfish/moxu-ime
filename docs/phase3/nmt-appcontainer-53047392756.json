@@ -1,0 +1,21 @@
+{
+  "run": 53047392756,
+  "job": 164261226146,
+  "head": "c9cf73248d181dd1f3b80444338ad98ef4ac8137a4e41f43ca25b9b9066a139d",
+  "conclusion": "failure",
+  "lines": [
+    "test denied_launch_and_cancel_stalled_request ... ok",
+    "test one_owner_blocks_replacement_until_reap_and_uses_fresh_generation ... ok",
+    "test ready_result_expires_and_direction_change_retires ... ok",
+    "test ready_result_revoked_before_publication_and_never_replayed ... ok",
+    "Selected Windows zones: PASS",
+    "APPCONTAINER_WFP_PARSER_PASS",
+    "APPCONTAINER_ENV_PASS token_sid=true capabilities=0 reaped=true",
+    "APPCONTAINER_NETWORK_OBSERVED family=v4 port=62116 outcome=timeout controls=2",
+    "APPCONTAINER_NETWORK_OBSERVED family=v6 port=62120 outcome=timeout controls=2",
+    "APPCONTAINER_OBSERVATIONS_COMPLETE",
+    "APPCONTAINER_NETWORK_PASS v4 proof=wfp-appcontainer-loopback controls=2",
+    "APPCONTAINER_PROFILE_DELETED"
+  ],
+  "limitation": "IPv6 timeout and two controls observed; no matching WFP evidence. The log contains no raw WFP XML, so exact cause not established."
+}
