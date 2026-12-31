@@ -8,7 +8,11 @@ mod windows_service {
         input::{Eligibility, InputMode},
         phonetic::ZhuyinLayout,
     };
-    use moxu_ipc_spike::server::{current_sid, AnyResult, Pipe};
+    use moxu_ipc_spike::{
+        query::settings_binding::{Binding, Store},
+        server::{current_sid, AnyResult, Pipe},
+    };
+    use moxu_settings_spike::worker::ReloadWorker;
     use moxu_learning_spike::service::{Lease, Runtime};
     use moxu_resources::{
         parse_digest,
@@ -19,6 +23,8 @@ mod windows_service {
         ffi::OsString,
         io,
         path::{Path, PathBuf},
+        sync::Arc,
+        time::Duration,
     };
 
     const DEV_PINS: [&str; 4] = [
@@ -120,17 +126,26 @@ mod windows_service {
                     &root.join("registry"),
                     0,
                 )?;
-                let lease = Lease {
-                    session: 1,
-                    settings_revision: 1,
-                    eligibility: Eligibility::Allowed,
-                    mode: InputMode::Auto,
-                    learning: false,
-                };
+                // The disposable root is explicitly supplied by the fixture.
+                // Read a complete validated snapshot before opening the pipe.
+                // A file preference cannot grant learning or host permission.
+                let path = root.join("settings.toml");
+                let store = Arc::new(Store::default());
+                store.reload_file(&path).map_err(|_| "fixture settings startup")?;
+                let binding = Binding::capture(store.clone())?;
+                let lease = Lease::from_settings(&binding, 1, Eligibility::Allowed, false)?;
+                let reload = ReloadWorker::spawn(store, path, Duration::from_millis(50))?;
                 let pipe = Pipe::create(endpoint, &current_sid()?)?;
-                match runtime.serve_pipe(pipe, peer, lease, &ZhuyinLayout::default(), || {
-                    Ok((lease, 100))
-                }) {
+                let result = runtime.serve_pipe_bound(
+                    pipe,
+                    peer,
+                    lease,
+                    &binding,
+                    &ZhuyinLayout::default(),
+                    || Ok((lease, 100)),
+                );
+                reload.shutdown().map_err(|_| "fixture settings worker shutdown")?;
+                match result {
                     Err(error)
                         if error.downcast_ref::<io::Error>().is_some_and(|err| {
                             matches!(

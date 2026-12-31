@@ -155,40 +155,30 @@ impl Runtime {
     /// A worker supervisor owns startup, shutdown and reconnection.
     pub fn serve_pipe(
         &mut self,
-        mut pipe: Pipe,
+        pipe: Pipe,
         expected_pid: u32,
         lease: Lease,
         layout: &ZhuyinLayout,
-        mut policy: impl FnMut() -> io::Result<(Lease, u32)>,
+        policy: impl FnMut() -> io::Result<(Lease, u32)>,
     ) -> AnyResult<()> {
-        if expected_pid == 0 || policy()?.0 != lease {
-            return Err(invalid().into());
-        }
-        let mut connection = self.connect(lease, layout)?;
-        pipe.reset_deadline(NORMAL);
-        pipe.connect()?;
-        pipe.verify_client(expected_pid)?;
-        loop {
-            if policy()?.0 != lease {
-                return Err(invalid().into());
-            }
-            pipe.reset_deadline(NORMAL);
-            if let Some(deadline) = connection.pending_deadline() {
-                pipe.cap_deadline(deadline);
-            }
-            let frame = Frame::read_from(&mut pipe)?;
-            let (current, day) = policy()?;
-            let response = connection.dispatch(&frame, current, day)?;
-            // Recheck before publication, but do not retry or undo an
-            // already consumed confirmation if the policy changes now.
-            if policy()?.0 != lease {
-                return Err(invalid().into());
-            }
-            if let Some(deadline) = connection.pending_deadline() {
-                pipe.cap_deadline(deadline);
-            }
-            response.write_to(&mut pipe)?;
-        }
+        self.connect(lease, layout)?
+            .serve_pipe(pipe, expected_pid, policy)
+    }
+
+    /// The same transport path with mandatory local settings binding.
+    /// The binding is owned by the connection and checked at every policy
+    /// boundary. The caller must still independently authorize the peer.
+    pub fn serve_pipe_bound(
+        &mut self,
+        pipe: Pipe,
+        expected_pid: u32,
+        lease: Lease,
+        binding: &Binding,
+        layout: &ZhuyinLayout,
+        policy: impl FnMut() -> io::Result<(Lease, u32)>,
+    ) -> AnyResult<()> {
+        self.connect_bound(lease, binding, layout)?
+            .serve_pipe(pipe, expected_pid, policy)
     }
 }
 
@@ -203,6 +193,59 @@ pub struct Connection<'a> {
 }
 
 impl Connection<'_> {
+    fn check_policy(&self, current: Lease, day: u32) -> io::Result<()> {
+        if self.closed || current != self.lease || !current.allowed() || day > MAX_DAY {
+            return Err(invalid());
+        }
+        if let Some(binding) = &self.binding {
+            if Lease::from_settings(
+                binding,
+                current.session,
+                current.eligibility,
+                current.learning,
+            )? != current
+            {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+
+    fn serve_pipe(
+        mut self,
+        mut pipe: Pipe,
+        expected_pid: u32,
+        mut policy: impl FnMut() -> io::Result<(Lease, u32)>,
+    ) -> AnyResult<()> {
+        if expected_pid == 0 {
+            return Err(invalid().into());
+        }
+        let (current, day) = policy()?;
+        self.check_policy(current, day)?;
+        pipe.reset_deadline(NORMAL);
+        pipe.connect()?;
+        pipe.verify_client(expected_pid)?;
+        loop {
+            let (current, day) = policy()?;
+            self.check_policy(current, day)?;
+            pipe.reset_deadline(NORMAL);
+            if let Some(deadline) = self.pending_deadline() {
+                pipe.cap_deadline(deadline);
+            }
+            let frame = Frame::read_from(&mut pipe)?;
+            let (current, day) = policy()?;
+            let response = self.dispatch(&frame, current, day)?;
+            // Recheck the exact binding before publication; a consumed
+            // confirmation is never replayed or undone on revocation.
+            let (current, day) = policy()?;
+            self.check_policy(current, day)?;
+            if let Some(deadline) = self.pending_deadline() {
+                pipe.cap_deadline(deadline);
+            }
+            response.write_to(&mut pipe)?;
+        }
+    }
+
     pub fn pending_deadline(&self) -> Option<Instant> {
         self.session.pending_deadline()
     }
@@ -226,20 +269,7 @@ impl Connection<'_> {
     }
 
     fn dispatch_inner(&mut self, frame: &Frame, current: Lease, day: u32) -> io::Result<Frame> {
-        if self.closed || current != self.lease || !current.allowed() || day > MAX_DAY {
-            return Err(invalid());
-        }
-        if let Some(binding) = &self.binding {
-            if Lease::from_settings(
-                binding,
-                current.session,
-                current.eligibility,
-                current.learning,
-            )? != current
-            {
-                return Err(invalid());
-            }
-        }
+        self.check_policy(current, day)?;
         let day = day.max(self.runtime.high_water_day);
         self.runtime.high_water_day = day;
         if frame.payload.starts_with(b"C2") {

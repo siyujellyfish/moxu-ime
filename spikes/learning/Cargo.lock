@@ -171,6 +171,7 @@ dependencies = [
  "moxu-core",
  "moxu-ipc-spike",
  "moxu-resources",
+ "moxu-settings-spike",
  "rusqlite",
 ]
 

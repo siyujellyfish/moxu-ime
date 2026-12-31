@@ -457,6 +457,13 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         time::{Duration, Instant},
     };
     let endpoint = format!(r"\\.\pipe\MoXu-spike-runtime-{}", std::process::id());
+    // Exercise the actual EXE with a saved non-default preference.
+    // Its independent settings worker binds the validated snapshot;
+    // learning remains independently denied and no database is opened.
+    let fixture_settings = std::str::from_utf8(initial)
+        .unwrap()
+        .replace("mode = 'auto'", "mode = 'zhuyin'");
+    std::fs::write(root.join("settings.toml"), fixture_settings).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_moxu-service"));
     command
         .arg("--disposable-fixture-pipe")
@@ -498,12 +505,12 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     };
     let begin = Begin {
         scope,
-        mode: InputMode::Auto,
+        mode: InputMode::Zhuyin,
         raw: "i".into(),
     };
     let response = exchange(begin.encode(1).unwrap());
     let meta = begin.accept(&response, 1).unwrap();
-    assert_eq!(meta.rows[0].candidate.surface, "一");
+    assert_eq!(meta.rows[0].candidate.surface, "喔");
     let page = Request {
         scope,
         offset: 0,
