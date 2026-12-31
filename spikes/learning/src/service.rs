@@ -13,6 +13,7 @@ use moxu_core::{
 use moxu_ipc_spike::{
     query::snapshot_service::{Begin, Choice, Session},
     selection::Outcome,
+    server::{AnyResult, Pipe, NORMAL},
     Frame,
 };
 use moxu_resources::{
@@ -50,6 +51,7 @@ pub struct Runtime {
     worker: ShardWorker,
     learning: Option<Learning>,
     high_water_day: u32,
+    last_session: u64,
 }
 
 impl Runtime {
@@ -67,6 +69,7 @@ impl Runtime {
             worker,
             learning,
             high_water_day: 0,
+            last_session: 0,
         })
     }
 
@@ -76,24 +79,80 @@ impl Runtime {
 
     /// Borrow exclusively for the lifetime of one authenticated lease.
     /// Dropping the connection discards all pending input and reservations.
-    pub fn connect(&mut self, lease: Lease) -> io::Result<Connection<'_>> {
-        if !lease.allowed() || (lease.learning && self.learning.is_none()) {
+    pub fn connect(
+        &mut self,
+        lease: Lease,
+        layout: &ZhuyinLayout,
+    ) -> io::Result<Connection<'_>> {
+        if !lease.allowed()
+            || lease.session <= self.last_session
+            || (lease.learning && self.learning.is_none())
+        {
             return Err(invalid());
         }
         let session = Session::new(lease.session, self.generation())?;
+        self.last_session = lease.session;
         Ok(Connection {
             runtime: self,
             lease,
+            layout: layout.clone(),
             session,
             initial: None,
             closed: false,
         })
+    }
+
+    /// Serve one independently authorized connection using the existing
+    /// local-only transport. The owner must create the pipe with its own
+    /// current-user SID and hold a trusted handle to the expected peer.
+    /// The policy callback is external to the wire protocol: never derive
+    /// eligibility, learning opt-in, or time from client frame contents.
+    /// On timeout, disconnect, revocation or any error, drop the pipe and
+    /// session. A new connection requires a fresh, increasing session ID.
+    /// A worker supervisor owns startup, shutdown and reconnection.
+    pub fn serve_pipe(
+        &mut self,
+        mut pipe: Pipe,
+        expected_pid: u32,
+        lease: Lease,
+        layout: &ZhuyinLayout,
+        mut policy: impl FnMut() -> io::Result<(Lease, u32)>,
+    ) -> AnyResult<()> {
+        if expected_pid == 0 || policy()?.0 != lease {
+            return Err(invalid().into());
+        }
+        let mut connection = self.connect(lease, layout)?;
+        pipe.reset_deadline(NORMAL);
+        pipe.connect()?;
+        pipe.verify_client(expected_pid)?;
+        loop {
+            if policy()?.0 != lease {
+                return Err(invalid().into());
+            }
+            pipe.reset_deadline(NORMAL);
+            if let Some(deadline) = connection.pending_deadline() {
+                pipe.cap_deadline(deadline);
+            }
+            let frame = Frame::read_from(&mut pipe)?;
+            let (current, day) = policy()?;
+            let response = connection.dispatch(&frame, current, day)?;
+            // Recheck before publication, but do not retry or undo an
+            // already consumed confirmation if the policy changes now.
+            if policy()?.0 != lease {
+                return Err(invalid().into());
+            }
+            if let Some(deadline) = connection.pending_deadline() {
+                pipe.cap_deadline(deadline);
+            }
+            response.write_to(&mut pipe)?;
+        }
     }
 }
 
 pub struct Connection<'a> {
     runtime: &'a mut Runtime,
     lease: Lease,
+    layout: ZhuyinLayout,
     session: Session,
     initial: Option<CommitPolicy>,
     closed: bool,
@@ -118,9 +177,8 @@ impl Connection<'_> {
         frame: &Frame,
         current: Lease,
         day: u32,
-        layout: &ZhuyinLayout,
     ) -> io::Result<Frame> {
-        let result = self.dispatch_inner(frame, current, day, layout);
+        let result = self.dispatch_inner(frame, current, day);
         if result.is_err() {
             self.revoke();
         }
@@ -132,7 +190,6 @@ impl Connection<'_> {
         frame: &Frame,
         current: Lease,
         day: u32,
-        layout: &ZhuyinLayout,
     ) -> io::Result<Frame> {
         if self.closed || current != self.lease || !current.allowed() || day > MAX_DAY {
             return Err(invalid());
@@ -179,8 +236,9 @@ impl Connection<'_> {
             return Err(invalid());
         }
         let Runtime {
-            worker, learning, high_water_day,
+            worker, learning, high_water_day, ..
         } = &mut *self.runtime;
+        let layout = &self.layout;
         self.session.dispatch(frame, current.eligibility, |query| {
             let english = BTreeSet::new();
             let model = ContextModel::default();
