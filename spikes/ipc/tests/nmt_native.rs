@@ -83,6 +83,13 @@ fn native_worker_same_host_parity_and_reap() {
         VerifiedNmt::load(runtime, Path::new(&models), direction, exe_pin, dll_pin).unwrap();
     let mut process = Process::spawn_verified(verified, context).unwrap();
     let mut id = 0;
+    let mut samples = 0_u64;
+    let mut sum_ws = 0_u64;
+    let mut sum_private = 0_u64;
+    let mut worker_peak_ws = 0_u64;
+    let mut worker_peak_commit = 0_u64;
+    let mut parent_ws = 0_u64;
+    let mut parent_private = 0_u64;
     for _ in 0..2 {
         for (source, target) in inputs.iter().zip(&expected) {
             id += 1;
@@ -92,6 +99,14 @@ fn native_worker_same_host_parity_and_reap() {
                 .submit(context, direction, id, source, now, deadline)
                 .unwrap();
             loop {
+                let sample = process.memory_sample().unwrap();
+                samples += 1;
+                sum_ws = sum_ws.max(sample.parent_ws + sample.worker_ws);
+                sum_private = sum_private.max(sample.parent_private + sample.worker_private);
+                parent_ws = parent_ws.max(sample.parent_ws);
+                parent_private = parent_private.max(sample.parent_private);
+                worker_peak_ws = worker_peak_ws.max(sample.worker_peak_ws);
+                worker_peak_commit = worker_peak_commit.max(sample.worker_peak_commit);
                 if let Some(response) = process.poll(context, Instant::now()).unwrap() {
                     assert_eq!(response.outcome(), Outcome::Translated);
                     // Avoid exposing text through a failed assertion or log.
@@ -106,6 +121,10 @@ fn native_worker_same_host_parity_and_reap() {
             }
         }
     }
+    assert!(samples >= 40 && worker_peak_ws > 0 && worker_peak_commit > 0);
+    println!(
+        "NATIVE_MEMORY {direction_name} samples={samples} paired_ws_bytes={sum_ws} paired_private_bytes={sum_private} parent_sampled_ws_bytes={parent_ws} parent_sampled_private_bytes={parent_private} worker_peak_ws_bytes={worker_peak_ws} worker_peak_commit_bytes={worker_peak_commit}"
+    );
     process.retire().unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while !process.try_reap().unwrap() {

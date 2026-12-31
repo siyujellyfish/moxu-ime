@@ -1,6 +1,7 @@
 //! Audited Win32 launch boundary for NMT only. Windows 11 x64 target.
 //! Job association and explicit inherited handles are set at process creation.
 //! This is process-lifetime containment, not a restricted token or network sandbox.
+use crate::nmt_process::MemorySample;
 use moxu_resources::nmt::VerifiedNmt;
 use std::{
     ffi::OsStr,
@@ -28,7 +29,7 @@ use windows::Win32::{
         },
         Pipes::CreatePipe,
         Threading::{
-            CreateProcessW, DeleteProcThreadAttributeList, InitializeProcThreadAttributeList,
+            CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, InitializeProcThreadAttributeList,
             UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW,
             CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
             PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
@@ -40,6 +41,43 @@ use windows_core::{PCWSTR, PWSTR};
 
 fn win(error: windows_core::Error) -> io::Error {
     io::Error::other(error)
+}
+
+// Win32 PROCESS_MEMORY_COUNTERS_EX (SIZE_T fields are usize on x64).
+#[repr(C)]
+#[derive(Default)]
+struct ProcessCounters {
+    cb: u32,
+    page_fault_count: u32,
+    peak_working_set_size: usize,
+    working_set_size: usize,
+    quota_peak_paged_pool_usage: usize,
+    quota_paged_pool_usage: usize,
+    quota_peak_non_paged_pool_usage: usize,
+    quota_non_paged_pool_usage: usize,
+    pagefile_usage: usize,
+    peak_pagefile_usage: usize,
+    private_usage: usize,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn K32GetProcessMemoryInfo(process: HANDLE, counters: *mut ProcessCounters, size: u32) -> i32;
+}
+
+fn counters(process: HANDLE) -> io::Result<ProcessCounters> {
+    let mut data = ProcessCounters {
+        cb: size_of::<ProcessCounters>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: live process handle and exact writable ABI layout/size.
+    let ok = unsafe {
+        K32GetProcessMemoryInfo(process, &mut data, size_of::<ProcessCounters>() as u32)
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(data)
 }
 
 fn invalid() -> io::Error {
@@ -285,6 +323,24 @@ impl JobChild {
 
     pub(super) fn release_verified(&mut self) {
         self.verified = None;
+    }
+
+    pub(super) fn memory_sample(&self) -> io::Result<MemorySample> {
+        if self.exited()? {
+            return Err(invalid());
+        }
+        // Read the parent and child consecutively; this is an approximate
+        // paired sample, not an atomic snapshot or a unique-page count.
+        let parent = counters(unsafe { GetCurrentProcess() })?;
+        let worker = counters(handle(&self.process))?;
+        Ok(MemorySample {
+            parent_ws: parent.working_set_size as u64,
+            parent_private: parent.private_usage as u64,
+            worker_ws: worker.working_set_size as u64,
+            worker_private: worker.private_usage as u64,
+            worker_peak_ws: worker.peak_working_set_size as u64,
+            worker_peak_commit: worker.peak_pagefile_usage as u64,
+        })
     }
 
     pub(super) fn exited(&self) -> io::Result<bool> {

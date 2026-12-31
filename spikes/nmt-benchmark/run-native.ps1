@@ -34,6 +34,9 @@ if ($TuneAllocator) {
     [IO.File]::WriteAllText($header,$text.Replace($old,'const size_t CHUNK = 16;'),[Text.UTF8Encoding]::new($false))
     Checked git @('-C',$marian,'diff','--','src/tensors/tensor_allocator.h')
     "ALLOCATOR_CHUNK_MIB 16 $((Get-FileHash -LiteralPath $header).Hash.ToLowerInvariant())"
+    # Selected development profile from the paired run 52981544286.
+    & (Join-Path $PSScriptRoot '../../tools/nmt-research/apply-scorer-move.ps1') -MarianRoot $marian
+    "NMT_PROFILE W16-SCORER-MOVE"
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'native-benchmark.cpp') -Destination (Join-Path $src 'native-sample/bergamot.cpp') -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'native-worker.h') -Destination (Join-Path $src 'native-sample/native-worker.h') -Force
@@ -136,13 +139,5 @@ try {
 } catch {
     $failures += "Native inventory : $_"
     Write-Warning "Native inventory : $_"
-}
-if ($TuneAllocator) {
-    try {
-        & (Join-Path $PSScriptRoot 'compare-scorer-move.ps1') -Root $Root -Marian $marian -Build $b -Exe $exe -Models $models -Fixture $fixture -Holdout $holdout
-    } catch {
-        $failures += "Scorer comparison : $_"
-        Write-Warning "Scorer comparison : $_"
-    }
 }
 if ($failures.Count -gt 0) { throw ($failures -join '; ') }

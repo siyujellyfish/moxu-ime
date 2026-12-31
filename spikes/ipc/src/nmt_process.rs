@@ -69,6 +69,19 @@ impl From<io::Error> for ProcessError {
     }
 }
 
+/// Approximate consecutive parent/worker memory sample. Working sets may
+/// count shared pages twice. Lifetime worker peaks are OS counters and must
+/// not be added to unrelated parent peaks as an observed aggregate.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MemorySample {
+    pub parent_ws: u64,
+    pub parent_private: u64,
+    pub worker_ws: u64,
+    pub worker_private: u64,
+    pub worker_peak_ws: u64,
+    pub worker_peak_commit: u64,
+}
+
 /// Owns one child and its lease, with a dedicated pipe thread. No payloads are
 /// included in Debug or routine errors. A replacement is allowed only after
 /// try_reap confirms both process exit and transport-thread completion.
@@ -158,6 +171,11 @@ impl Process {
             last_activity: Instant::now(),
             reaped: false,
         })
+    }
+
+    /// Diagnostic only; no trimming, hard memory cap, or policy bypass.
+    pub fn memory_sample(&self) -> io::Result<MemorySample> {
+        self.child.memory_sample()
     }
 
     pub fn is_retired(&self) -> bool {
