@@ -1,6 +1,6 @@
 //! Passive TSF activation. No document mutation.
 use crate::{
-    privacy::{activation_hint, ActivationHint},
+    privacy::{activation_hint, desktop_hint, ActivationHint},
     session_gate::{FocusSubscription, SessionGate},
 };
 use std::{
@@ -92,7 +92,9 @@ impl Processor_Impl {
         let gate = SessionGate::default();
         // Subscribe only for the supported desktop hint. Failure leaves
         // this activation passive; there is no lease publication path yet.
-        let focus = if unsafe { activation_hint(manager, flags) } == ActivationHint::DesktopHint {
+        let focus = if unsafe { activation_hint(manager, flags) } == ActivationHint::DesktopHint
+            && unsafe { desktop_hint() } == ActivationHint::DesktopHint
+        {
             unsafe { gate.subscribe(manager) }.ok()
         } else {
             None

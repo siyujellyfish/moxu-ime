@@ -7,13 +7,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             FreeLibrary, CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, S_FALSE, S_OK,
         },
         System::{
-            Com::IClassFactory,
+            Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, IClassFactory, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED},
             LibraryLoader::{
                 GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
                 LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR,
             },
         },
-        UI::TextServices::{ITfTextInputProcessor, ITfTextInputProcessorEx},
+        UI::TextServices::{CLSID_TF_ThreadMgr, ITfTextInputProcessor, ITfTextInputProcessorEx, ITfThreadMgr, TF_TMAE_SECUREMODE},
     };
     use windows_core::{s, IUnknown, Interface, GUID, HRESULT, PCWSTR};
     type GetFactory =
@@ -22,7 +22,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let path = std::path::PathBuf::from(std::env::args_os().nth(1).ok_or("expected DLL path")?)
         .canonicalize()?;
     let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
     unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let _apartment = Apartment;
         let module = LoadLibraryExW(
             PCWSTR(wide.as_ptr()),
             None,
@@ -58,6 +66,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(_) => panic!("aggregation unexpectedly accepted"),
         }
         drop(outer);
+        // Exercise the actual DLL's passive activation and cleanup, without
+        // profile registration or secure desktop switching. The secure flag
+        // is synthetic metadata only, not a true secure-desktop test.
+        let manager: ITfThreadMgr = CoCreateInstance(
+            &CLSID_TF_ThreadMgr, None::<&IUnknown>, CLSCTX_INPROC_SERVER,
+        )?;
+        let tid = manager.Activate()?;
+        processor.Activate(&manager, tid)?;
+        assert!(processor.Activate(&manager, tid).is_err());
+        processor.Deactivate()?;
+        processor.ActivateEx(&manager, tid, TF_TMAE_SECUREMODE)?;
+        processor.Deactivate()?;
+        processor.Deactivate()?;
+        manager.Deactivate()?;
+        drop(manager);
         drop(processor.cast::<ITfTextInputProcessor>()?);
         drop(processor);
         factory.LockServer(false)?;
@@ -65,7 +88,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(can(), S_OK);
         FreeLibrary(module)?;
     }
-    println!("Actual DLL factory, interface, aggregation and unload checks passed");
+    println!("Actual DLL factory, interface, aggregation, passive activation/deactivation and unload checks passed");
     Ok(())
 }
 

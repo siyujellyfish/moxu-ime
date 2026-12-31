@@ -1,8 +1,13 @@
 //! Host metadata hints, not authorization. The passive key sink is unchanged.
 //! Never reads document text or stores/forwards input.
 use windows::Win32::{
+    Foundation::HANDLE,
     System::{
         Com::CoTaskMemFree,
+        StationsAndDesktops::{
+            GetProcessWindowStation, GetThreadDesktop, GetUserObjectInformationW, UOI_IO, UOI_NAME,
+        },
+        Threading::GetCurrentThreadId,
         Variant::{VARIANT, VT_I4, VT_UNKNOWN},
     },
     UI::TextServices::*,
@@ -53,6 +58,67 @@ pub(crate) unsafe fn activation_hint(
         .ok()
         .and_then(|manager| unsafe { manager.GetActiveFlags().ok() });
     classify_activation(activation, thread)
+}
+
+fn classify_desktop(station: Option<&str>, desktop: Option<&str>, input: Option<bool>) -> ActivationHint {
+    match (station, desktop, input) {
+        (Some(station), Some(desktop), Some(true))
+            if station.eq_ignore_ascii_case("WinSta0") && desktop.eq_ignore_ascii_case("Default") =>
+        {
+            ActivationHint::DesktopHint
+        }
+        (Some(_), Some(_), Some(_)) => ActivationHint::Restricted,
+        _ => ActivationHint::Unknown,
+    }
+}
+
+// Borrowed OS handles: neither GetThreadDesktop nor GetProcessWindowStation
+// grants ownership. Query a bounded name buffer, never log its contents.
+unsafe fn object_name(handle: HANDLE) -> Option<String> {
+    let mut buffer = [0u16; 256];
+    let mut needed = 0u32;
+    GetUserObjectInformationW(
+        handle,
+        UOI_NAME,
+        Some(buffer.as_mut_ptr().cast()),
+        (buffer.len() * std::mem::size_of::<u16>()) as u32,
+        Some(&mut needed),
+    ).ok()?;
+    if needed < 2 || needed % 2 != 0 || needed as usize > std::mem::size_of_val(&buffer) {
+        return None;
+    }
+    let words = &buffer[..needed as usize / 2];
+    let name = words.strip_suffix(&[0])?;
+    if name.contains(&0) {
+        return None;
+    }
+    String::from_utf16(name).ok()
+}
+
+/// Read-only current-thread desktop metadata. UOI_IO checks whether this
+/// desktop receives input; no desktop is opened or switched. A snapshot
+/// may race a desktop switch and is not an authorization or continuous
+/// notification. Future active code must recheck at every admission and
+/// commit boundary and revoke on lock/disconnect/desktop transitions.
+/// # Safety
+/// Invoke on the owning host thread, never in a background worker.
+pub(crate) unsafe fn desktop_hint() -> ActivationHint {
+    let station = GetProcessWindowStation().ok()
+        .and_then(|handle| object_name(HANDLE(handle.0)));
+    let desktop = GetThreadDesktop(GetCurrentThreadId()).ok();
+    let name = desktop.and_then(|handle| object_name(HANDLE(handle.0)));
+    let input = desktop.and_then(|handle| {
+        let mut receives_input = 0i32;
+        GetUserObjectInformationW(
+            HANDLE(handle.0),
+            UOI_IO,
+            Some((&mut receives_input as *mut i32).cast()),
+            std::mem::size_of::<i32>() as u32,
+            None,
+        ).ok()?;
+        Some(receives_input != 0)
+    });
+    classify_desktop(station.as_deref(), name.as_deref(), input)
 }
 
 fn classify(scopes: &[InputScope]) -> ScopeHint {
@@ -213,6 +279,12 @@ mod tests {
     #[test]
     fn com_scope_array_and_variant_types_are_conservative() {
         use ActivationHint::*;
+        assert_eq!(classify_desktop(Some("WinSta0"), Some("Default"), Some(true)), DesktopHint);
+        assert_eq!(classify_desktop(Some("winsta0"), Some("default"), Some(false)), Restricted);
+        assert_eq!(classify_desktop(Some("WinSta0"), Some("Winlogon"), Some(true)), Restricted);
+        assert_eq!(classify_desktop(Some("Service"), Some("Default"), Some(true)), Restricted);
+        assert_eq!(classify_desktop(None, Some("Default"), Some(true)), Unknown);
+        assert_eq!(classify_desktop(Some("WinSta0"), Some("Default"), None), Unknown);
         assert_eq!(
             classify_activation(Some(0), Some(TF_TMF_ACTIVATED)),
             DesktopHint
