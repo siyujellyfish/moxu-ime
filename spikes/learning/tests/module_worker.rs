@@ -540,7 +540,9 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     // Each probe is a fresh synthetic query, never a replay of a commit.
     // Allow the independent polling worker to observe the atomic replacement,
     // but require a specific revocation exit rather than accepting a timeout.
-    let previous = moxu_settings_spike::persistence::load(&root).unwrap().unwrap();
+    let previous = moxu_settings_spike::persistence::load(&root)
+        .unwrap()
+        .unwrap();
     let next = moxu_settings_spike::Settings {
         mode: moxu_settings_spike::Mode::English,
         learning: false,
@@ -564,13 +566,23 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
             mode: InputMode::Zhuyin,
             raw: "i".into(),
         };
-        let stamp = WorkerStamp { revision: request_id, ..stamp };
+        let stamp = WorkerStamp {
+            revision: request_id,
+            ..stamp
+        };
         let worker = supervisor.worker_mut().unwrap();
-        worker.submit(stamp, begin.encode(request_id).unwrap(), end).unwrap();
+        worker
+            .submit(stamp, begin.encode(request_id).unwrap(), end)
+            .unwrap();
         loop {
             match worker.poll(stamp) {
                 Ok(Some(frame)) => {
-                    assert_eq!(begin.accept(&frame, request_id).unwrap().rows[0].candidate.surface, "喔");
+                    assert_eq!(
+                        begin.accept(&frame, request_id).unwrap().rows[0]
+                            .candidate
+                            .surface,
+                        "喔"
+                    );
                     break;
                 }
                 Ok(None) => std::thread::sleep(Duration::from_millis(1)),
@@ -592,7 +604,11 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    assert_eq!(status.code(), Some(2), "service did not observe settings revocation");
+    assert_eq!(
+        status.code(),
+        Some(2),
+        "service did not observe settings revocation"
+    );
     assert!(supervisor.poll_shutdown().is_err());
     drop(supervisor);
     // Registry lock released by the independent process.

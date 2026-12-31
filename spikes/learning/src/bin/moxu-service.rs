@@ -12,13 +12,13 @@ mod windows_service {
         query::settings_binding::{Binding, Store},
         server::{current_sid, AnyResult, Pipe},
     };
-    use moxu_settings_spike::worker::ReloadWorker;
     use moxu_learning_spike::service::{Lease, Runtime, SettingsRevoked};
     use moxu_resources::{
         parse_digest,
         unihan_catalog::{PinnedResource, WorkerBundle},
         Digest, Registry,
     };
+    use moxu_settings_spike::worker::ReloadWorker;
     use std::{
         ffi::OsString,
         io,
@@ -131,7 +131,9 @@ mod windows_service {
                 // A file preference cannot grant learning or host permission.
                 let path = root.join("settings.toml");
                 let store = Arc::new(Store::default());
-                store.reload_file(&path).map_err(|_| "fixture settings startup")?;
+                store
+                    .reload_file(&path)
+                    .map_err(|_| "fixture settings startup")?;
                 let binding = Binding::capture(store.clone())?;
                 let lease = Lease::from_settings(&binding, 1, Eligibility::Allowed, false)?;
                 let reload = ReloadWorker::spawn(store, path, Duration::from_millis(50))?;
@@ -144,11 +146,14 @@ mod windows_service {
                     &ZhuyinLayout::default(),
                     || Ok((lease, 100)),
                 );
-                reload.shutdown().map_err(|_| "fixture settings worker shutdown")?;
+                reload
+                    .shutdown()
+                    .map_err(|_| "fixture settings worker shutdown")?;
                 match result {
                     Err(error)
                         if error.downcast_ref::<io::Error>().is_some_and(|err| {
-                            err.get_ref().is_some_and(|source| source.is::<SettingsRevoked>())
+                            err.get_ref()
+                                .is_some_and(|source| source.is::<SettingsRevoked>())
                         }) && binding.current().is_err() =>
                     {
                         // Dedicated disposable-fixture result: the transport

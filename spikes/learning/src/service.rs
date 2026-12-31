@@ -219,7 +219,10 @@ impl Connection<'_> {
             )
             .map_err(|_| io::Error::new(io::ErrorKind::PermissionDenied, SettingsRevoked))?;
             if bound != current {
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, SettingsRevoked));
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    SettingsRevoked,
+                ));
             }
         }
         Ok(())
