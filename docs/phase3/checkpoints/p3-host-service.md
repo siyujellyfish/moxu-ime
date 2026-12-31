@@ -83,3 +83,5 @@ No registration or activation. Controlled Windows 11 x64 standard-user environme
 52898769224 stopped at strict rustfmt for concurrent desktop metadata and DLL activation fixture before compilation. Retain canonical formatter output; verified baseline remains 1defd605. Retry affected zones without weakening gates.
 
 52899572995 passed scoped compilation and T04 17, T06 native 6, T03 11, T05 18, settings 10; failed actual DLL fixture with E_INVALIDARG. No baseline advance. Obtain independent service CLSID client ID in unregistered fixture and label each activation/cleanup error; add isolated actual keyboard metadata adapter with Win32 keyboard feature on existing windows package and grouped probe. No new external package, workflow, test function or PR. Pending cumulative gate; key sink still passive.
+
+52902279120 stopped at strict rustfmt on the DLL client-ID fixture before compilation. Retain canonical formatter output; verified baseline remains 1defd605. Retry affected zones with unchanged gates.

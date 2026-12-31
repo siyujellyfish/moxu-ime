@@ -17,8 +17,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         },
         UI::TextServices::{
-            CLSID_TF_ThreadMgr, ITfClientId, ITfTextInputProcessor, ITfTextInputProcessorEx, ITfThreadMgr,
-            TF_TMAE_SECUREMODE,
+            CLSID_TF_ThreadMgr, ITfClientId, ITfTextInputProcessor, ITfTextInputProcessorEx,
+            ITfThreadMgr, TF_TMAE_SECUREMODE,
         },
     };
     use windows_core::{s, IUnknown, Interface, GUID, HRESULT, PCWSTR};
@@ -77,22 +77,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // is synthetic metadata only, not a true secure-desktop test.
         let manager: ITfThreadMgr =
             CoCreateInstance(&CLSID_TF_ThreadMgr, None::<&IUnknown>, CLSCTX_INPROC_SERVER)?;
-        let app_tid = manager.Activate().map_err(|e| format!("thread manager activate: {e}"))?;
+        let app_tid = manager
+            .Activate()
+            .map_err(|e| format!("thread manager activate: {e}"))?;
         // Direct DLL construction does not deliver the TSF-assigned text
         // service identity. Obtain a distinct client ID for our CLSID.
-        let clients: ITfClientId = manager.cast().map_err(|e| format!("client ID interface: {e}"))?;
-        let tid = clients.GetClientId(&clsid).map_err(|e| format!("service client ID: {e}"))?;
+        let clients: ITfClientId = manager
+            .cast()
+            .map_err(|e| format!("client ID interface: {e}"))?;
+        let tid = clients
+            .GetClientId(&clsid)
+            .map_err(|e| format!("service client ID: {e}"))?;
         assert_ne!(tid, app_tid);
         assert_ne!(tid, 0);
-        processor.Activate(&manager, tid).map_err(|e| format!("passive activate: {e}"))?;
+        processor
+            .Activate(&manager, tid)
+            .map_err(|e| format!("passive activate: {e}"))?;
         assert!(processor.Activate(&manager, tid).is_err());
-        processor.Deactivate().map_err(|e| format!("passive deactivate: {e}"))?;
-        processor.ActivateEx(&manager, tid, TF_TMAE_SECUREMODE)
+        processor
+            .Deactivate()
+            .map_err(|e| format!("passive deactivate: {e}"))?;
+        processor
+            .ActivateEx(&manager, tid, TF_TMAE_SECUREMODE)
             .map_err(|e| format!("secure flag activate: {e}"))?;
-        processor.Deactivate().map_err(|e| format!("secure flag deactivate: {e}"))?;
+        processor
+            .Deactivate()
+            .map_err(|e| format!("secure flag deactivate: {e}"))?;
         processor.Deactivate()?;
         drop(clients);
-        manager.Deactivate().map_err(|e| format!("thread manager deactivate: {e}"))?;
+        manager
+            .Deactivate()
+            .map_err(|e| format!("thread manager deactivate: {e}"))?;
         drop(manager);
         drop(processor.cast::<ITfTextInputProcessor>()?);
         drop(processor);
