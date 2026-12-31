@@ -37,7 +37,7 @@ impl Policy {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct KeyDown {
     pub token: Presentation,
     pub vk: u32,
@@ -61,6 +61,7 @@ pub enum Dispatch {
 pub struct Controller {
     policy: Option<Policy>,
     ownership: Ownership,
+    pending_composition: Option<KeyDown>,
 }
 
 impl Controller {
@@ -77,6 +78,7 @@ impl Controller {
 
     pub fn revoke(&mut self) {
         self.policy = None;
+        self.pending_composition = None;
         self.ownership.revoke();
     }
 
@@ -126,6 +128,8 @@ impl Controller {
         context: Context<'_>,
         event: KeyDown,
     ) -> io::Result<Dispatch> {
+        // Only one outstanding offer; a later actual key event retires it.
+        self.pending_composition = None;
         if !self.authorized(current, context) || !current.matches(presenter.view().token) {
             self.revoke();
             presenter.invalidate();
@@ -137,7 +141,9 @@ impl Controller {
             Down::Suppress => Ok(Dispatch::Suppressed),
             Down::Offer(Route::Host) => Ok(Dispatch::Host),
             Down::Offer(Route::Composition) => {
-                Ok(Dispatch::Composition(event.press.ok_or_else(super::invalid)?))
+                let press = event.press.ok_or_else(super::invalid)?;
+                self.pending_composition = Some(event);
+                Ok(Dispatch::Composition(press))
             }
             Down::Offer(route @ Route::Candidate(key)) => {
                 let press = event.press.ok_or_else(super::invalid)?;
@@ -185,6 +191,9 @@ impl Controller {
             self.revoke();
             return false;
         }
+        if self.pending_composition.take() != Some(event) {
+            return false;
+        }
         event.press.is_some_and(|press| {
             self.ownership.accept_down(
                 current.epoch, event.vk, event.flags, press, Route::Composition,
@@ -213,6 +222,8 @@ impl Controller {
             self.revoke();
             return false;
         }
+        // An actual release retires any still-unaccepted composition offer.
+        self.pending_composition = None;
         self.ownership.up(current.epoch, vk, flags)
     }
 }

@@ -911,12 +911,14 @@ mod tests {
                 flags: 0x0002_0001,
                 press: Some(Press::plain(PhysicalKey::Text('1'))),
             };
+            assert!(!controller.accept_composition(policy, composing, compose_key));
             assert_eq!(
                 controller.key_down(&mut configured, policy, composing, compose_key).unwrap(),
                 Dispatch::Composition(compose_key.press.unwrap())
             );
             assert!(!controller.test_up(policy, composing, 0x31, 0xc002_0001));
             assert!(controller.accept_composition(policy, composing, compose_key));
+            assert!(!controller.accept_composition(policy, composing, compose_key));
             assert!(controller.test_up(policy, composing, 0x31, 0xc002_0001));
             assert!(store.reload_bytes(
                 b"schema = 1\nmode = 'auto'\norientation = 'vertical'\npage_size = 16\nfont_size = 12\ntheme = 'dark'\ndensity = 'compact'\nhints = 'off'\naccent = '#4779B8'\nlearning = false\ntranslation = false\n"
