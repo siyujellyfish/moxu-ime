@@ -17,8 +17,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         },
         UI::TextServices::{
-            CLSID_TF_ThreadMgr, ITfClientId, ITfKeystrokeMgr, ITfTextInputProcessor,
-            ITfTextInputProcessorEx, ITfThreadMgr, TF_TMAE_SECUREMODE,
+            CLSID_TF_ThreadMgr, ITfKeystrokeMgr, ITfTextInputProcessor,
+            ITfTextInputProcessorEx, ITfThreadMgr,
         },
     };
     use windows_core::{s, IUnknown, Interface, GUID, HRESULT, PCWSTR};
@@ -72,67 +72,219 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Ok(_) => panic!("aggregation unexpectedly accepted"),
         }
         drop(outer);
-        // Exercise the actual DLL's passive activation and cleanup, without
-        // profile registration or secure desktop switching. The secure flag
-        // is synthetic metadata only, not a true secure-desktop test.
+        // Verify the real unregistered system manager's available interface.
+        // Direct factory construction does not provide a TSF-assigned TIP
+        // activation. Do not attempt to substitute an application client ID.
         let manager: ITfThreadMgr =
             CoCreateInstance(&CLSID_TF_ThreadMgr, None::<&IUnknown>, CLSCTX_INPROC_SERVER)?;
-        let app_tid = manager
-            .Activate()
-            .map_err(|e| format!("thread manager activate: {e}"))?;
-        // Direct DLL construction does not deliver the TSF-assigned text
-        // service identity. Obtain a distinct client ID for our CLSID.
-        let clients: ITfClientId = manager
-            .cast()
-            .map_err(|e| format!("client ID interface: {e}"))?;
-        let tid = clients
-            .GetClientId(&clsid)
-            .map_err(|e| format!("service client ID: {e}"))?;
-        assert_ne!(tid, app_tid);
-        assert_ne!(tid, 0);
-        // Check the actual manager interface independently; do not
-        // substitute a fake manager or invent an activation identity.
+        assert_ne!(manager.Activate()?, 0);
         drop(manager.cast::<ITfKeystrokeMgr>()?);
-        let lifecycle = (|| -> Result<(), Box<dyn std::error::Error>> {
-            processor
-                .Activate(&manager, tid)
-                .map_err(|e| format!("passive activate: {e}"))?;
-            assert!(processor.Activate(&manager, tid).is_err());
-            processor
-                .Deactivate()
-                .map_err(|e| format!("passive deactivate: {e}"))?;
-            processor
-                .ActivateEx(&manager, tid, TF_TMAE_SECUREMODE)
-                .map_err(|e| format!("secure flag activate: {e}"))?;
-            processor
-                .Deactivate()
-                .map_err(|e| format!("secure flag deactivate: {e}"))?;
-            Ok(())
-        })();
-        // Even a rejected activation must leave a deactivatable object.
-        // Preserve the failing gate after normal cleanup and unloading.
-        if let Err(error) = &lifecycle {
-            eprintln!("DLL lifecycle failed before cleanup: {error}");
-        }
-        processor
-            .Deactivate()
-            .map_err(|e| format!("final processor cleanup: {e}"))?;
-        drop(clients);
-        manager
-            .Deactivate()
-            .map_err(|e| format!("thread manager deactivate: {e}"))?;
+        manager.Deactivate()?;
         drop(manager);
+
+        // Invoke the actual loaded DLL against an explicitly controlled COM
+        // manager. Positive and fault paths use the same production entry
+        // points; this is NOT evidence of registered Windows activation.
+        fixture::exercise(&processor)?;
         drop(processor.cast::<ITfTextInputProcessor>()?);
         drop(processor);
         factory.LockServer(false)?;
         drop(factory);
         assert_eq!(can(), S_OK);
         FreeLibrary(module)?;
-        println!("Actual DLL cleanup and unload after lifecycle attempt: PASS");
-        lifecycle?;
+        println!("Actual DLL cleanup and unload: PASS");
     }
-    println!("Actual DLL factory, interface, aggregation, passive activation/deactivation and unload checks passed");
+    println!("Actual DLL factory, ABI, controlled COM lifecycle and unload: PASS; registered TIP activation P5 pending");
     Ok(())
+}
+
+// Example-only COM test double. No registration, production bypass, or
+// fabricated OS client identity. Unsupported calls fail explicitly.
+#[cfg(windows)]
+mod fixture {
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
+    use windows::Win32::{
+        Foundation::{E_ACCESSDENIED, E_FAIL, E_INVALIDARG, E_NOTIMPL, HWND, LPARAM, WPARAM},
+        UI::TextServices::*,
+    };
+    use windows_core::{implement, Error, Ref, Result, BOOL, BSTR, GUID, PCWSTR};
+
+    const TID: u32 = 17;
+
+    #[derive(Default)]
+    struct State {
+        sink: RefCell<Option<ITfKeyEventSink>>,
+        reject_advise: Cell<bool>,
+        reject_unadvise: Cell<bool>,
+        advised: Cell<u32>,
+        unadvised: Cell<u32>,
+    }
+
+    fn unsupported<T>() -> Result<T> {
+        Err(Error::from_hresult(E_NOTIMPL))
+    }
+
+    #[implement(ITfThreadMgr, ITfKeystrokeMgr)]
+    struct Manager(Rc<State>);
+
+    impl ITfThreadMgr_Impl for Manager_Impl {
+        fn Activate(&self) -> Result<u32> {
+            unsupported()
+        }
+        fn Deactivate(&self) -> Result<()> {
+            unsupported()
+        }
+        fn CreateDocumentMgr(&self) -> Result<ITfDocumentMgr> {
+            unsupported()
+        }
+        fn EnumDocumentMgrs(&self) -> Result<IEnumTfDocumentMgrs> {
+            unsupported()
+        }
+        fn GetFocus(&self) -> Result<ITfDocumentMgr> {
+            unsupported()
+        }
+        fn SetFocus(&self, _: Ref<'_, ITfDocumentMgr>) -> Result<()> {
+            unsupported()
+        }
+        fn AssociateFocus(&self, _: HWND, _: Ref<'_, ITfDocumentMgr>) -> Result<ITfDocumentMgr> {
+            unsupported()
+        }
+        fn IsThreadFocus(&self) -> Result<BOOL> {
+            unsupported()
+        }
+        fn GetFunctionProvider(&self, _: *const GUID) -> Result<ITfFunctionProvider> {
+            unsupported()
+        }
+        fn EnumFunctionProviders(&self) -> Result<IEnumTfFunctionProviders> {
+            unsupported()
+        }
+        fn GetGlobalCompartment(&self) -> Result<ITfCompartmentMgr> {
+            unsupported()
+        }
+    }
+
+    impl ITfKeystrokeMgr_Impl for Manager_Impl {
+        fn AdviseKeyEventSink(
+            &self,
+            tid: u32,
+            sink: Ref<'_, ITfKeyEventSink>,
+            foreground: BOOL,
+        ) -> Result<()> {
+            if tid != TID || !foreground.as_bool() || self.0.sink.borrow().is_some() {
+                return Err(Error::from_hresult(E_INVALIDARG));
+            }
+            if self.0.reject_advise.get() {
+                return Err(Error::from_hresult(E_ACCESSDENIED));
+            }
+            let sink = sink
+                .as_ref()
+                .ok_or_else(|| Error::from_hresult(E_INVALIDARG))?
+                .clone();
+            *self.0.sink.borrow_mut() = Some(sink);
+            self.0.advised.set(self.0.advised.get() + 1);
+            Ok(())
+        }
+        fn UnadviseKeyEventSink(&self, tid: u32) -> Result<()> {
+            if tid != TID || self.0.sink.borrow().is_none() {
+                return Err(Error::from_hresult(E_INVALIDARG));
+            }
+            if self.0.reject_unadvise.get() {
+                return Err(Error::from_hresult(E_FAIL));
+            }
+            self.0.sink.borrow_mut().take();
+            self.0.unadvised.set(self.0.unadvised.get() + 1);
+            Ok(())
+        }
+        fn GetForeground(&self) -> Result<GUID> {
+            unsupported()
+        }
+        fn TestKeyDown(&self, _: WPARAM, _: LPARAM) -> Result<BOOL> {
+            unsupported()
+        }
+        fn TestKeyUp(&self, _: WPARAM, _: LPARAM) -> Result<BOOL> {
+            unsupported()
+        }
+        fn KeyDown(&self, _: WPARAM, _: LPARAM) -> Result<BOOL> {
+            unsupported()
+        }
+        fn KeyUp(&self, _: WPARAM, _: LPARAM) -> Result<BOOL> {
+            unsupported()
+        }
+        fn GetPreservedKey(&self, _: Ref<'_, ITfContext>, _: *const TF_PRESERVEDKEY) -> Result<GUID> {
+            unsupported()
+        }
+        fn IsPreservedKey(&self, _: *const GUID, _: *const TF_PRESERVEDKEY) -> Result<BOOL> {
+            unsupported()
+        }
+        fn PreserveKey(
+            &self,
+            _: u32,
+            _: *const GUID,
+            _: *const TF_PRESERVEDKEY,
+            _: &PCWSTR,
+            _: u32,
+        ) -> Result<()> {
+            unsupported()
+        }
+        fn UnpreserveKey(&self, _: *const GUID, _: *const TF_PRESERVEDKEY) -> Result<()> {
+            unsupported()
+        }
+        fn SetPreservedKeyDescription(&self, _: *const GUID, _: &PCWSTR, _: u32) -> Result<()> {
+            unsupported()
+        }
+        fn GetPreservedKeyDescription(&self, _: *const GUID) -> Result<BSTR> {
+            unsupported()
+        }
+        fn SimulatePreservedKey(&self, _: Ref<'_, ITfContext>, _: *const GUID) -> Result<BOOL> {
+            unsupported()
+        }
+    }
+
+    pub(super) unsafe fn exercise(processor: &ITfTextInputProcessorEx) -> Result<()> {
+        let state = Rc::new(State::default());
+        let manager: ITfThreadMgr = Manager(state.clone()).into();
+
+        // A deliberate fault, distinct from the earlier OS E_INVALIDARG.
+        state.reject_advise.set(true);
+        assert_eq!(
+            processor.Activate(&manager, TID).unwrap_err().code(),
+            E_ACCESSDENIED
+        );
+        processor.Deactivate()?;
+        assert!(state.sink.borrow().is_none());
+        assert_eq!(state.advised.get(), 0);
+        assert_eq!(state.unadvised.get(), 0);
+
+        state.reject_advise.set(false);
+        processor.Activate(&manager, TID)?;
+        assert_eq!(state.advised.get(), 1);
+        assert!(processor.Activate(&manager, TID).is_err());
+        let sink = state.sink.borrow().as_ref().unwrap().clone();
+        sink.OnSetFocus(true)?;
+        sink.OnSetFocus(false)?;
+        drop(sink);
+
+        state.reject_unadvise.set(true);
+        assert_eq!(processor.Deactivate().unwrap_err().code(), E_FAIL);
+        assert!(state.sink.borrow().is_some());
+        assert!(processor.Activate(&manager, TID).is_err());
+        state.reject_unadvise.set(false);
+        processor.Deactivate()?;
+        processor.Deactivate()?;
+        assert!(state.sink.borrow().is_none());
+        assert_eq!(state.unadvised.get(), 1);
+
+        processor.ActivateEx(&manager, TID, TF_TMAE_SECUREMODE)?;
+        processor.Deactivate()?;
+        assert_eq!(state.advised.get(), 2);
+        assert_eq!(state.unadvised.get(), 2);
+        assert!(state.sink.borrow().is_none());
+        println!("Controlled COM fixture: advise failure, activation, duplicate rejection, detach retry, secure flag: PASS");
+        Ok(())
+    }
 }
 
 #[cfg(not(windows))]
