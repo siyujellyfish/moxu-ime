@@ -38,3 +38,6 @@
 
 ## Confirmed detailed execution checkpoints
 See [execution baseline](execution.md) for M1–M9 and batch sequencing. This supplements the existing completion conditions; no additional PRs or lowered gates.
+
+## 2026-12-31 P3.3 模型主線決議（使用者授權）
+模型比較研究結案：採 Mozilla Bergamot Base-memory INT8 Release 2.0 zh-Hant↔en 為 P3.3 唯一優先整合主線，W16（Marian 16 MiB allocator chunk、16 MiB workspace）為後續實驗配置，不是已核准產品配置。OPUS-MT phased 保留為歷史比較，不作正式 fallback。依 [選型結論](nmt-model-selection.md)。400 MB 整體記憶體、完整安裝包、H1 重大語意錯誤、相依授權與 worker 安全均未通過；NMT 維持未啟用/不發行，不宣告 P3.3 完成。所有研究歷史納入既有 work/p3-translation，不開新 PR、不修改 main 或原 K。後續重點：按階段診斷記憶體、獨立程序隔離、授權與品質修正；只有外部 Win11 實機項目移交 P5。

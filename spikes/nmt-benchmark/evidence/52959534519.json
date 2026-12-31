@@ -1,0 +1,1560 @@
+{
+  "run": 52959534519,
+  "job": 163968709765,
+  "head": "955d9a18d635973d365bb1f318eb1897e15a6d6218407f3c9c1a35a539913243",
+  "conclusion": "success",
+  "cpu": "AMD EPYC 7763; 2 physical cores / 4 logical CPUs",
+  "os": "Windows Server 2025 Datacenter 10.0.26100",
+  "identity_lines": [
+    "VERIFIED_ASSET zh-Hant-en model 43849787 0aee91790894458f5d367551f6edcd4c9cb97852c34f221bcbf9f4701ebcf0cd",
+    "VERIFIED_ASSET zh-Hant-en trgvocab 812572 7bf002db37c10d3b114cc5588d7fdcb16c57d0fd1e2c34354c22cc9f0b6c3c29",
+    "VERIFIED_ASSET zh-Hant-en lex 6385944 aa7daf6cfc85c0cd2c10e2944d66f6da55497c9c6408789f3adfded4074c2fb1",
+    "VERIFIED_ASSET zh-Hant-en srcvocab 769669 5cc6a76611dbf86219f109141533606b15ecb34eee83673bb86b2c16b14734db",
+    "BATCH_CONFIG zh-Hant-en max_break=128 factor=2 batch_words=256",
+    "VERIFIED_ASSET en-zh-Hant trgvocab 751671 22b91a4436d70b91ab8777c677252ab5fae2bc284d71f977df5206c110e3444c",
+    "VERIFIED_ASSET en-zh-Hant model 43849787 559ab90d723a58c1f1e2ab7cc12137bc667af5ba3e325e3eb30b5cdc930db520",
+    "VERIFIED_ASSET en-zh-Hant srcvocab 803694 2266df70492162a249ab1c0154f929bd6098b246544c666c1a0d5a24dde7d2ea",
+    "VERIFIED_ASSET en-zh-Hant lex 4057188 d891404d1436a7334df12539fe30a26f9e9f2b80bd42fdb8b5f8849e8a1e942b",
+    "BATCH_CONFIG en-zh-Hant max_break=128 factor=2 batch_words=256",
+    "ALLOCATOR_CHUNK_MIB 16 75cabe413b1d437a5c7ab218aa39e49eb8857d3d7764d5c5cf82a38308a4e498",
+    "CORPUS_SHA256 6541f5305be68e326fc12021ad6d4eec73af8150d4a4ff4069f9bed261108649",
+    "RUNTIME_FILE bergamot.dll 22413824 c16944509bb7c785f5c861b781bee79f8679a03c2adef75a27c81de57cde8236",
+    "RUNTIME_FILE native-sample.exe 1320960 0471da250fca78f4264e0f33a41ca4410de4e252d4abdccbd71c7f661732e6a5",
+    "HOLDOUT_SHA256 6e4f90ffb39c33b54e178164e739a5631e1f62678cae301089faba1eabae80e2",
+    "HOLDOUT_PROJECTED_SHA256 09db33ca1b392a7a5c79f9d9812fd123810068d7c77ff3dc41384bb1a6190fc4",
+    "PARITY_RESULT BERGAMOT-W16 zh-Hant-en matches=20/20 reference_run=52956538976",
+    "PARITY_RESULT BERGAMOT-W16 en-zh-Hant matches=20/20 reference_run=52956538976",
+    "PARITY_RESULT BERGAMOT-W32 zh-Hant-en matches=20/20 reference_run=52956538976",
+    "PARITY_RESULT BERGAMOT-W32 en-zh-Hant matches=20/20 reference_run=52956538976"
+  ],
+  "results": [
+    {
+      "engine": "BERGAMOT-W16",
+      "direction": "zh-Hant-en",
+      "setup_us": 2201789,
+      "WARM_COUNT": 100,
+      "P50_US": 9225,
+      "P95_US": 13425,
+      "P99_US": 13898,
+      "exit": 0,
+      "peak_ws_bytes": 427708416,
+      "sampled_private_bytes": 388313088,
+      "samples": 119,
+      "wall_ms": 3772,
+      "outputs": [
+        {
+          "id": 0,
+          "us": 181988,
+          "text": "Hello,"
+        },
+        {
+          "id": 1,
+          "us": 7287,
+          "text": "This is a test."
+        },
+        {
+          "id": 2,
+          "us": 7265,
+          "text": "The rain is slippery."
+        },
+        {
+          "id": 3,
+          "us": 7408,
+          "text": "Thank you for your help."
+        },
+        {
+          "id": 4,
+          "us": 6677,
+          "text": "Please close the window."
+        },
+        {
+          "id": 5,
+          "us": 10544,
+          "text": "Please save the file to the desktop."
+        },
+        {
+          "id": 6,
+          "us": 7801,
+          "text": "Do not remove the back."
+        },
+        {
+          "id": 7,
+          "us": 12109,
+          "text": "The meeting was postponed to 3 p.m."
+        },
+        {
+          "id": 8,
+          "us": 15582,
+          "text": "Today’s temperature is 18 degrees Celsius."
+        },
+        {
+          "id": 9,
+          "us": 11500,
+          "text": "I took the train to Taipei Main Station."
+        },
+        {
+          "id": 10,
+          "us": 14456,
+          "text": "Please confirm that the payment amount is $250."
+        },
+        {
+          "id": 11,
+          "us": 9013,
+          "text": "This account has no administrator privileges."
+        },
+        {
+          "id": 12,
+          "us": 15417,
+          "text": "The input method can still be used in the event of network interruption."
+        },
+        {
+          "id": 13,
+          "us": 15411,
+          "text": "He did not agree with the change."
+        },
+        {
+          "id": 14,
+          "us": 10704,
+          "text": "Please download the data before restarting."
+        },
+        {
+          "id": 15,
+          "us": 9797,
+          "text": "I need a meal without peanuts."
+        },
+        {
+          "id": 16,
+          "us": 7470,
+          "text": "Please reply by Friday."
+        },
+        {
+          "id": 17,
+          "us": 10785,
+          "text": "This computer has 8 GB of memory."
+        },
+        {
+          "id": 18,
+          "us": 12628,
+          "text": "In the event of an error, keep the original file."
+        },
+        {
+          "id": 19,
+          "us": 13078,
+          "text": "This is not a password, please do not record personal information."
+        }
+      ]
+    },
+    {
+      "engine": "BERGAMOT-W16-H1",
+      "direction": "zh-Hant-en",
+      "setup_us": 170812,
+      "WARM_COUNT": 100,
+      "P50_US": 12634,
+      "P95_US": 16805,
+      "P99_US": 27198,
+      "exit": 0,
+      "peak_ws_bytes": 426938368,
+      "sampled_private_bytes": 381431808,
+      "samples": 80,
+      "wall_ms": 2543,
+      "outputs": [
+        {
+          "id": 0,
+          "us": 199209,
+          "text": "Do not close files that have not yet been stored."
+        },
+        {
+          "id": 1,
+          "us": 10424,
+          "text": "This option will not be enabled by default."
+        },
+        {
+          "id": 2,
+          "us": 9600,
+          "text": "He never agreed to share the list."
+        },
+        {
+          "id": 3,
+          "us": 10076,
+          "text": "Translations can be completed without a network."
+        },
+        {
+          "id": 4,
+          "us": 12497,
+          "text": "Do not apply the update unless the check is successful."
+        },
+        {
+          "id": 5,
+          "us": 14442,
+          "text": "The refund amount is NT$1,250."
+        },
+        {
+          "id": 6,
+          "us": 12415,
+          "text": "Please enter 0.75 liters of water."
+        },
+        {
+          "id": 7,
+          "us": 17138,
+          "text": "The cost has been reduced from $320 to $280."
+        },
+        {
+          "id": 8,
+          "us": 28492,
+          "text": "The next check-ups will be on January 12, 2027 at 9:00 a.m."
+        },
+        {
+          "id": 9,
+          "us": 13546,
+          "text": "The remaining 15% of the system's electricity."
+        },
+        {
+          "id": 10,
+          "us": 12608,
+          "text": "Please transfer to Banqiao Station for high-speed rail."
+        },
+        {
+          "id": 11,
+          "us": 10160,
+          "text": "I took the bus with a Easy Card."
+        },
+        {
+          "id": 12,
+          "us": 13016,
+          "text": "Tomorrow we will go to the supermarket to pick up the package."
+        },
+        {
+          "id": 13,
+          "us": 11693,
+          "text": "Please deposit the invoice into the mobile phone vehicle."
+        },
+        {
+          "id": 14,
+          "us": 14754,
+          "text": "Please pay attention to the suspension announcement when the typhoon hits."
+        },
+        {
+          "id": 15,
+          "us": 17002,
+          "text": "Please confirm that there is no confidential information in the scrapbook."
+        },
+        {
+          "id": 16,
+          "us": 10716,
+          "text": "Candidate windows should not get keyboard focus."
+        },
+        {
+          "id": 17,
+          "us": 12960,
+          "text": "The last setup must still be retained after the program crashes."
+        },
+        {
+          "id": 18,
+          "us": 11153,
+          "text": "Users can disable personalized learning on the settings page."
+        },
+        {
+          "id": 19,
+          "us": 13658,
+          "text": "Verify the hash value before decompressing the file."
+        },
+        {
+          "id": 20,
+          "us": 12823,
+          "text": "Although the rain weakened, the mountain roads were still slippery."
+        },
+        {
+          "id": 21,
+          "us": 14574,
+          "text": "The meeting was cancelled and the report was still sent out by Monday."
+        },
+        {
+          "id": 22,
+          "us": 10154,
+          "text": "Turn off the power and replace the battery."
+        },
+        {
+          "id": 23,
+          "us": 15067,
+          "text": "Back up the old version first, and restore it if the update fails."
+        },
+        {
+          "id": 24,
+          "us": 12807,
+          "text": "This document is for internal review only and cannot be sent."
+        },
+        {
+          "id": 25,
+          "us": 12691,
+          "text": "Miss Lin will meet with Mr. Wang in Taoyuan."
+        },
+        {
+          "id": 26,
+          "us": 14756,
+          "text": "Please send the file report_v2.pdf to Alex."
+        },
+        {
+          "id": 27,
+          "us": 11990,
+          "text": "This tool supports Windows 11 x64."
+        },
+        {
+          "id": 28,
+          "us": 12909,
+          "text": "Packages number A-017 have been delivered."
+        },
+        {
+          "id": 29,
+          "us": 13689,
+          "text": "Please report to the reception of Hsinchu Science Park."
+        },
+        {
+          "id": 30,
+          "us": 11934,
+          "text": "This meal cannot contain sesame or peanuts."
+        },
+        {
+          "id": 31,
+          "us": 10588,
+          "text": "Do not initiate the translation in the password field."
+        },
+        {
+          "id": 32,
+          "us": 12993,
+          "text": "Please keep the exit open and do not stack cartons."
+        },
+        {
+          "id": 33,
+          "us": 17142,
+          "text": "If you smell the gas, please leave the scene and contact the rescue workers."
+        },
+        {
+          "id": 34,
+          "us": 11883,
+          "text": "This file contains test data, not real medical records."
+        },
+        {
+          "id": 35,
+          "us": 12056,
+          "text": "He asked, “Can I finish today?”\""
+        },
+        {
+          "id": 36,
+          "us": 13550,
+          "text": "Status: saved; version: v1.2.3."
+        },
+        {
+          "id": 37,
+          "us": 11348,
+          "text": "Please select Cancel instead of “Stins.”"
+        },
+        {
+          "id": 38,
+          "us": 13505,
+          "text": "Enter the A, B, and C options in order."
+        },
+        {
+          "id": 39,
+          "us": 14148,
+          "text": "The file size is 2.5 MB (uncompressed)."
+        },
+        {
+          "id": 40,
+          "us": 9015,
+          "text": "Don’t lose because of small."
+        },
+        {
+          "id": 41,
+          "us": 10666,
+          "text": "There is still room for this to happen."
+        },
+        {
+          "id": 42,
+          "us": 7942,
+          "text": "They finally reached tag."
+        },
+        {
+          "id": 43,
+          "us": 8518,
+          "text": "We must do it with strength."
+        },
+        {
+          "id": 44,
+          "us": 15209,
+          "text": "This is just a long-term solution, not a long-term solution."
+        },
+        {
+          "id": 45,
+          "us": 15358,
+          "text": "I sent the document yesterday, but the other party has not yet received it."
+        },
+        {
+          "id": 46,
+          "us": 13154,
+          "text": "After the download is complete, the network connection can be interrupted."
+        },
+        {
+          "id": 47,
+          "us": 12719,
+          "text": "He was supposed to be there, but later went online."
+        },
+        {
+          "id": 48,
+          "us": 17925,
+          "text": "Please pick up between 2:00 and 4:00 p.m."
+        },
+        {
+          "id": 49,
+          "us": 17455,
+          "text": "If there is a power outage tomorrow, the test will be postponed to next week."
+        }
+      ]
+    },
+    {
+      "engine": "BERGAMOT-W16",
+      "direction": "en-zh-Hant",
+      "setup_us": 2032306,
+      "WARM_COUNT": 100,
+      "P50_US": 9357,
+      "P95_US": 12138,
+      "P99_US": 12527,
+      "exit": 0,
+      "peak_ws_bytes": 424398848,
+      "sampled_private_bytes": 381239296,
+      "samples": 111,
+      "wall_ms": 3508,
+      "outputs": [
+        {
+          "id": 0,
+          "us": 180126,
+          "text": "哈囉。"
+        },
+        {
+          "id": 1,
+          "us": 7144,
+          "text": "這是一次測試。"
+        },
+        {
+          "id": 2,
+          "us": 10461,
+          "text": "由於下雨,道路濕滑。"
+        },
+        {
+          "id": 3,
+          "us": 6089,
+          "text": "感謝您的幫助。"
+        },
+        {
+          "id": 4,
+          "us": 6642,
+          "text": "請關閉窗戶。"
+        },
+        {
+          "id": 5,
+          "us": 10337,
+          "text": "請將檔案儲存到桌面上。"
+        },
+        {
+          "id": 6,
+          "us": 7603,
+          "text": "請勿刪除備份。"
+        },
+        {
+          "id": 7,
+          "us": 11152,
+          "text": "會議已推遲至下午3點。"
+        },
+        {
+          "id": 8,
+          "us": 10785,
+          "text": "今天的溫度是攝氏18度。"
+        },
+        {
+          "id": 9,
+          "us": 10006,
+          "text": "我搭乘捷運到台北捷運站。"
+        },
+        {
+          "id": 10,
+          "us": 12177,
+          "text": "請確認付款金額為250美元。"
+        },
+        {
+          "id": 11,
+          "us": 8504,
+          "text": "此帳戶沒有管理員權限。"
+        },
+        {
+          "id": 12,
+          "us": 12396,
+          "text": "當網路中斷時,輸入方法仍然有效。"
+        },
+        {
+          "id": 13,
+          "us": 7748,
+          "text": "他不同意這項改變。"
+        },
+        {
+          "id": 14,
+          "us": 9908,
+          "text": "請先下載資料,然後重新啟動。"
+        },
+        {
+          "id": 15,
+          "us": 8619,
+          "text": "我需要一餐不用花生。"
+        },
+        {
+          "id": 16,
+          "us": 7719,
+          "text": "請於週五前回覆。"
+        },
+        {
+          "id": 17,
+          "us": 12606,
+          "text": "這台電腦具有 8 GB 的記憶體。"
+        },
+        {
+          "id": 18,
+          "us": 10224,
+          "text": "如果發生錯誤,請保留原始檔案。"
+        },
+        {
+          "id": 19,
+          "us": 9627,
+          "text": "這不是密碼;請勿記錄個人資料。"
+        }
+      ]
+    },
+    {
+      "engine": "BERGAMOT-W16-H1",
+      "direction": "en-zh-Hant",
+      "setup_us": 161133,
+      "WARM_COUNT": 100,
+      "P50_US": 12757,
+      "P95_US": 16153,
+      "P99_US": 20171,
+      "exit": 0,
+      "peak_ws_bytes": 424337408,
+      "sampled_private_bytes": 416960512,
+      "samples": 77,
+      "wall_ms": 2469,
+      "outputs": [
+        {
+          "id": 0,
+          "us": 187335,
+          "text": "請勿關閉未儲存的文件。"
+        },
+        {
+          "id": 1,
+          "us": 8461,
+          "text": "此選項預設未啟用。"
+        },
+        {
+          "id": 2,
+          "us": 9810,
+          "text": "他從未同意分享這份名單。"
+        },
+        {
+          "id": 3,
+          "us": 10667,
+          "text": "即使沒有網路連線,翻譯也可以完成。"
+        },
+        {
+          "id": 4,
+          "us": 12517,
+          "text": "除非驗證成功,否則請勿套用此更新。"
+        },
+        {
+          "id": 5,
+          "us": 16053,
+          "text": "退款金額為新台幣 1,250 新台幣。"
+        },
+        {
+          "id": 6,
+          "us": 12965,
+          "text": "請輸入 0.75 公升的水。"
+        },
+        {
+          "id": 7,
+          "us": 15540,
+          "text": "費用從320美元降至280美元。"
+        },
+        {
+          "id": 8,
+          "us": 21303,
+          "text": "下一次檢查將於2027年1月12日上午9點進行。"
+        },
+        {
+          "id": 9,
+          "us": 12891,
+          "text": "該系統剩餘 15% 的電池電量。"
+        },
+        {
+          "id": 10,
+          "us": 10493,
+          "text": "請轉乘班橋站的高鐵。"
+        },
+        {
+          "id": 11,
+          "us": 9692,
+          "text": "我使用 EasyCard 搭乘公車。"
+        },
+        {
+          "id": 12,
+          "us": 11089,
+          "text": "我明天需要在便利商店取包裹。"
+        },
+        {
+          "id": 13,
+          "us": 12329,
+          "text": "請將電子發票儲存至行動發票載本。"
+        },
+        {
+          "id": 14,
+          "us": 14429,
+          "text": "颱風抵達時,請留意工作及學校停課公告。"
+        },
+        {
+          "id": 15,
+          "us": 12494,
+          "text": "請務必確保剪貼簿中沒有機密資料。"
+        },
+        {
+          "id": 16,
+          "us": 10536,
+          "text": "候選視窗不應獲得鍵盤焦點。"
+        },
+        {
+          "id": 17,
+          "us": 13689,
+          "text": "即使在發生碰撞後,仍必須保留先前的設定。"
+        },
+        {
+          "id": 18,
+          "us": 11639,
+          "text": "使用者可以在設定頁面上停用個人化學習功能。"
+        },
+        {
+          "id": 19,
+          "us": 20197,
+          "text": "在提取存檔之前,先驗證雜湊值。"
+        },
+        {
+          "id": 20,
+          "us": 16338,
+          "text": "雖然雨勢已趨緩,但山路仍然濕滑。"
+        },
+        {
+          "id": 21,
+          "us": 16030,
+          "text": "會議已取消,但報告仍須在週一前提交。"
+        },
+        {
+          "id": 22,
+          "us": 10498,
+          "text": "更換電池前請關閉電源。"
+        },
+        {
+          "id": 23,
+          "us": 14880,
+          "text": "先備份舊版本,如果更新失敗,將其還原。"
+        },
+        {
+          "id": 24,
+          "us": 13762,
+          "text": "本文件僅供內部審查,不得轉出。"
+        },
+        {
+          "id": 25,
+          "us": 11730,
+          "text": "女士 林先生將會見。 王在桃園。"
+        },
+        {
+          "id": 26,
+          "us": 15460,
+          "text": "請將檔案 ev1v2.pdf 傳送給 Alex。"
+        },
+        {
+          "id": 27,
+          "us": 12074,
+          "text": "此工具支援 Windows 11 x64。"
+        },
+        {
+          "id": 28,
+          "us": 12032,
+          "text": "Parcel A-017 已經抵達。"
+        },
+        {
+          "id": 29,
+          "us": 13231,
+          "text": "請在欣丘科學公園的櫃檯辦理入住。"
+        },
+        {
+          "id": 30,
+          "us": 12731,
+          "text": "這頓飯不得含有芝麻或花生。"
+        },
+        {
+          "id": 31,
+          "us": 10819,
+          "text": "請勿在密碼欄位中啟用翻譯。"
+        },
+        {
+          "id": 32,
+          "us": 12253,
+          "text": "保持出口清晰,不要將箱子堆疊在那裡。"
+        },
+        {
+          "id": 33,
+          "us": 15268,
+          "text": "若聞到瓦斯氣味,請離開現場並聯絡緊急救援人員。"
+        },
+        {
+          "id": 34,
+          "us": 13303,
+          "text": "此檔案包含測試資料,而非實際的醫療記錄。"
+        },
+        {
+          "id": 35,
+          "us": 10416,
+          "text": "他問:「今天可以完成嗎?」"
+        },
+        {
+          "id": 36,
+          "us": 15018,
+          "text": "狀態:儲存;版本:v1.2.3。"
+        },
+        {
+          "id": 37,
+          "us": 11926,
+          "text": "選取「取消」,而非「確定」。"
+        },
+        {
+          "id": 38,
+          "us": 14302,
+          "text": "輸入三個選項 A、B 和 C 順序。"
+        },
+        {
+          "id": 39,
+          "us": 14079,
+          "text": "檔案大小為 2.5 MB(未壓縮)。"
+        },
+        {
+          "id": 40,
+          "us": 11465,
+          "text": "不要為了小利益而犧牲一些重要的東西。"
+        },
+        {
+          "id": 41,
+          "us": 8538,
+          "text": "仍有空間扭轉這種情況。"
+        },
+        {
+          "id": 42,
+          "us": 8051,
+          "text": "他們終於達成共識了。"
+        },
+        {
+          "id": 43,
+          "us": 7799,
+          "text": "我們必須在自身範圍內採取行動。"
+        },
+        {
+          "id": 44,
+          "us": 13303,
+          "text": "這只是一個暫時的解決方案,而非長期的解決方案。"
+        },
+        {
+          "id": 45,
+          "us": 12744,
+          "text": "我昨天寄出了文件,但收件人尚未收到。"
+        },
+        {
+          "id": 46,
+          "us": 13449,
+          "text": "僅在下載完成後才會與網路斷開連接。"
+        },
+        {
+          "id": 47,
+          "us": 12838,
+          "text": "他原本打算親自前往,但後來改為線上參加。"
+        },
+        {
+          "id": 48,
+          "us": 14090,
+          "text": "請於下午2點至4點之間領取商品。"
+        },
+        {
+          "id": 49,
+          "us": 13781,
+          "text": "如果明天發生停電,測試將推遲至下週。"
+        }
+      ]
+    },
+    {
+      "engine": "BERGAMOT-W32",
+      "direction": "zh-Hant-en",
+      "setup_us": 158980,
+      "WARM_COUNT": 100,
+      "P50_US": 9362,
+      "P95_US": 13235,
+      "P99_US": 14400,
+      "exit": 0,
+      "peak_ws_bytes": 427012096,
+      "sampled_private_bytes": 456044544,
+      "samples": 54,
+      "wall_ms": 1701,
+      "outputs": [
+        {
+          "id": 0,
+          "us": 187561,
+          "text": "Hello,"
+        },
+        {
+          "id": 1,
+          "us": 7499,
+          "text": "This is a test."
+        },
+        {
+          "id": 2,
+          "us": 8015,
+          "text": "The rain is slippery."
+        },
+        {
+          "id": 3,
+          "us": 7925,
+          "text": "Thank you for your help."
+        },
+        {
+          "id": 4,
+          "us": 7787,
+          "text": "Please close the window."
+        },
+        {
+          "id": 5,
+          "us": 9476,
+          "text": "Please save the file to the desktop."
+        },
+        {
+          "id": 6,
+          "us": 7484,
+          "text": "Do not remove the back."
+        },
+        {
+          "id": 7,
+          "us": 12159,
+          "text": "The meeting was postponed to 3 p.m."
+        },
+        {
+          "id": 8,
+          "us": 12555,
+          "text": "Today’s temperature is 18 degrees Celsius."
+        },
+        {
+          "id": 9,
+          "us": 10551,
+          "text": "I took the train to Taipei Main Station."
+        },
+        {
+          "id": 10,
+          "us": 13170,
+          "text": "Please confirm that the payment amount is $250."
+        },
+        {
+          "id": 11,
+          "us": 9186,
+          "text": "This account has no administrator privileges."
+        },
+        {
+          "id": 12,
+          "us": 14759,
+          "text": "The input method can still be used in the event of network interruption."
+        },
+        {
+          "id": 13,
+          "us": 9365,
+          "text": "He did not agree with the change."
+        },
+        {
+          "id": 14,
+          "us": 9902,
+          "text": "Please download the data before restarting."
+        },
+        {
+          "id": 15,
+          "us": 10090,
+          "text": "I need a meal without peanuts."
+        },
+        {
+          "id": 16,
+          "us": 6961,
+          "text": "Please reply by Friday."
+        },
+        {
+          "id": 17,
+          "us": 10417,
+          "text": "This computer has 8 GB of memory."
+        },
+        {
+          "id": 18,
+          "us": 13347,
+          "text": "In the event of an error, keep the original file."
+        },
+        {
+          "id": 19,
+          "us": 13114,
+          "text": "This is not a password, please do not record personal information."
+        }
+      ]
+    },
+    {
+      "engine": "BERGAMOT-W32-H1",
+      "direction": "zh-Hant-en",
+      "setup_us": 162982,
+      "WARM_COUNT": 100,
+      "P50_US": 12475,
+      "P95_US": 17252,
+      "P99_US": 26271,
+      "exit": 0,
+      "peak_ws_bytes": 426848256,
+      "sampled_private_bytes": 450584576,
+      "samples": 78,
+      "wall_ms": 2495,
+      "outputs": [
+        {
+          "id": 0,
+          "us": 188795,
+          "text": "Do not close files that have not yet been stored."
+        },
+        {
+          "id": 1,
+          "us": 10356,
+          "text": "This option will not be enabled by default."
+        },
+        {
+          "id": 2,
+          "us": 9695,
+          "text": "He never agreed to share the list."
+        },
+        {
+          "id": 3,
+          "us": 9861,
+          "text": "Translations can be completed without a network."
+        },
+        {
+          "id": 4,
+          "us": 12796,
+          "text": "Do not apply the update unless the check is successful."
+        },
+        {
+          "id": 5,
+          "us": 14173,
+          "text": "The refund amount is NT$1,250."
+        },
+        {
+          "id": 6,
+          "us": 12515,
+          "text": "Please enter 0.75 liters of water."
+        },
+        {
+          "id": 7,
+          "us": 17086,
+          "text": "The cost has been reduced from $320 to $280."
+        },
+        {
+          "id": 8,
+          "us": 28390,
+          "text": "The next check-ups will be on January 12, 2027 at 9:00 a.m."
+        },
+        {
+          "id": 9,
+          "us": 13965,
+          "text": "The remaining 15% of the system's electricity."
+        },
+        {
+          "id": 10,
+          "us": 12516,
+          "text": "Please transfer to Banqiao Station for high-speed rail."
+        },
+        {
+          "id": 11,
+          "us": 10200,
+          "text": "I took the bus with a Easy Card."
+        },
+        {
+          "id": 12,
+          "us": 12860,
+          "text": "Tomorrow we will go to the supermarket to pick up the package."
+        },
+        {
+          "id": 13,
+          "us": 10912,
+          "text": "Please deposit the invoice into the mobile phone vehicle."
+        },
+        {
+          "id": 14,
+          "us": 13443,
+          "text": "Please pay attention to the suspension announcement when the typhoon hits."
+        },
+        {
+          "id": 15,
+          "us": 13275,
+          "text": "Please confirm that there is no confidential information in the scrapbook."
+        },
+        {
+          "id": 16,
+          "us": 15469,
+          "text": "Candidate windows should not get keyboard focus."
+        },
+        {
+          "id": 17,
+          "us": 14592,
+          "text": "The last setup must still be retained after the program crashes."
+        },
+        {
+          "id": 18,
+          "us": 11111,
+          "text": "Users can disable personalized learning on the settings page."
+        },
+        {
+          "id": 19,
+          "us": 13017,
+          "text": "Verify the hash value before decompressing the file."
+        },
+        {
+          "id": 20,
+          "us": 12749,
+          "text": "Although the rain weakened, the mountain roads were still slippery."
+        },
+        {
+          "id": 21,
+          "us": 13872,
+          "text": "The meeting was cancelled and the report was still sent out by Monday."
+        },
+        {
+          "id": 22,
+          "us": 9976,
+          "text": "Turn off the power and replace the battery."
+        },
+        {
+          "id": 23,
+          "us": 14579,
+          "text": "Back up the old version first, and restore it if the update fails."
+        },
+        {
+          "id": 24,
+          "us": 13060,
+          "text": "This document is for internal review only and cannot be sent."
+        },
+        {
+          "id": 25,
+          "us": 12434,
+          "text": "Miss Lin will meet with Mr. Wang in Taoyuan."
+        },
+        {
+          "id": 26,
+          "us": 14155,
+          "text": "Please send the file report_v2.pdf to Alex."
+        },
+        {
+          "id": 27,
+          "us": 11862,
+          "text": "This tool supports Windows 11 x64."
+        },
+        {
+          "id": 28,
+          "us": 12691,
+          "text": "Packages number A-017 have been delivered."
+        },
+        {
+          "id": 29,
+          "us": 13341,
+          "text": "Please report to the reception of Hsinchu Science Park."
+        },
+        {
+          "id": 30,
+          "us": 11656,
+          "text": "This meal cannot contain sesame or peanuts."
+        },
+        {
+          "id": 31,
+          "us": 11107,
+          "text": "Do not initiate the translation in the password field."
+        },
+        {
+          "id": 32,
+          "us": 12734,
+          "text": "Please keep the exit open and do not stack cartons."
+        },
+        {
+          "id": 33,
+          "us": 16249,
+          "text": "If you smell the gas, please leave the scene and contact the rescue workers."
+        },
+        {
+          "id": 34,
+          "us": 11732,
+          "text": "This file contains test data, not real medical records."
+        },
+        {
+          "id": 35,
+          "us": 12219,
+          "text": "He asked, “Can I finish today?”\""
+        },
+        {
+          "id": 36,
+          "us": 14058,
+          "text": "Status: saved; version: v1.2.3."
+        },
+        {
+          "id": 37,
+          "us": 11554,
+          "text": "Please select Cancel instead of “Stins.”"
+        },
+        {
+          "id": 38,
+          "us": 12901,
+          "text": "Enter the A, B, and C options in order."
+        },
+        {
+          "id": 39,
+          "us": 14409,
+          "text": "The file size is 2.5 MB (uncompressed)."
+        },
+        {
+          "id": 40,
+          "us": 8887,
+          "text": "Don’t lose because of small."
+        },
+        {
+          "id": 41,
+          "us": 10540,
+          "text": "There is still room for this to happen."
+        },
+        {
+          "id": 42,
+          "us": 7819,
+          "text": "They finally reached tag."
+        },
+        {
+          "id": 43,
+          "us": 8070,
+          "text": "We must do it with strength."
+        },
+        {
+          "id": 44,
+          "us": 15039,
+          "text": "This is just a long-term solution, not a long-term solution."
+        },
+        {
+          "id": 45,
+          "us": 15151,
+          "text": "I sent the document yesterday, but the other party has not yet received it."
+        },
+        {
+          "id": 46,
+          "us": 13608,
+          "text": "After the download is complete, the network connection can be interrupted."
+        },
+        {
+          "id": 47,
+          "us": 12306,
+          "text": "He was supposed to be there, but later went online."
+        },
+        {
+          "id": 48,
+          "us": 17246,
+          "text": "Please pick up between 2:00 and 4:00 p.m."
+        },
+        {
+          "id": 49,
+          "us": 16202,
+          "text": "If there is a power outage tomorrow, the test will be postponed to next week."
+        }
+      ]
+    },
+    {
+      "engine": "BERGAMOT-W32",
+      "direction": "en-zh-Hant",
+      "setup_us": 141229,
+      "WARM_COUNT": 100,
+      "P50_US": 9207,
+      "P95_US": 11821,
+      "P99_US": 12532,
+      "exit": 0,
+      "peak_ws_bytes": 424378368,
+      "sampled_private_bytes": 453255168,
+      "samples": 50,
+      "wall_ms": 1584,
+      "outputs": [
+        {
+          "id": 0,
+          "us": 182327,
+          "text": "哈囉。"
+        },
+        {
+          "id": 1,
+          "us": 6545,
+          "text": "這是一次測試。"
+        },
+        {
+          "id": 2,
+          "us": 10322,
+          "text": "由於下雨,道路濕滑。"
+        },
+        {
+          "id": 3,
+          "us": 5634,
+          "text": "感謝您的幫助。"
+        },
+        {
+          "id": 4,
+          "us": 6392,
+          "text": "請關閉窗戶。"
+        },
+        {
+          "id": 5,
+          "us": 9413,
+          "text": "請將檔案儲存到桌面上。"
+        },
+        {
+          "id": 6,
+          "us": 7638,
+          "text": "請勿刪除備份。"
+        },
+        {
+          "id": 7,
+          "us": 11094,
+          "text": "會議已推遲至下午3點。"
+        },
+        {
+          "id": 8,
+          "us": 11078,
+          "text": "今天的溫度是攝氏18度。"
+        },
+        {
+          "id": 9,
+          "us": 9864,
+          "text": "我搭乘捷運到台北捷運站。"
+        },
+        {
+          "id": 10,
+          "us": 11725,
+          "text": "請確認付款金額為250美元。"
+        },
+        {
+          "id": 11,
+          "us": 8117,
+          "text": "此帳戶沒有管理員權限。"
+        },
+        {
+          "id": 12,
+          "us": 11680,
+          "text": "當網路中斷時,輸入方法仍然有效。"
+        },
+        {
+          "id": 13,
+          "us": 7299,
+          "text": "他不同意這項改變。"
+        },
+        {
+          "id": 14,
+          "us": 10087,
+          "text": "請先下載資料,然後重新啟動。"
+        },
+        {
+          "id": 15,
+          "us": 8237,
+          "text": "我需要一餐不用花生。"
+        },
+        {
+          "id": 16,
+          "us": 7575,
+          "text": "請於週五前回覆。"
+        },
+        {
+          "id": 17,
+          "us": 12626,
+          "text": "這台電腦具有 8 GB 的記憶體。"
+        },
+        {
+          "id": 18,
+          "us": 10193,
+          "text": "如果發生錯誤,請保留原始檔案。"
+        },
+        {
+          "id": 19,
+          "us": 9367,
+          "text": "這不是密碼;請勿記錄個人資料。"
+        }
+      ]
+    },
+    {
+      "engine": "BERGAMOT-W32-H1",
+      "direction": "en-zh-Hant",
+      "setup_us": 142212,
+      "WARM_COUNT": 100,
+      "P50_US": 12389,
+      "P95_US": 15548,
+      "P99_US": 20050,
+      "exit": 0,
+      "peak_ws_bytes": 424337408,
+      "sampled_private_bytes": 453308416,
+      "samples": 76,
+      "wall_ms": 2408,
+      "outputs": [
+        {
+          "id": 0,
+          "us": 185502,
+          "text": "請勿關閉未儲存的文件。"
+        },
+        {
+          "id": 1,
+          "us": 8634,
+          "text": "此選項預設未啟用。"
+        },
+        {
+          "id": 2,
+          "us": 9328,
+          "text": "他從未同意分享這份名單。"
+        },
+        {
+          "id": 3,
+          "us": 10798,
+          "text": "即使沒有網路連線,翻譯也可以完成。"
+        },
+        {
+          "id": 4,
+          "us": 11807,
+          "text": "除非驗證成功,否則請勿套用此更新。"
+        },
+        {
+          "id": 5,
+          "us": 15290,
+          "text": "退款金額為新台幣 1,250 新台幣。"
+        },
+        {
+          "id": 6,
+          "us": 12273,
+          "text": "請輸入 0.75 公升的水。"
+        },
+        {
+          "id": 7,
+          "us": 14182,
+          "text": "費用從320美元降至280美元。"
+        },
+        {
+          "id": 8,
+          "us": 21271,
+          "text": "下一次檢查將於2027年1月12日上午9點進行。"
+        },
+        {
+          "id": 9,
+          "us": 13316,
+          "text": "該系統剩餘 15% 的電池電量。"
+        },
+        {
+          "id": 10,
+          "us": 10474,
+          "text": "請轉乘班橋站的高鐵。"
+        },
+        {
+          "id": 11,
+          "us": 10023,
+          "text": "我使用 EasyCard 搭乘公車。"
+        },
+        {
+          "id": 12,
+          "us": 11421,
+          "text": "我明天需要在便利商店取包裹。"
+        },
+        {
+          "id": 13,
+          "us": 12676,
+          "text": "請將電子發票儲存至行動發票載本。"
+        },
+        {
+          "id": 14,
+          "us": 13913,
+          "text": "颱風抵達時,請留意工作及學校停課公告。"
+        },
+        {
+          "id": 15,
+          "us": 12107,
+          "text": "請務必確保剪貼簿中沒有機密資料。"
+        },
+        {
+          "id": 16,
+          "us": 9837,
+          "text": "候選視窗不應獲得鍵盤焦點。"
+        },
+        {
+          "id": 17,
+          "us": 14305,
+          "text": "即使在發生碰撞後,仍必須保留先前的設定。"
+        },
+        {
+          "id": 18,
+          "us": 11395,
+          "text": "使用者可以在設定頁面上停用個人化學習功能。"
+        },
+        {
+          "id": 19,
+          "us": 12401,
+          "text": "在提取存檔之前,先驗證雜湊值。"
+        },
+        {
+          "id": 20,
+          "us": 15682,
+          "text": "雖然雨勢已趨緩,但山路仍然濕滑。"
+        },
+        {
+          "id": 21,
+          "us": 15960,
+          "text": "會議已取消,但報告仍須在週一前提交。"
+        },
+        {
+          "id": 22,
+          "us": 9951,
+          "text": "更換電池前請關閉電源。"
+        },
+        {
+          "id": 23,
+          "us": 14508,
+          "text": "先備份舊版本,如果更新失敗,將其還原。"
+        },
+        {
+          "id": 24,
+          "us": 13799,
+          "text": "本文件僅供內部審查,不得轉出。"
+        },
+        {
+          "id": 25,
+          "us": 11029,
+          "text": "女士 林先生將會見。 王在桃園。"
+        },
+        {
+          "id": 26,
+          "us": 15580,
+          "text": "請將檔案 ev1v2.pdf 傳送給 Alex。"
+        },
+        {
+          "id": 27,
+          "us": 12244,
+          "text": "此工具支援 Windows 11 x64。"
+        },
+        {
+          "id": 28,
+          "us": 11948,
+          "text": "Parcel A-017 已經抵達。"
+        },
+        {
+          "id": 29,
+          "us": 13203,
+          "text": "請在欣丘科學公園的櫃檯辦理入住。"
+        },
+        {
+          "id": 30,
+          "us": 11802,
+          "text": "這頓飯不得含有芝麻或花生。"
+        },
+        {
+          "id": 31,
+          "us": 10308,
+          "text": "請勿在密碼欄位中啟用翻譯。"
+        },
+        {
+          "id": 32,
+          "us": 11894,
+          "text": "保持出口清晰,不要將箱子堆疊在那裡。"
+        },
+        {
+          "id": 33,
+          "us": 14566,
+          "text": "若聞到瓦斯氣味,請離開現場並聯絡緊急救援人員。"
+        },
+        {
+          "id": 34,
+          "us": 11854,
+          "text": "此檔案包含測試資料,而非實際的醫療記錄。"
+        },
+        {
+          "id": 35,
+          "us": 9612,
+          "text": "他問:「今天可以完成嗎?」"
+        },
+        {
+          "id": 36,
+          "us": 14337,
+          "text": "狀態:儲存;版本:v1.2.3。"
+        },
+        {
+          "id": 37,
+          "us": 11309,
+          "text": "選取「取消」,而非「確定」。"
+        },
+        {
+          "id": 38,
+          "us": 14942,
+          "text": "輸入三個選項 A、B 和 C 順序。"
+        },
+        {
+          "id": 39,
+          "us": 14693,
+          "text": "檔案大小為 2.5 MB(未壓縮)。"
+        },
+        {
+          "id": 40,
+          "us": 11658,
+          "text": "不要為了小利益而犧牲一些重要的東西。"
+        },
+        {
+          "id": 41,
+          "us": 8370,
+          "text": "仍有空間扭轉這種情況。"
+        },
+        {
+          "id": 42,
+          "us": 7511,
+          "text": "他們終於達成共識了。"
+        },
+        {
+          "id": 43,
+          "us": 8065,
+          "text": "我們必須在自身範圍內採取行動。"
+        },
+        {
+          "id": 44,
+          "us": 13358,
+          "text": "這只是一個暫時的解決方案,而非長期的解決方案。"
+        },
+        {
+          "id": 45,
+          "us": 13432,
+          "text": "我昨天寄出了文件,但收件人尚未收到。"
+        },
+        {
+          "id": 46,
+          "us": 13621,
+          "text": "僅在下載完成後才會與網路斷開連接。"
+        },
+        {
+          "id": 47,
+          "us": 13077,
+          "text": "他原本打算親自前往,但後來改為線上參加。"
+        },
+        {
+          "id": 48,
+          "us": 14289,
+          "text": "請於下午2點至4點之間領取商品。"
+        },
+        {
+          "id": 49,
+          "us": 13413,
+          "text": "如果明天發生停電,測試將推遲至下週。"
+        }
+      ]
+    }
+  ]
+}

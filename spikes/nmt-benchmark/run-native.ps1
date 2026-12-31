@@ -67,7 +67,7 @@ if ($TuneAllocator) {
     [IO.File]::WriteAllLines($holdout,[string[]]$pairs,[Text.UTF8Encoding]::new($false))
     # Hash actual projected two-column input, as well as the frozen annotated source.
     "HOLDOUT_PROJECTED_SHA256 $((Get-FileHash -LiteralPath $holdout).Hash.ToLowerInvariant())"
-    foreach ($workspace in @(16,32)) {
+    foreach ($workspace in @(16)) {
         foreach ($direction in @('zh-Hant-en','en-zh-Hant')) {
             $engine = "BERGAMOT-W$workspace"
             try {
@@ -112,5 +112,11 @@ if ($TuneAllocator) {
             Write-Warning "$direction : $_"
         }
     }
+}
+try {
+    & (Join-Path $PSScriptRoot '../../tools/nmt-research/audit-native.ps1') -BuildRoot $b -RuntimeDirectory (Split-Path $exe)
+} catch {
+    $failures += "Native inventory : $_"
+    Write-Warning "Native inventory : $_"
 }
 if ($failures.Count -gt 0) { throw ($failures -join '; ') }

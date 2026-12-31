@@ -1,7 +1,7 @@
 name: Marian translation feasibility
 on:
   push:
-    branches: [work/translation-feasibility, work/nmt-model-benchmark]
+    branches: [work/translation-feasibility, work/p3-translation]
     paths:
       - 'spikes/marian/**'
       - 'spikes/nmt-benchmark/**'
@@ -104,7 +104,7 @@ jobs:
           if ($failures.Count -gt 0) { throw ($failures -join '; ') }
 
   native-research:
-    if: github.ref == 'refs/heads/work/nmt-model-benchmark'
+    if: github.ref == 'refs/heads/work/p3-translation'
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -126,7 +126,7 @@ jobs:
           git fetch --no-tags origin "$EVENT_REF"
           git checkout --detach "$EXPECTED"
           test "$(git rev-parse HEAD)" = "$EXPECTED"
-      - name: Tune pinned native allocator and measure frozen holdout
+      - name: Measure selected W16 phase memory and native dependency inventory
         shell: pwsh
         run: |
           $root = Join-Path $env:RUNNER_TEMP ('mb-' + [guid]::NewGuid().ToString('N').Substring(0,8))
