@@ -36,7 +36,9 @@ if ($TuneAllocator) {
     "ALLOCATOR_CHUNK_MIB 16 $((Get-FileHash -LiteralPath $header).Hash.ToLowerInvariant())"
     # Selected development profile from the paired run 52981544286.
     & (Join-Path $PSScriptRoot '../../tools/nmt-research/apply-scorer-move.ps1') -MarianRoot $marian
-    "NMT_PROFILE W16-SCORER-MOVE"
+    # Selected one-shot inference staging release from 52988672648.
+    & (Join-Path $PSScriptRoot '../../tools/nmt-research/apply-scorer-release.ps1') -MarianRoot $marian
+    "NMT_PROFILE W16-SCORER-MOVE-RELEASE"
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'native-benchmark.cpp') -Destination (Join-Path $src 'native-sample/bergamot.cpp') -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'native-worker.h') -Destination (Join-Path $src 'native-sample/native-worker.h') -Force
@@ -139,13 +141,5 @@ try {
 } catch {
     $failures += "Native inventory : $_"
     Write-Warning "Native inventory : $_"
-}
-if ($TuneAllocator) {
-    try {
-        & (Join-Path $PSScriptRoot 'compare-scorer-release.ps1') -Root $Root -Marian $marian -Build $b -Exe $exe -Models $models -Fixture $fixture -Holdout $holdout
-    } catch {
-        $failures += "Scorer release comparison : $_"
-        Write-Warning "Scorer release comparison : $_"
-    }
 }
 if ($failures.Count -gt 0) { throw ($failures -join '; ') }
