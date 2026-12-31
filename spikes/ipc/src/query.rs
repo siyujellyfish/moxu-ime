@@ -920,9 +920,9 @@ mod tests {
             let store = std::sync::Arc::new(moxu_settings_spike::Store::default());
             let binding = settings_binding::Binding::capture(store.clone()).unwrap();
             let before = store.snapshot().unwrap();
-            let bound_policy = Policy::from_settings(
-                &binding, policy.epoch, policy.session, policy.generation,
-            ).unwrap();
+            let bound_policy =
+                Policy::from_settings(&binding, policy.epoch, policy.session, policy.generation)
+                    .unwrap();
             assert_eq!(bound_policy, policy);
             assert!(!binding.preferences().unwrap().learning_requested);
             let mut configured = Presenter::from_settings(
@@ -979,8 +979,12 @@ mod tests {
             assert!(!controller.accept_composition(policy, composing, compose_key));
             let fresh_binding = settings_binding::Binding::capture(store.clone()).unwrap();
             let changed_policy = Policy::from_settings(
-                &fresh_binding, policy.epoch + 1, policy.session, policy.generation,
-            ).unwrap();
+                &fresh_binding,
+                policy.epoch + 1,
+                policy.session,
+                policy.generation,
+            )
+            .unwrap();
             assert_eq!(changed_policy.settings_revision, after.revision);
             assert_eq!(
                 controller

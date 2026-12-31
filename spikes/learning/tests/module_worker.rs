@@ -285,7 +285,11 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     let binding = Binding::capture(settings.clone()).unwrap();
     let lease = Lease::from_settings(&binding, 4, Eligibility::Allowed, true).unwrap();
     assert!(lease.learning);
-    assert!(!Lease::from_settings(&binding, 4, Eligibility::Allowed, false).unwrap().learning);
+    assert!(
+        !Lease::from_settings(&binding, 4, Eligibility::Allowed, false)
+            .unwrap()
+            .learning
+    );
     let scope = Scope {
         session: lease.session,
         stamp: moxu_core::snapshot::Stamp {
@@ -321,7 +325,9 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
             selection_id: 3,
             outcome: Outcome::Applied,
         };
-        let changed = std::str::from_utf8(initial).unwrap().replace("learning = true", "learning = false");
+        let changed = std::str::from_utf8(initial)
+            .unwrap()
+            .replace("learning = true", "learning = false");
         assert!(settings.reload_bytes(changed.as_bytes()).unwrap());
         assert!(conn.dispatch(&ack.encode(4).unwrap(), lease, 100).is_err());
         assert!(conn.pending_deadline().is_none());
@@ -335,7 +341,11 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     };
     assert!(runtime.connect(denied, &layout).is_err());
     let disabled_binding = Binding::capture(settings.clone()).unwrap();
-    assert!(!Lease::from_settings(&disabled_binding, 5, Eligibility::Allowed, true).unwrap().learning);
+    assert!(
+        !Lease::from_settings(&disabled_binding, 5, Eligibility::Allowed, true)
+            .unwrap()
+            .learning
+    );
     assert!(settings.reload_bytes(initial).unwrap());
     assert!(binding.current().is_err());
     assert!(disabled_binding.current().is_err());

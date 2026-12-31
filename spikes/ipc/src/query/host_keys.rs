@@ -105,8 +105,8 @@ impl Controller {
     /// preview, actual callback and composition acknowledgement checks
     /// it; the caller cannot accidentally omit it on one event.
     pub fn begin_bound(&mut self, policy: Policy, binding: &Binding) -> bool {
-        if Policy::from_settings(binding, policy.epoch, policy.session, policy.generation)
-            .ok() != Some(policy)
+        if Policy::from_settings(binding, policy.epoch, policy.session, policy.generation).ok()
+            != Some(policy)
         {
             self.revoke();
             return false;
@@ -129,7 +129,8 @@ impl Controller {
         self.policy == Some(current)
             && self.binding.as_ref().is_none_or(|binding| {
                 Policy::from_settings(binding, current.epoch, current.session, current.generation)
-                    .ok() == Some(current)
+                    .ok()
+                    == Some(current)
             })
             && context.focused
             && context.eligibility == Eligibility::Allowed

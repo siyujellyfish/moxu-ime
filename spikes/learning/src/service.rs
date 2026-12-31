@@ -136,7 +136,8 @@ impl Runtime {
         binding: &Binding,
         layout: &ZhuyinLayout,
     ) -> io::Result<Connection<'_>> {
-        if Lease::from_settings(binding, lease.session, lease.eligibility, lease.learning)? != lease {
+        if Lease::from_settings(binding, lease.session, lease.eligibility, lease.learning)? != lease
+        {
             return Err(invalid());
         }
         let mut connection = self.connect(lease, layout)?;
@@ -229,8 +230,12 @@ impl Connection<'_> {
             return Err(invalid());
         }
         if let Some(binding) = &self.binding {
-            if Lease::from_settings(binding, current.session, current.eligibility, current.learning)?
-                != current
+            if Lease::from_settings(
+                binding,
+                current.session,
+                current.eligibility,
+                current.learning,
+            )? != current
             {
                 return Err(invalid());
             }
