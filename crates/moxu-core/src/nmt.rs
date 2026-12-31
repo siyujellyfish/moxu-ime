@@ -329,12 +329,7 @@ impl Lease {
 
     /// Decode and authenticate before exposing text. Any malformed, duplicate,
     /// late or mismatched reply permanently retires this lease. Never replay.
-    pub fn finish(
-        &mut self,
-        current: Context,
-        now: Instant,
-        bytes: &[u8],
-    ) -> Result<Response, Error> {
+    pub fn finish(&mut self, current: Context, now: Instant, bytes: &[u8]) -> Result<Response, Error> {
         self.check(current, now)?;
         let response = Response::decode(bytes);
         match (self.pending.take(), response) {
@@ -383,6 +378,19 @@ mod tests {
         }
     }
 
+    fn request(lease: &mut Lease, now: Instant) -> Request {
+        lease
+            .begin(
+                context(),
+                Direction::ZhEn,
+                1,
+                "測試",
+                now,
+                now + MAX_REQUEST_TIME,
+            )
+            .unwrap()
+    }
+
     #[test]
     fn wire_roundtrip_and_invalid_frames() {
         let request = Request::new(identity(), "繁體中文 A-017").unwrap();
@@ -412,28 +420,52 @@ mod tests {
 
     #[test]
     fn validates_byte_bounds_and_error_payloads() {
-        assert!(Request::new(identity(), &"a".repeat(MAX_INPUT_BYTES)).is_ok());
-        assert!(Request::new(identity(), &"a".repeat(MAX_INPUT_BYTES + 1)).is_err());
-        assert!(Response::new(identity(), Outcome::Translated, &"a".repeat(MAX_OUTPUT_BYTES)).is_ok());
-        assert!(Response::new(identity(), Outcome::Translated, &"a".repeat(MAX_OUTPUT_BYTES + 1)).is_err());
-        for invalid in ["", " ", "\0", "a\nb", "a\tb"] {
-            assert!(Request::new(identity(), invalid).is_err());
-            assert!(Response::new(identity(), Outcome::Translated, invalid).is_err());
+        let id = identity();
+        for size in [MAX_INPUT_BYTES, MAX_INPUT_BYTES + 1] {
+            assert_eq!(
+                Request::new(id, &"a".repeat(size)).is_ok(),
+                size == MAX_INPUT_BYTES
+            );
         }
-        assert!(Response::new(identity(), Outcome::Failed, "").is_ok());
-        assert!(Response::new(identity(), Outcome::Unavailable, "raw error").is_err());
-        assert!(Request::new(Identity { id: 0, ..identity() }, "x").is_err());
+        for size in [MAX_OUTPUT_BYTES, MAX_OUTPUT_BYTES + 1] {
+            assert_eq!(
+                Response::new(id, Outcome::Translated, &"a".repeat(size)).is_ok(),
+                size == MAX_OUTPUT_BYTES
+            );
+        }
+        for invalid in ["", " ", "\0", "a\nb", "a\tb"] {
+            assert!(Request::new(id, invalid).is_err());
+            assert!(Response::new(id, Outcome::Translated, invalid).is_err());
+        }
+        assert!(Response::new(id, Outcome::Failed, "").is_ok());
+        assert!(Response::new(id, Outcome::Unavailable, "raw error").is_err());
+        assert!(Request::new(Identity { id: 0, ..id }, "x").is_err());
     }
 
     #[test]
     fn privacy_and_context_fail_closed() {
         let now = Instant::now();
         for current in [
-            Context { enabled: false, ..context() },
-            Context { focused: false, ..context() },
-            Context { sensitivity: Sensitivity::Sensitive, ..context() },
-            Context { sensitivity: Sensitivity::Unknown, ..context() },
-            Context { session: 0, ..context() },
+            Context {
+                enabled: false,
+                ..context()
+            },
+            Context {
+                focused: false,
+                ..context()
+            },
+            Context {
+                sensitivity: Sensitivity::Sensitive,
+                ..context()
+            },
+            Context {
+                sensitivity: Sensitivity::Unknown,
+                ..context()
+            },
+            Context {
+                session: 0,
+                ..context()
+            },
         ] {
             assert!(Lease::new(Direction::ZhEn, current).is_err());
             let mut lease = Lease::new(Direction::ZhEn, context()).unwrap();
@@ -448,12 +480,16 @@ mod tests {
         let now = Instant::now();
         let deadline = now + MAX_REQUEST_TIME;
         let mut lease = Lease::new(Direction::ZhEn, context()).unwrap();
-        let request = lease.begin(context(), Direction::ZhEn, 1, "測試", now, deadline).unwrap();
-        assert!(matches!(lease.begin(context(), Direction::ZhEn, 2, "測試", now, deadline), Err(Error::Busy)));
+        let request = request(&mut lease, now);
+        let submit = lease.begin(context(), Direction::ZhEn, 2, "測試", now, deadline);
+        assert!(matches!(submit, Err(Error::Busy)));
         let response = Response::new(request.identity(), Outcome::Translated, "Test").unwrap();
-        assert_eq!(lease.finish(context(), now, &response.encode()).unwrap().text(), "Test");
-        assert!(matches!(lease.begin(context(), Direction::ZhEn, 1, "測試", now, deadline), Err(Error::Invalid)));
-        assert!(matches!(lease.finish(context(), now, &response.encode()), Err(Error::Stale)));
+        let result = lease.finish(context(), now, &response.encode()).unwrap();
+        assert_eq!(result.text(), "Test");
+        let submit = lease.begin(context(), Direction::ZhEn, 1, "測試", now, deadline);
+        assert!(matches!(submit, Err(Error::Invalid)));
+        let duplicate = lease.finish(context(), now, &response.encode());
+        assert!(matches!(duplicate, Err(Error::Stale)));
         assert!(lease.is_retired());
     }
 
@@ -463,18 +499,35 @@ mod tests {
         let deadline = now + MAX_REQUEST_TIME;
         for fault in 0..5 {
             let mut lease = Lease::new(Direction::ZhEn, context()).unwrap();
-            let request = lease.begin(context(), Direction::ZhEn, 1, "測試", now, deadline).unwrap();
+            let request = request(&mut lease, now);
             let id = request.identity();
             let response = Response::new(
-                if fault == 2 { Identity { id: 2, ..id } } else { id },
-                if fault == 3 { Outcome::Failed } else { Outcome::Translated },
+                if fault == 2 {
+                    Identity { id: 2, ..id }
+                } else {
+                    id
+                },
+                if fault == 3 {
+                    Outcome::Failed
+                } else {
+                    Outcome::Translated
+                },
                 if fault == 3 { "" } else { "Test" },
-            ).unwrap();
+            )
+            .unwrap();
             let result = match fault {
                 0 => lease.finish(context(), deadline, &response.encode()),
-                1 => lease.finish(Context { generation: 4, ..context() }, now, &response.encode()),
+                1 => {
+                    let stale = Context {
+                        generation: 4,
+                        ..context()
+                    };
+                    lease.finish(stale, now, &response.encode())
+                }
                 4 => {
-                    assert!(matches!(lease.begin(context(), Direction::EnZh, 2, "Test", now, deadline), Err(Error::Stale)));
+                    let submit = lease.begin(context(), Direction::EnZh, 2, "Test", now, deadline);
+                    assert!(matches!(submit, Err(Error::Stale)));
+                    assert!(lease.is_retired());
                     continue;
                 }
                 _ => lease.finish(context(), now, &response.encode()),
@@ -488,11 +541,14 @@ mod tests {
     fn request_deadline_and_cancel_are_bounded() {
         let now = Instant::now();
         let mut lease = Lease::new(Direction::ZhEn, context()).unwrap();
-        assert!(matches!(lease.begin(context(), Direction::ZhEn, 1, "測試", now, now), Err(Error::Expired)));
-        assert!(matches!(lease.begin(context(), Direction::ZhEn, 1, "測試", now, now + MAX_REQUEST_TIME + Duration::from_millis(1)), Err(Error::Expired)));
-        let request = lease.begin(context(), Direction::ZhEn, 1, "測試", now, now + MAX_REQUEST_TIME).unwrap();
+        for deadline in [now, now + MAX_REQUEST_TIME + Duration::from_millis(1)] {
+            let submit = lease.begin(context(), Direction::ZhEn, 1, "測試", now, deadline);
+            assert!(matches!(submit, Err(Error::Expired)));
+        }
+        let request = request(&mut lease, now);
         lease.retire();
         let response = Response::new(request.identity(), Outcome::Translated, "Test").unwrap();
-        assert!(matches!(lease.finish(context(), now, &response.encode()), Err(Error::Retired)));
+        let result = lease.finish(context(), now, &response.encode());
+        assert!(matches!(result, Err(Error::Retired)));
     }
 }
