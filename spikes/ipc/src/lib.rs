@@ -12,6 +12,8 @@ mod nmt_job;
 #[cfg(windows)]
 pub mod nmt_process;
 #[cfg(windows)]
+pub mod nmt_service;
+#[cfg(windows)]
 pub mod nmt_supervisor;
 pub mod paging;
 pub mod query;
