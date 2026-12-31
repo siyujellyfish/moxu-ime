@@ -554,6 +554,50 @@ mod tests {
         assert_eq!(d.lookup(Mode::Symbol, "星星", 1)[0].surface, "★☆");
         assert!(d.lookup(Mode::Zhuyin, "ming", 1).is_empty());
         assert!(d.lookup(Mode::Pinyin, "ming", 0).is_empty());
+
+        // Separate directional resources, never automatically invert rows.
+        use crate::translation::{Dictionary, Direction};
+        use std::sync::Arc;
+        let forward = Arc::new(
+            Lexicon::from_tsv("translation\t測試\ttest\t100\ntranslation\t測試\ttrial\t10")
+                .unwrap(),
+        );
+        let reverse = Arc::new(
+            Lexicon::from_tsv(
+                "translation\ttest\t測試\t100\ntranslation\tgood morning\t早安\t90",
+            )
+            .unwrap(),
+        );
+        let dictionary = Dictionary::new(forward.clone(), reverse.clone()).unwrap();
+        assert_eq!(
+            dictionary.lookup(Direction::ZhEn, " 測試 ", 2).unwrap()[0].surface,
+            "test"
+        );
+        assert_eq!(
+            dictionary.lookup(Direction::EnZh, "  GOOD   MORNING ", 1).unwrap()[0].surface,
+            "早安"
+        );
+        assert_eq!(
+            dictionary.lookup(Direction::EnZh, "TEST", 1).unwrap()[0].surface,
+            "測試"
+        );
+        assert!(dictionary.lookup(Direction::EnZh, "trial", 1).unwrap().is_empty());
+        assert!(dictionary.lookup(Direction::ZhEn, "测试", 1).unwrap().is_empty());
+        for invalid in ["", " ", "test\n", "test\t", "test\u{3000}"] {
+            assert!(dictionary.lookup(Direction::EnZh, invalid, 1).is_err());
+        }
+        assert!(dictionary.lookup(Direction::EnZh, &"x".repeat(257), 1).is_err());
+        assert!(dictionary.lookup(Direction::EnZh, "test", 0).is_err());
+        assert!(dictionary.lookup(Direction::EnZh, "test", 17).is_err());
+        assert!(Dictionary::new(Arc::new(d), reverse.clone()).is_err());
+        assert!(Dictionary::new(
+            forward.clone(),
+            Arc::new(Lexicon::from_tsv("translation\tTEST\t測試\t1").unwrap())
+        ).is_err());
+        assert!(Dictionary::new(
+            forward,
+            Arc::new(Lexicon::from_tsv("").unwrap())
+        ).is_err());
     }
 
     #[test]

@@ -1,0 +1,12 @@
+# P3.3 / M7 — translation batch checkpoint
+
+Base: f98c4aa9f4ebda761f0131c2e95378af6ebae156c31b8418f489fc11694b6265 (main).
+P3.2 remains on work/p3-host-service, blocked at real AdviseKeyEventSink and registered Win11 acceptance. Independent M7 work is permitted by plan.md and execution.md; no host code copied or active sink changed. Two work branches, Phase 3 PR budget unchanged.
+
+## First implementation (pending Windows validation)
+
+- Separate explicit ZhEn and EnZh UTF-8 dictionary resources, immutable shared MXD1/MXF1 lexicons. No inversion, network, implicit script conversion or NMT fallback.
+- Bounded exact lookup (256 input bytes, 1–16 results), ASCII case folding for English, collapse ASCII spaces, reject control and other whitespace. Preserve Chinese source script. Distinguish miss from invalid query. Reject empty/mixed-mode dictionaries and noncanonical keys at startup.
+- VerifiedDictionary requires two independently supplied directional manifest digests, validates existing MXR/MXD/MXF bytes and retains ordered pins; both must load before publication. Caller still owns trusted paths, correct direction and resource/license approval. No changes to existing dictionary format or learning registry.
+- Extend existing core mode and resource integrity tests, no new test functions, external package, workflow or PR. Tiny original synthetic rows are not corpus or accuracy evidence. No approved production bilingual resource, measured dictionary K latency, worker transport, NMT model or host connection yet. Existing NMT memory/installer and license blockers remain; do not lower K.
+- Validate existing T01/T02 and dependent interface zones with cumulative Extended; do not advance baseline on failure or cancellation.

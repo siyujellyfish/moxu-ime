@@ -9,6 +9,7 @@ pub mod corpus;
 mod mapped;
 pub mod naer;
 pub mod symbols;
+pub mod translation;
 pub mod unihan;
 pub mod unihan_catalog;
 pub mod words;
@@ -537,6 +538,39 @@ mod tests {
         binary[10] ^= 1;
         let approved = sha256(encoded.as_bytes()).unwrap();
         assert!(VerifiedResource::verify(approved, encoded.as_bytes(), binary).is_err());
+
+        // Reuse existing real indexed-file loader for separate directions.
+        use moxu_core::translation::Direction;
+        use translation::VerifiedDictionary;
+        let root = std::env::temp_dir().join(format!("moxu-translation-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let stage = |name: &str, source: &str| {
+            let path = root.join(name);
+            std::fs::create_dir(&path).unwrap();
+            let pack = compile_indexed(source.as_bytes(), "1", name, "MIT").unwrap();
+            let manifest = pack.manifest.encode();
+            std::fs::write(path.join("manifest.mxr"), manifest.as_bytes()).unwrap();
+            std::fs::write(path.join("lexicon.mxd"), &pack.rows).unwrap();
+            std::fs::write(path.join("lexicon.mxf"), &pack.index).unwrap();
+            (path, sha256(manifest.as_bytes()).unwrap())
+        };
+        let (forward, zh_pin) = stage("zh-en", "translation\t測試\ttest\t100");
+        let (reverse, en_pin) = stage("en-zh", "translation\ttest\t測試\t100");
+        assert!(VerifiedDictionary::load(&forward, zh_pin, &reverse, zh_pin).is_err());
+        assert!(VerifiedDictionary::load(&forward, [0; 32], &reverse, en_pin).is_err());
+        let dictionary = VerifiedDictionary::load(&forward, zh_pin, &reverse, en_pin).unwrap();
+        assert_eq!(dictionary.pins(), [zh_pin, en_pin]);
+        assert_eq!(
+            dictionary.dictionary().lookup(Direction::EnZh, "TEST", 1).unwrap()[0].surface,
+            "測試"
+        );
+        std::fs::write(reverse.join("lexicon.mxf"), b"bad").unwrap();
+        assert!(VerifiedDictionary::load(&forward, zh_pin, &reverse, en_pin).is_err());
+        assert_eq!(
+            dictionary.dictionary().lookup(Direction::ZhEn, "測試", 1).unwrap()[0].surface,
+            "test"
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
