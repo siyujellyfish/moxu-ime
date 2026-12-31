@@ -1,0 +1,213 @@
+//! Worker-owned verified bundle and optional learning database.
+//! No TSF callbacks, user text logging, network, or implicit opt-in.
+//! The authenticated connection owner supplies independent lease snapshots.
+use crate::{
+    ranking::{CommitOutcome, CommitPolicy},
+    Context, Learning, MAX_DAY,
+};
+use moxu_core::{
+    input::{Eligibility, InputMode},
+    language::{Context as LanguageContext, ContextModel},
+    phonetic::ZhuyinLayout,
+};
+use moxu_ipc_spike::{
+    query::snapshot_service::{Begin, Choice, Session},
+    selection::Outcome,
+    Frame,
+};
+use moxu_resources::{
+    unihan_catalog::{ShardWorker, WorkerBundle, WorkerRefinement},
+    Registry,
+};
+use std::{collections::BTreeSet, io, num::NonZeroU32, path::Path, time::Instant};
+
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "service policy or state invalid")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lease {
+    pub session: u64,
+    pub settings_revision: u64,
+    pub eligibility: Eligibility,
+    pub mode: InputMode,
+    pub learning: bool,
+}
+
+impl Lease {
+    fn allowed(self) -> bool {
+        self.session != 0
+            && self.settings_revision != 0
+            && self.eligibility == Eligibility::Allowed
+            && self.mode != InputMode::English
+    }
+}
+
+/// Long-lived, single-owner worker. The caller must independently approve
+/// every digest, own trusted local paths and the exclusive registry handle.
+/// Opening with no learning path never creates or reads a database.
+pub struct Runtime {
+    worker: ShardWorker,
+    learning: Option<Learning>,
+    high_water_day: u32,
+}
+
+impl Runtime {
+    pub fn open(
+        bundle: WorkerBundle<'_>,
+        registry: Registry,
+        learning_path: Option<&Path>,
+    ) -> io::Result<Self> {
+        let worker = ShardWorker::open_bundle(bundle, registry)?;
+        let learning = learning_path
+            .map(Learning::open)
+            .transpose()
+            .map_err(|_| io::Error::other("learning startup failed"))?;
+        Ok(Self {
+            worker,
+            learning,
+            high_water_day: 0,
+        })
+    }
+
+    pub fn generation(&self) -> NonZeroU32 {
+        self.worker.generation()
+    }
+
+    /// Borrow exclusively for the lifetime of one authenticated lease.
+    /// Dropping the connection discards all pending input and reservations.
+    pub fn connect(&mut self, lease: Lease) -> io::Result<Connection<'_>> {
+        if !lease.allowed() || (lease.learning && self.learning.is_none()) {
+            return Err(invalid());
+        }
+        let session = Session::new(lease.session, self.generation())?;
+        Ok(Connection {
+            runtime: self,
+            lease,
+            session,
+            initial: None,
+            closed: false,
+        })
+    }
+}
+
+pub struct Connection<'a> {
+    runtime: &'a mut Runtime,
+    lease: Lease,
+    session: Session,
+    initial: Option<CommitPolicy>,
+    closed: bool,
+}
+
+impl Connection<'_> {
+    pub fn pending_deadline(&self) -> Option<Instant> {
+        self.session.pending_deadline()
+    }
+
+    pub fn revoke(&mut self) {
+        self.session.revoke();
+        self.initial = None;
+        self.closed = true;
+    }
+
+    /// Call only on the worker after obtaining a current trusted policy.
+    /// No authorization comes from the frame. A changed lease permanently
+    /// revokes this connection; no retries of a confirmation on error.
+    pub fn dispatch(
+        &mut self,
+        frame: &Frame,
+        current: Lease,
+        day: u32,
+        layout: &ZhuyinLayout,
+    ) -> io::Result<Frame> {
+        let result = self.dispatch_inner(frame, current, day, layout);
+        if result.is_err() {
+            self.revoke();
+        }
+        result
+    }
+
+    fn dispatch_inner(
+        &mut self,
+        frame: &Frame,
+        current: Lease,
+        day: u32,
+        layout: &ZhuyinLayout,
+    ) -> io::Result<Frame> {
+        if self.closed || current != self.lease || !current.allowed() || day > MAX_DAY {
+            return Err(invalid());
+        }
+        let day = day.max(self.runtime.high_water_day);
+        self.runtime.high_water_day = day;
+        if frame.payload.starts_with(b"C2") {
+            let choice = Choice::decode(frame)?;
+            let (response, event) = self.session.control(frame, current.eligibility)?;
+            if event.is_some() {
+                return Err(invalid());
+            }
+            self.initial = Some(CommitPolicy {
+                stamp: choice.scope.stamp,
+                enabled: current.learning,
+                eligibility: current.eligibility,
+                day,
+            });
+            return Ok(response);
+        }
+        if frame.payload.starts_with(b"A1") {
+            let (response, event) = self.session.control(frame, current.eligibility)?;
+            let event = event.ok_or_else(invalid)?;
+            let initial = self.initial.take().ok_or_else(invalid)?;
+            let policy = CommitPolicy {
+                stamp: event.reservation.stamp(),
+                enabled: current.learning,
+                eligibility: current.eligibility,
+                day,
+            };
+            if current.learning {
+                let db = self.runtime.learning.as_mut().ok_or_else(invalid)?;
+                let outcome = match event.outcome {
+                    Outcome::Applied => CommitOutcome::Applied,
+                    Outcome::NotApplied => CommitOutcome::NotApplied,
+                    Outcome::Indeterminate => CommitOutcome::Indeterminate,
+                };
+                db.confirm_reservation(event.reservation, initial, policy, outcome)
+                    .map_err(|_| io::Error::other("learning confirmation failed"))?;
+            }
+            return Ok(response);
+        }
+        if frame.payload.starts_with(b"Q2") && Begin::decode(frame)?.mode != current.mode {
+            return Err(invalid());
+        }
+        let Runtime {
+            worker, learning, high_water_day,
+        } = &mut *self.runtime;
+        self.session.dispatch(frame, current.eligibility, |query| {
+            let english = BTreeSet::new();
+            let model = ContextModel::default();
+            let context = LanguageContext::default();
+            let mut provider = |generation: NonZeroU32| {
+                if !current.learning {
+                    return Ok(None);
+                }
+                let db = learning.as_ref().ok_or_else(invalid)?;
+                let scores = db
+                    .scores(true, Context::Allowed, generation.get(), day, high_water_day)
+                    .map_err(|_| io::Error::other("learning scores failed"))?;
+                scores
+                    .map(|scores| {
+                        scores.personalization(generation, *high_water_day)
+                            .map_err(|_| io::Error::other("learning weights failed"))
+                    })
+                    .transpose()
+            };
+            Ok(worker.query_refined_personalized(
+                query.scope.stamp.revision,
+                &query.raw,
+                query.mode,
+                layout,
+                current.eligibility,
+                (WorkerRefinement { english: &english, model: &model, context: &context }, &mut provider),
+            )?.candidates)
+        })
+    }
+}

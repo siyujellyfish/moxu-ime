@@ -18,7 +18,7 @@ use moxu_learning_spike::{
 };
 use moxu_resources::{
     compile_indexed, hex, sha256,
-    unihan_catalog::{ShardWorker, WorkerRefinement},
+    unihan_catalog::{PinnedResource, ShardWorker, WorkerBundle, WorkerRefinement},
     Digest, Registry,
 };
 use std::{
@@ -243,6 +243,76 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         )
         .is_err());
     drop(worker);
+    drop(db);
+
+    // Extend the existing module fixture to exercise complete bundle startup,
+    // persistent worker ownership across leases and service-owned learning.
+    use moxu_learning_spike::service::{Lease, Runtime};
+    let words = stage(&root.join("words"), "pinyin\tii\t一一\t30\n");
+    let table = "一\t喔\t20\n";
+    let context_path = root.join("context.tsv");
+    std::fs::write(&context_path, table).unwrap();
+    let words_path = root.join("words");
+    let symbols_path = root.join("symbols");
+    let bundle = WorkerBundle {
+        catalog: PinnedResource { path: &root, digest: catalog },
+        words: PinnedResource { path: &words_path, digest: words },
+        symbols: PinnedResource { path: &symbols_path, digest: symbols },
+        context: PinnedResource { path: &context_path, digest: sha256(table.as_bytes()).unwrap() },
+        word_cost: 0,
+        preload: Some(InputMode::Auto),
+    };
+    let database = root.join("learn.sqlite");
+    let mut runtime = Runtime::open(bundle, Registry::open(&path).unwrap(), Some(&database)).unwrap();
+    let generation = runtime.generation();
+    let lease = Lease {
+        session: 4, settings_revision: 1, eligibility: Eligibility::Allowed,
+        mode: InputMode::Auto, learning: true,
+    };
+    let scope = Scope {
+        session: lease.session,
+        stamp: moxu_core::snapshot::Stamp { generation, revision: revision(1) },
+        presentation: 1,
+    };
+    let begin = Begin { scope, mode: lease.mode, raw: "i".into() };
+    {
+        let mut conn = runtime.connect(lease).unwrap();
+        let reply = conn.dispatch(&begin.encode(1).unwrap(), lease, 100, &layout).unwrap();
+        let meta = begin.accept(&reply, 1).unwrap();
+        assert!(meta.total > 1);
+        // Existing aggregate counts survive reopening the verified bundle.
+        assert_eq!(meta.rows[0].dictionary_id, target);
+        let page = Request { scope, offset: 0, limit: 9 };
+        conn.dispatch(&page.encode(2).unwrap(), lease, 100, &layout).unwrap();
+        conn.dispatch(&Choice { scope, index: 0 }.encode(3).unwrap(), lease, 100, &layout).unwrap();
+        assert!(conn.pending_deadline().is_some());
+        let ack = Ack { selection_id: 3, outcome: Outcome::Applied };
+        let changed = Lease { settings_revision: 2, ..lease };
+        assert!(conn.dispatch(&ack.encode(4).unwrap(), changed, 100, &layout).is_err());
+        assert!(conn.pending_deadline().is_none());
+        assert!(conn.dispatch(&ack.encode(5).unwrap(), lease, 100, &layout).is_err());
+    }
+    let lease = Lease { session: 5, settings_revision: 2, ..lease };
+    let scope = Scope { session: 5, ..scope };
+    {
+        let mut conn = runtime.connect(lease).unwrap();
+        let begin = Begin { scope, ..begin };
+        conn.dispatch(&begin.encode(1).unwrap(), lease, 100, &layout).unwrap();
+        let page = Request { scope, offset: 0, limit: 9 };
+        conn.dispatch(&page.encode(2).unwrap(), lease, 100, &layout).unwrap();
+        let receipt = conn.dispatch(&Choice { scope, index: 0 }.encode(3).unwrap(), lease, 100, &layout).unwrap();
+        assert_eq!(Receipt::accept(&receipt, 3, 3).unwrap(), Receipt::Reserved);
+        let ack = Ack { selection_id: 3, outcome: Outcome::Applied };
+        let receipt = conn.dispatch(&ack.encode(4).unwrap(), lease, 100, &layout).unwrap();
+        assert_eq!(Receipt::accept(&receipt, 4, 3).unwrap(), Receipt::Recorded);
+        assert!(conn.dispatch(&ack.encode(5).unwrap(), lease, 100, &layout).is_err());
+    }
+    drop(runtime);
+    let db = Learning::open(&database).unwrap();
+    let id = target.unwrap();
+    assert_eq!(db.score(true, Context::Allowed, moxu_learning_spike::CandidateId {
+        generation: id.generation.get(), id: id.row.get(),
+    }, 100).unwrap(), 3);
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
 }

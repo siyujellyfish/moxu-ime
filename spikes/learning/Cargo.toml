@@ -11,6 +11,6 @@ license = "MIT"
 moxu-core = { path = "../../crates/moxu-core" }
 rusqlite = { version = "=0.32.1", features = ["bundled"] }
 
-[dev-dependencies]
+[target.'cfg(windows)'.dependencies]
 moxu-resources = { path = "../../crates/moxu-resources" }
 moxu-ipc-spike = { path = "../ipc" }

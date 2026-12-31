@@ -4,6 +4,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::{path::Path, time::Duration};
 
 pub mod ranking;
+#[cfg(windows)]
+pub mod service;
 
 const APP_ID: i64 = 0x4d4f5855;
 const MAX_ROWS: i64 = 10_000;
