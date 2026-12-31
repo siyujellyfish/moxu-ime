@@ -9,6 +9,8 @@ pub mod client;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 pub mod server;
+#[cfg(windows)]
+pub mod supervisor;
 use std::io::{self, Read, Write};
 
 pub mod paging;

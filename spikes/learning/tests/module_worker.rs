@@ -440,12 +440,11 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     assert!(!absent.exists());
     drop(no_learning);
 
-    // Launch the isolated service executable with the independently approved
-    // fixture digests. It must own the registry only for its process lifetime.
+    // The same child-process fixture now consumes the reusable supervisor,
+    // rather than duplicating launch, readiness, cancellation and reaping.
     use moxu_ipc_spike::{
-        client::Client,
-        server::ChildGuard,
-        worker::{Stamp as WorkerStamp, Worker},
+        supervisor::Supervisor,
+        worker::Stamp as WorkerStamp,
         Frame,
     };
     use std::{
@@ -453,37 +452,20 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         time::{Duration, Instant},
     };
     let endpoint = format!(r"\\.\pipe\MoXu-spike-runtime-{}", std::process::id());
-    let mut child = ChildGuard(
-        Command::new(env!("CARGO_BIN_EXE_moxu-service"))
-            .arg("--disposable-fixture-pipe")
-            .arg(&root)
-            .args([
-                hex(&catalog),
-                hex(&words),
-                hex(&symbols),
-                hex(&bundle.context.digest),
-            ])
-            .arg(&endpoint)
-            .arg(std::process::id().to_string())
-            .spawn()
-            .unwrap(),
-    );
-    let end = Instant::now() + Duration::from_secs(5);
-    let mut client = loop {
-        match Client::open(&endpoint, child.0.id()) {
-            Ok(client) => break client,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                assert!(child.0.try_wait().unwrap().is_none());
-                assert!(Instant::now() < end, "fixture service startup timeout");
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            Err(error) => panic!("fixture transport failed: {:?}", error.kind()),
-        }
-    };
-    let mut worker = Worker::spawn_cancellable(1, move |frame, deadline, cancel| {
-        client.exchange(frame, deadline, cancel)
-    })
-    .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_moxu-service"));
+    command
+        .arg("--disposable-fixture-pipe")
+        .arg(&root)
+        .args([hex(&catalog), hex(&words), hex(&symbols), hex(&bundle.context.digest)])
+        .arg(&endpoint)
+        .arg(std::process::id().to_string());
+    let mut supervisor = Supervisor::start(
+        &mut command, endpoint, 1, Duration::from_secs(5),
+    ).unwrap();
+    assert!(supervisor.worker_mut().is_err());
+    while !supervisor.poll_ready().unwrap() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let scope = Scope {
         session: 1,
         ..scope
@@ -494,6 +476,7 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         generation: u64::from(generation.get()),
     };
     let mut exchange = |frame: Frame| {
+        let worker = supervisor.worker_mut().unwrap();
         worker
             .submit(stamp, frame, Instant::now() + Duration::from_secs(2))
             .unwrap();
@@ -536,20 +519,18 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         .unwrap(),
     );
     assert_eq!(Receipt::accept(&response, 4, 3).unwrap(), Receipt::Recorded);
-    worker.invalidate();
-    let end = Instant::now() + Duration::from_secs(5);
-    while !worker.reap() {
-        assert!(Instant::now() < end, "fixture worker shutdown timeout");
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    supervisor.begin_shutdown(Duration::from_secs(5)).unwrap();
+    assert!(supervisor.worker_mut().is_err());
+    assert!(supervisor.poll_ready().is_err());
     let status = loop {
-        if let Some(status) = child.0.try_wait().unwrap() {
+        if let Some(status) = supervisor.poll_shutdown().unwrap() {
             break status;
         }
-        assert!(Instant::now() < end, "fixture service shutdown timeout");
         std::thread::sleep(Duration::from_millis(10));
     };
     assert!(status.success());
+    assert!(supervisor.poll_shutdown().is_err());
+    drop(supervisor);
     // Registry lock released by the independent process.
     drop(Registry::open(&path).unwrap());
     let db = Learning::open(&database).unwrap();
