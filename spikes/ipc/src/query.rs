@@ -903,6 +903,20 @@ mod tests {
 
             // Actual settings Store: a new revision revokes an already
             // armed selection and a pending window, not just its colors.
+            // The binding uses the saved default Auto, not the prior
+            // explicit Zhuyin test context.
+            let composing = KeyContext {
+                mode: InputMode::Auto,
+                ..composing
+            };
+            let selecting = KeyContext {
+                mode: InputMode::Auto,
+                ..selecting
+            };
+            let policy = Policy {
+                mode: InputMode::Auto,
+                ..policy
+            };
             let store = std::sync::Arc::new(moxu_settings_spike::Store::default());
             let binding = settings_binding::Binding::capture(store.clone()).unwrap();
             let before = store.snapshot().unwrap();
