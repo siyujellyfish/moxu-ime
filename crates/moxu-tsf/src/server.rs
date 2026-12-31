@@ -88,8 +88,19 @@ impl Processor_Impl {
         {
             return Err(Error::from_hresult(E_UNEXPECTED));
         }
-        let keys: ITfKeystrokeMgr = manager.cast()?;
+        let keys: ITfKeystrokeMgr = manager
+            .cast()
+            .map_err(|error| Error::new(error.code(), "MoXu: query ITfKeystrokeMgr"))?;
         let gate = SessionGate::default();
+        let sink = crate::key_sink::new_sink(gate.focus_invalidator());
+        // Do not install a focus subscription until the mandatory key sink
+        // succeeds. In particular, a rejected client ID must not leave a
+        // second COM subscription to clean up. Keep the original HRESULT.
+        // No RefCell borrow held during external COM calls.
+        unsafe {
+            keys.AdviseKeyEventSink(tid, &sink, true)
+                .map_err(|error| Error::new(error.code(), "MoXu: AdviseKeyEventSink"))?;
+        }
         // Subscribe only for the supported desktop hint. Failure leaves
         // this activation passive; there is no lease publication path yet.
         let focus = if unsafe { activation_hint(manager, flags) } == ActivationHint::DesktopHint
@@ -99,11 +110,6 @@ impl Processor_Impl {
         } else {
             None
         };
-        let sink = crate::key_sink::new_sink(gate.focus_invalidator());
-        // No RefCell borrow held during external COM calls.
-        unsafe {
-            keys.AdviseKeyEventSink(tid, &sink, true)?;
-        }
         *self
             .active
             .try_borrow_mut()

@@ -17,8 +17,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         },
         UI::TextServices::{
-            CLSID_TF_ThreadMgr, ITfClientId, ITfTextInputProcessor, ITfTextInputProcessorEx,
-            ITfThreadMgr, TF_TMAE_SECUREMODE,
+            CLSID_TF_ThreadMgr, ITfClientId, ITfKeystrokeMgr, ITfTextInputProcessor,
+            ITfTextInputProcessorEx, ITfThreadMgr, TF_TMAE_SECUREMODE,
         },
     };
     use windows_core::{s, IUnknown, Interface, GUID, HRESULT, PCWSTR};
@@ -90,20 +90,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|e| format!("service client ID: {e}"))?;
         assert_ne!(tid, app_tid);
         assert_ne!(tid, 0);
-        processor
-            .Activate(&manager, tid)
-            .map_err(|e| format!("passive activate: {e}"))?;
-        assert!(processor.Activate(&manager, tid).is_err());
+        // Check the actual manager interface independently; do not
+        // substitute a fake manager or invent an activation identity.
+        drop(manager.cast::<ITfKeystrokeMgr>()?);
+        let lifecycle = (|| -> Result<(), Box<dyn std::error::Error>> {
+            processor
+                .Activate(&manager, tid)
+                .map_err(|e| format!("passive activate: {e}"))?;
+            assert!(processor.Activate(&manager, tid).is_err());
+            processor
+                .Deactivate()
+                .map_err(|e| format!("passive deactivate: {e}"))?;
+            processor
+                .ActivateEx(&manager, tid, TF_TMAE_SECUREMODE)
+                .map_err(|e| format!("secure flag activate: {e}"))?;
+            processor
+                .Deactivate()
+                .map_err(|e| format!("secure flag deactivate: {e}"))?;
+            Ok(())
+        })();
+        // Even a rejected activation must leave a deactivatable object.
+        // Preserve the failing gate after normal cleanup and unloading.
+        if let Err(error) = &lifecycle {
+            eprintln!("DLL lifecycle failed before cleanup: {error}");
+        }
         processor
             .Deactivate()
-            .map_err(|e| format!("passive deactivate: {e}"))?;
-        processor
-            .ActivateEx(&manager, tid, TF_TMAE_SECUREMODE)
-            .map_err(|e| format!("secure flag activate: {e}"))?;
-        processor
-            .Deactivate()
-            .map_err(|e| format!("secure flag deactivate: {e}"))?;
-        processor.Deactivate()?;
+            .map_err(|e| format!("final processor cleanup: {e}"))?;
         drop(clients);
         manager
             .Deactivate()
@@ -115,6 +128,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         drop(factory);
         assert_eq!(can(), S_OK);
         FreeLibrary(module)?;
+        println!("Actual DLL cleanup and unload after lifecycle attempt: PASS");
+        lifecycle?;
     }
     println!("Actual DLL factory, interface, aggregation, passive activation/deactivation and unload checks passed");
     Ok(())
