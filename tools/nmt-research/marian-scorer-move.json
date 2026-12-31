@@ -1,0 +1,55 @@
+{
+  "upstream": "browsermt/marian-dev",
+  "pin": "2781d735d4a10dca876d61be587afdab2726293c",
+  "scope": "research only; preserve scorer reinitialization and all inference settings; do not clear items_, change graph or quantization",
+  "files": [
+    {
+      "path": "src/translator/scorers.h",
+      "git_blob": "72ebff5dfff889071e6b8ebdb772f715180e67a7",
+      "replacements": [
+        {
+          "before": "#include \"3rd_party/mio/mio.hpp\"",
+          "after": "#include \"3rd_party/mio/mio.hpp\"\n#include <utility>"
+        },
+        {
+          "before": "std::vector<io::Item>& items)\n      : Scorer(name, weight),",
+          "after": "std::vector<io::Item> items)\n      : Scorer(name, weight),"
+        },
+        {
+          "before": "items_(items),",
+          "after": "items_(std::move(items)),"
+        },
+        {
+          "before": "createScorers(Ptr<Options> options, const std::vector<std::vector<io::Item>> models);",
+          "after": "createScorers(Ptr<Options> options, std::vector<std::vector<io::Item>> models);"
+        }
+      ]
+    },
+    {
+      "path": "src/translator/scorers.cpp",
+      "git_blob": "8423e2ffcff7e18c298cbe9af0839b8f98aab747",
+      "replacements": [
+        {
+          "before": "return New<ScorerWrapper>(encdec, fname, weight, items);",
+          "after": "return New<ScorerWrapper>(encdec, fname, weight, std::move(items));"
+        },
+        {
+          "before": "createScorers(Ptr<Options> options, const std::vector<std::vector<io::Item>> models) {",
+          "after": "createScorers(Ptr<Options> options, std::vector<std::vector<io::Item>> models) {"
+        },
+        {
+          "before": "for(auto items : models) {",
+          "after": "for(auto& items : models) {"
+        },
+        {
+          "before": "scorers.push_back(scorerByType(fname, weights[i], items, modelOptions));\n    i++;\n  }\n\n  return scorers;\n}\n\nstd::vector<Ptr<Scorer>> createScorers(Ptr<Options> options) {",
+          "after": "scorers.push_back(scorerByType(fname, weights[i], std::move(items), modelOptions));\n    i++;\n  }\n\n  return scorers;\n}\n\nstd::vector<Ptr<Scorer>> createScorers(Ptr<Options> options) {"
+        },
+        {
+          "before": "return createScorers(options, model_items);",
+          "after": "return createScorers(options, std::move(model_items));"
+        }
+      ]
+    }
+  ]
+}
