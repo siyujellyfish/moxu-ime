@@ -1,0 +1,82 @@
+#![cfg(windows)]
+
+//! Explicit ephemeral profile and staged executable required; never contacts
+//! an external address or uses actual translation text.
+
+use moxu_core::{
+    nmt::{Context, Sensitivity},
+    translation::Direction,
+};
+use moxu_ipc_spike::nmt_process::Process;
+use std::{
+    env,
+    io::ErrorKind,
+    net::TcpListener,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+
+fn probe(exe: &Path, sid: Option<&str>, port: u16) -> String {
+    let context = Context {
+        session: 1,
+        revision: 2,
+        generation: 3,
+        enabled: true,
+        focused: true,
+        sensitivity: Sensitivity::Normal,
+    };
+    let args = ["loopback-probe"];
+    let mut process = match sid {
+        Some(sid) => {
+            Process::spawn_fixture_appcontainer(exe, &args, Direction::ZhEn, context, sid)
+        }
+        None => Process::spawn_fixture(exe, &args, Direction::ZhEn, context),
+    }
+    .unwrap();
+    let now = Instant::now();
+    let deadline = now + Duration::from_secs(3);
+    process
+        .submit(
+            context,
+            Direction::ZhEn,
+            1,
+            &port.to_string(),
+            now,
+            deadline,
+        )
+        .unwrap();
+    let result = loop {
+        if let Some(response) = process.poll(context, Instant::now()).unwrap() {
+            break response.text().to_owned();
+        }
+        assert!(Instant::now() < deadline, "missing probe reply");
+        thread::sleep(Duration::from_millis(5));
+    };
+    process.retire().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !process.try_reap().unwrap() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    result
+}
+
+#[test]
+#[ignore = "requires disposable CI AppContainer profile and scoped ACL"]
+fn appcontainer_loopback_positive_negative() {
+    let exe = env::var("MOXU_PROBE_EXE").unwrap();
+    let sid = env::var("MOXU_PROBE_SID").unwrap();
+    let listener = TcpListener::bind(([127, 0, 0, 1], 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    assert_eq!(probe(Path::new(&exe), None, port), "connected");
+    let accepted = listener.accept().unwrap();
+    drop(accepted);
+    assert_eq!(probe(Path::new(&exe), Some(&sid), port), "access denied");
+    match listener.accept() {
+        Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+        _ => panic!("unexpected connection from isolated child"),
+    }
+    println!("APPCONTAINER_PROBE_PASS positive=true denied=true token_sid=true reaped=true");
+}

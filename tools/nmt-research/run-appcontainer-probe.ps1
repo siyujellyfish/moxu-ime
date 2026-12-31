@@ -1,0 +1,61 @@
+# Explicit Windows x64 CI-only probe; no firewall or loopback exemptions.
+# Creates one disposable profile, grants only RX on a private fixture copy,
+# tests a parent-owned loopback socket, deletes the profile and directory.
+$ErrorActionPreference = 'Stop'
+if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or $env:CI -ne 'true') {
+    throw 'Disposable Windows x64 CI runner required'
+}
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+public static class MoxuProbeProfile {
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern int CreateAppContainerProfile(string name, string display, string description, IntPtr caps, uint count, out IntPtr sid);
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    private static extern int DeleteAppContainerProfile(string name);
+    [DllImport("advapi32.dll")]
+    private static extern IntPtr FreeSid(IntPtr sid);
+    public static string Create(string name) {
+        IntPtr sid;
+        int hr = CreateAppContainerProfile(name, name, name, IntPtr.Zero, 0, out sid);
+        if (hr != 0) Marshal.ThrowExceptionForHR(hr < 0 ? hr : unchecked((int)0x80004005));
+        try { return new SecurityIdentifier(sid).Value; }
+        finally { FreeSid(sid); }
+    }
+    public static void Delete(string name) {
+        int hr = DeleteAppContainerProfile(name);
+        if (hr != 0) Marshal.ThrowExceptionForHR(hr < 0 ? hr : unchecked((int)0x80004005));
+    }
+}
+'@
+$name = 'MoXu.Nmt.Probe.' + [guid]::NewGuid().ToString('N')
+$root = Join-Path $env:RUNNER_TEMP $name
+$stage = Join-Path $root 'fixture'
+$target = Join-Path $root 'target'
+$created = $false
+New-Item -ItemType Directory -Path $stage | Out-Null
+try {
+    & cargo build --manifest-path spikes/ipc/Cargo.toml --locked --bin nmt-fixture --target-dir $target
+    if ($LASTEXITCODE -ne 0) { throw 'Fixture build failed' }
+    $exe = Join-Path $stage 'nmt-fixture.exe'
+    Copy-Item -LiteralPath (Join-Path $target 'debug/nmt-fixture.exe') -Destination $exe
+    $sid = [MoxuProbeProfile]::Create($name)
+    $created = $true
+    & icacls $stage /grant ("*" + $sid + ':(OI)(CI)(RX)') /T
+    if ($LASTEXITCODE -ne 0) { throw 'Fixture RX grant failed' }
+    $env:MOXU_PROBE_EXE = $exe
+    $env:MOXU_PROBE_SID = $sid
+    & cargo test --manifest-path spikes/ipc/Cargo.toml --locked --target-dir $target --test nmt_appcontainer -- --ignored --nocapture
+    if ($LASTEXITCODE -ne 0) { throw 'AppContainer probe failed' }
+} finally {
+    Remove-Item Env:MOXU_PROBE_EXE,Env:MOXU_PROBE_SID -ErrorAction SilentlyContinue
+    try {
+        if ($created) {
+            [MoxuProbeProfile]::Delete($name)
+            "APPCONTAINER_PROFILE_DELETED"
+        }
+    } finally {
+        Remove-Item -LiteralPath $root -Recurse -Force
+    }
+}

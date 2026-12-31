@@ -1,4 +1,5 @@
-//! Synthetic child only: no model, filesystem output, networking or logging.
+//! Synthetic child only: no model, filesystem output or logging.
+//! Explicit network probe uses only a parent-owned IPv4 loopback listener.
 use moxu_core::nmt::{Outcome, Request, Response};
 use moxu_ipc_spike::nmt_process::{read_packet, write_packet};
 use std::{io, thread, time::Duration};
@@ -32,6 +33,24 @@ fn main() {
                         "unexpected descendant"
                     }
                     Err(_) => "descendant blocked",
+                };
+                let response =
+                    Response::new(request.identity(), Outcome::Translated, message).unwrap();
+                if write_packet(&mut output, &response.encode()).is_err() {
+                    return;
+                }
+            }
+            "loopback-probe" => {
+                let Ok(port) = request.text().parse::<u16>() else {
+                    return;
+                };
+                let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+                let result =
+                    std::net::TcpStream::connect_timeout(&address, Duration::from_millis(500));
+                let message = match result {
+                    Ok(_) => "connected",
+                    Err(error) if error.raw_os_error() == Some(10013) => "access denied",
+                    Err(_) => "inconclusive",
                 };
                 let response =
                     Response::new(request.identity(), Outcome::Translated, message).unwrap();

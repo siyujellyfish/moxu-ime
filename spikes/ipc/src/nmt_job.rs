@@ -15,8 +15,15 @@ use std::{
     path::Path,
 };
 use windows::Win32::{
-    Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0, WAIT_TIMEOUT},
-    Security::SECURITY_ATTRIBUTES,
+    Foundation::{
+        LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, HLOCAL, WAIT_OBJECT_0,
+        WAIT_TIMEOUT,
+    },
+    Security::{
+        Authorization::ConvertStringSidToSidW, EqualSid, GetTokenInformation,
+        TokenAppContainerSid, TokenIsAppContainer, PSID, SECURITY_ATTRIBUTES,
+        SECURITY_CAPABILITIES, TOKEN_APPCONTAINER_INFORMATION, TOKEN_QUERY,
+    },
     Storage::FileSystem::{
         CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE,
         OPEN_EXISTING,
@@ -30,10 +37,12 @@ use windows::Win32::{
         Pipes::CreatePipe,
         Threading::{
             CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
-            InitializeProcThreadAttributeList, UpdateProcThreadAttribute, WaitForSingleObject,
+            InitializeProcThreadAttributeList, OpenProcessToken, UpdateProcThreadAttribute,
+            WaitForSingleObject,
             CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT,
             LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-            PROC_THREAD_ATTRIBUTE_JOB_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+            PROC_THREAD_ATTRIBUTE_JOB_LIST, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+            STARTF_USESTDHANDLES, STARTUPINFOEXW,
         },
     },
 };
@@ -136,6 +145,81 @@ fn pipe(security: &SECURITY_ATTRIBUTES) -> io::Result<(OwnedHandle, OwnedHandle)
     Ok(unsafe { (own(read), own(write)) })
 }
 
+// Research fixture only. Installer-owned profile provisioning and production
+// ACL/identity policy are separate requirements.
+struct ProbeSid(PSID);
+
+impl ProbeSid {
+    fn parse(value: &str) -> io::Result<Self> {
+        if !value.starts_with("S-1-15-2-") || value.len() > 184 {
+            return Err(invalid());
+        }
+        let text = terminated(OsStr::new(value))?;
+        let mut sid = PSID::default();
+        unsafe { ConvertStringSidToSidW(PCWSTR(text.as_ptr()), &mut sid) }.map_err(win)?;
+        Ok(Self(sid))
+    }
+
+    fn capabilities(&self) -> SECURITY_CAPABILITIES {
+        SECURITY_CAPABILITIES {
+            AppContainerSid: self.0,
+            ..Default::default()
+        }
+    }
+
+    fn verify_token(&self, process: HANDLE) -> io::Result<()> {
+        let mut token = HANDLE::default();
+        unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.map_err(win)?;
+        let token = unsafe { own(token) };
+        let mut flag = 0_u32;
+        let mut length = 0;
+        unsafe {
+            GetTokenInformation(
+                handle(&token),
+                TokenIsAppContainer,
+                Some((&mut flag as *mut u32).cast()),
+                size_of::<u32>() as u32,
+                &mut length,
+            )
+        }
+        .map_err(win)?;
+        if flag != 1 || length != size_of::<u32>() as u32 {
+            return Err(invalid());
+        }
+        let mut bytes = 0;
+        let _ = unsafe {
+            GetTokenInformation(handle(&token), TokenAppContainerSid, None, 0, &mut bytes)
+        };
+        if bytes < size_of::<TOKEN_APPCONTAINER_INFORMATION>() as u32 || bytes > 4096 {
+            return Err(invalid());
+        }
+        let mut storage = vec![0_usize; (bytes as usize).div_ceil(size_of::<usize>())];
+        unsafe {
+            GetTokenInformation(
+                handle(&token),
+                TokenAppContainerSid,
+                Some(storage.as_mut_ptr().cast()),
+                bytes,
+                &mut length,
+            )
+        }
+        .map_err(win)?;
+        if length < size_of::<TOKEN_APPCONTAINER_INFORMATION>() as u32 || length > bytes {
+            return Err(invalid());
+        }
+        // SAFETY: aligned initialized token information; the SID points into
+        // storage, which remains live for EqualSid.
+        let info = unsafe { &*storage.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>() };
+        unsafe { EqualSid(self.0, info.TokenAppContainer) }.map_err(win)
+    }
+}
+
+impl Drop for ProbeSid {
+    fn drop(&mut self) {
+        let _ = unsafe { LocalFree(Some(HLOCAL(self.0.0))) };
+    }
+}
+
 struct Attributes {
     ptr: LPPROC_THREAD_ATTRIBUTE_LIST,
     // Word-aligned allocation remains alive until DeleteProcThreadAttributeList.
@@ -143,16 +227,16 @@ struct Attributes {
 }
 
 impl Attributes {
-    fn new() -> io::Result<Self> {
+    fn new(count: u32) -> io::Result<Self> {
         let mut bytes = 0;
         // First call intentionally requests the required buffer size.
-        let _ = unsafe { InitializeProcThreadAttributeList(None, 2, None, &mut bytes) };
+        let _ = unsafe { InitializeProcThreadAttributeList(None, count, None, &mut bytes) };
         if bytes == 0 || bytes > 65536 {
             return Err(invalid());
         }
         let mut storage = vec![0_usize; bytes.div_ceil(size_of::<usize>())];
         let ptr = LPPROC_THREAD_ATTRIBUTE_LIST(storage.as_mut_ptr().cast());
-        unsafe { InitializeProcThreadAttributeList(Some(ptr), 2, None, &mut bytes) }
+        unsafe { InitializeProcThreadAttributeList(Some(ptr), count, None, &mut bytes) }
             .map_err(win)?;
         Ok(Self {
             ptr,
@@ -177,6 +261,23 @@ impl Attributes {
     }
 }
 
+impl Attributes {
+    fn set_capabilities(&self, caps: &SECURITY_CAPABILITIES) -> io::Result<()> {
+        unsafe {
+            UpdateProcThreadAttribute(
+                self.ptr,
+                0,
+                PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES as usize,
+                Some((caps as *const SECURITY_CAPABILITIES).cast()),
+                size_of_val(caps),
+                None,
+                None,
+            )
+        }
+        .map_err(win)
+    }
+}
+
 impl Drop for Attributes {
     fn drop(&mut self) {
         unsafe { DeleteProcThreadAttributeList(self.ptr) };
@@ -191,7 +292,11 @@ pub(super) struct JobChild {
 }
 
 impl JobChild {
-    pub(super) fn spawn(executable: &Path, args: &[&str]) -> io::Result<(Self, File, File)> {
+    pub(super) fn spawn(
+        executable: &Path,
+        args: &[&str],
+        probe_sid: Option<&str>,
+    ) -> io::Result<(Self, File, File)> {
         if !executable.is_absolute() || !executable.is_file() {
             return Err(invalid());
         }
@@ -270,7 +375,12 @@ impl JobChild {
         ];
         let jobs = [handle(&job)];
         // Arrays must outlive the attribute list and CreateProcessW call.
-        let attributes = Attributes::new()?;
+        let sid = probe_sid.map(ProbeSid::parse).transpose()?;
+        let capabilities = sid.as_ref().map(ProbeSid::capabilities);
+        let attributes = Attributes::new(if capabilities.is_some() { 3 } else { 2 })?;
+        if let Some(caps) = &capabilities {
+            attributes.set_capabilities(caps)?;
+        }
         attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &inherited)?;
         attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
         let mut startup = STARTUPINFOEXW::default();
@@ -301,6 +411,12 @@ impl JobChild {
         .map_err(win)?;
         let process = unsafe { own(info.hProcess) };
         drop(unsafe { own(info.hThread) });
+        if let Some(sid) = &sid {
+            if let Err(error) = sid.verify_token(handle(&process)) {
+                let _ = unsafe { TerminateJobObject(handle(&job), 1) };
+                return Err(error);
+            }
+        }
         drop(attributes);
         drop(child_input);
         drop(child_output);

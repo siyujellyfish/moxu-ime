@@ -108,7 +108,7 @@ impl Process {
             Direction::EnZh => "en-zh-Hant",
         };
         let args = [config.as_str(), "--mxn1-worker", name];
-        Self::launch(&executable, &args, direction, context, Some(verified))
+        Self::launch(&executable, &args, direction, context, Some(verified), None)
     }
 
     /// Synthetic integration fixture only; not a production launch route.
@@ -122,7 +122,22 @@ impl Process {
         if executable.file_name().and_then(|name| name.to_str()) != Some("nmt-fixture.exe") {
             return Err(invalid().into());
         }
-        Self::launch(executable, args, direction, context, None)
+        Self::launch(executable, args, direction, context, None, None)
+    }
+
+    /// Explicit synthetic AppContainer probe, never an ordinary model launch.
+    #[doc(hidden)]
+    pub fn spawn_fixture_appcontainer(
+        executable: &Path,
+        args: &[&str],
+        direction: Direction,
+        context: Context,
+        sid: &str,
+    ) -> Result<Self, ProcessError> {
+        if executable.file_name().and_then(|name| name.to_str()) != Some("nmt-fixture.exe") {
+            return Err(invalid().into());
+        }
+        Self::launch(executable, args, direction, context, None, Some(sid))
     }
 
     fn launch(
@@ -131,12 +146,13 @@ impl Process {
         direction: Direction,
         context: Context,
         verified: Option<VerifiedNmt>,
+        probe_sid: Option<&str>,
     ) -> Result<Self, ProcessError> {
         let lease = Lease::new(direction, context)?;
         if !executable.is_absolute() || !executable.is_file() {
             return Err(invalid().into());
         }
-        let (mut child, mut input, mut output) = JobChild::spawn(executable, args)?;
+        let (mut child, mut input, mut output) = JobChild::spawn(executable, args, probe_sid)?;
         if let Some(verified) = verified {
             child.retain_verified(verified);
         }
