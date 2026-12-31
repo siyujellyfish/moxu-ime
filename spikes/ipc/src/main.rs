@@ -521,7 +521,31 @@ mod transport {
                 assert!(popup.present(stamp, theme_model).is_err());
                 assert!(popup.take_appearance_change());
                 assert!(!popup.take_appearance_change());
-                println!("Read-only system theme and HWND notification stale-click revocation: PASS");
+                let refreshed = moxu_ui_spike::system_theme::SystemTheme::read()?;
+                let fresh_stamp = Stamp {
+                    request_id: stamp.request_id.checked_add(1).ok_or("request ID")?,
+                    ..stamp
+                };
+                let fresh_model = moxu_ui_spike::Model::new(
+                    fresh_stamp,
+                    1,
+                    &["名".to_owned()],
+                    moxu_ui_spike::Orientation::Horizontal,
+                )?
+                .with_appearance(
+                    moxu_ui_spike::appearance::Appearance::new(18, false, refreshed.palette)
+                        .ok_or("refreshed system appearance")?,
+                );
+                popup.present(fresh_stamp, fresh_model)?;
+                assert!(popup.pump_messages(fresh_stamp).is_none());
+                assert!(popup.visible());
+                let selected = popup
+                    .fixture_post_click_candidate(fresh_stamp, 0)
+                    .ok_or("fresh theme selection")?;
+                assert_eq!(selected.stamp, fresh_stamp);
+                assert_eq!(selected.absolute_index, 0);
+                assert!(!popup.visible());
+                println!("Read-only system theme, HWND notification, stale-click revocation and fresh publication: PASS");
                 println!("D expanded Presenter -> HWND automatic/GDI, configured light/dark font/density, nonselectable hint footer, stale column click, drag rejection and exact final row: PASS");
                 println!(
                     "Q2/P2/C2/A1 over authenticated named pipe, NotApplied fixture receipt: PASS"
