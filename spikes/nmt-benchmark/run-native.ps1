@@ -137,4 +137,12 @@ try {
     $failures += "Native inventory : $_"
     Write-Warning "Native inventory : $_"
 }
+if ($TuneAllocator) {
+    try {
+        & (Join-Path $PSScriptRoot 'compare-scorer-move.ps1') -Root $Root -Marian $marian -Build $b -Exe $exe -Models $models -Fixture $fixture -Holdout $holdout
+    } catch {
+        $failures += "Scorer comparison : $_"
+        Write-Warning "Scorer comparison : $_"
+    }
+}
 if ($failures.Count -gt 0) { throw ($failures -join '; ') }
