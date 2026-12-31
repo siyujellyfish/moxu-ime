@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "native-worker.h"
 
 using Clock = std::chrono::steady_clock;
 static long long us(Clock::time_point start) {
@@ -34,6 +35,9 @@ int main(int argc, char** argv) {
     try {
         const std::string direction = argv[3];
         if (direction != "zh-Hant-en" && direction != "en-zh-Hant") return 2;
+        if (std::string(argv[2]) == "--mxn1-worker") {
+            return moxu::serve(argv[1], direction == "zh-Hant-en" ? 1 : 2);
+        }
         std::ifstream corpus(argv[2], std::ios::binary);
         std::vector<std::string> inputs;
         std::string line;

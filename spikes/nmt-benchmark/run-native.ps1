@@ -36,6 +36,7 @@ if ($TuneAllocator) {
     "ALLOCATOR_CHUNK_MIB 16 $((Get-FileHash -LiteralPath $header).Hash.ToLowerInvariant())"
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'native-benchmark.cpp') -Destination (Join-Path $src 'native-sample/bergamot.cpp') -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'native-worker.h') -Destination (Join-Path $src 'native-sample/native-worker.h') -Force
 $toolchain = 'C:/vcpkg/scripts/buildsystems/vcpkg.cmake'
 if (!(Test-Path $toolchain)) { throw 'Expected runner vcpkg toolchain unavailable' }
 $b = Join-Path $src 'b'
@@ -93,6 +94,17 @@ if ($TuneAllocator) {
                 "PARITY_RESULT $engine $direction matches=$($actual.Count-$mismatch)/20 reference_run=52956538976"
                 # Holdout is diagnostic; do not hide a divergence or skip holdout because of one.
                 Measure-Worker "$engine-H1" $direction $exe @(('"' + $config + '"'),('"' + $holdout + '"'),$direction) $Root
+                $env:MOXU_NATIVE_EXE = $exe
+                $env:MOXU_NATIVE_CONFIG = $config
+                $env:MOXU_NATIVE_DIRECTION = $direction
+                $env:MOXU_NATIVE_REFERENCE = Join-Path $Root "$engine-$direction.stdout"
+                try {
+                    Checked cargo @('test','--manifest-path','spikes/ipc/Cargo.toml','--locked','--test','nmt_native','--','--ignored','--nocapture')
+                } finally {
+                    foreach ($key in @('MOXU_NATIVE_EXE','MOXU_NATIVE_CONFIG','MOXU_NATIVE_DIRECTION','MOXU_NATIVE_REFERENCE')) {
+                        Remove-Item "Env:$key" -ErrorAction SilentlyContinue
+                    }
+                }
                 if ($mismatch -ne 0) { throw 'Cross-run output difference requires review' }
             } catch {
                 $failures += "$engine $direction : $_"
