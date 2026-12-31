@@ -113,7 +113,7 @@ foreach ($direction in @('zh-Hant-en','en-zh-Hant')) {
         Write-Warning "Patched native $direction : $_"
     } finally {
         foreach ($key in @('MOXU_NATIVE_EXE','MOXU_NATIVE_MODELS','MOXU_NATIVE_EXE_BYTES','MOXU_NATIVE_DLL_BYTES','MOXU_NATIVE_EXE_SHA256','MOXU_NATIVE_DLL_SHA256','MOXU_NATIVE_DIRECTION','MOXU_NATIVE_REFERENCE')) {
-            Rerelease-Item "Env:$key" -ErrorAction SilentlyContinue
+            Remove-Item "Env:$key" -ErrorAction SilentlyContinue
         }
     }
 }
