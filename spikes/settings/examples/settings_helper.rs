@@ -8,18 +8,35 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn watch(root: PathBuf, expected: u8, next: u8) -> Result<(), ()> {
-    if expected == next || !(1..=16).contains(&next) {
-        return Err(());
-    }
+enum Watch {
+    Page { expected: u8, next: u8 },
+    Full(Vec<String>),
+}
+
+fn watch(root: PathBuf, target: Watch) -> Result<(), ()> {
     let store = Arc::new(Store::default());
     store
         .reload_file(&root.join("settings.toml"))
         .map_err(|_| ())?;
     let initial = store.snapshot().map_err(|_| ())?;
-    if initial.settings.page_size != expected {
-        return Err(());
-    }
+    let next = match target {
+        Watch::Page { expected, next } => {
+            if expected != initial.settings.page_size || expected == next || !(1..=16).contains(&next) {
+                return Err(());
+            }
+            (next, None)
+        }
+        Watch::Full(fields) => {
+            let settings = full_settings(Some(&initial.settings), &fields)?;
+            let encoded = toml::to_string(&settings).map_err(|_| ())?;
+            Settings::parse(encoded.as_bytes()).map_err(|_| ())?;
+            if settings == initial.settings {
+                return Err(());
+            }
+            (settings.page_size, Some(settings))
+        }
+    };
+    let original = initial.settings.clone();
     let worker = ReloadWorker::spawn(
         store.clone(),
         root.join("settings.toml"),
@@ -31,9 +48,22 @@ fn watch(root: PathBuf, expected: u8, next: u8) -> Result<(), ()> {
     let deadline = Instant::now() + Duration::from_secs(25);
     loop {
         if let Ok(current) = store.snapshot() {
-            if current.revision > initial.revision && current.settings.page_size == next {
+            let matches = current.settings.page_size == next.0
+                && next.1.as_ref().is_none_or(|settings| settings == &current.settings);
+            if current.revision > initial.revision && matches {
                 worker.shutdown().map_err(|_| ())?;
-                println!("watch observed page_size={next}");
+                if initial.settings != original {
+                    return Err(());
+                }
+                if next.1.is_some() {
+                    // The fixture makes exactly one validated replacement.
+                    if initial.revision.checked_add(1) != Some(current.revision) {
+                        return Err(());
+                    }
+                    println!("watch observed full settings snapshot");
+                } else {
+                    println!("watch observed page_size={}", next.0);
+                }
                 return Ok(());
             }
         }
@@ -165,11 +195,7 @@ fn full_record(current: Option<&Settings>) -> Result<String, ()> {
     ))
 }
 
-fn full_update(
-    root: &std::path::Path,
-    current: Option<&Settings>,
-    args: &[String],
-) -> Result<String, ()> {
+fn full_settings(current: Option<&Settings>, args: &[String]) -> Result<Settings, ()> {
     use moxu_settings_spike::Mode;
     if args.len() != 11 {
         return Err(());
@@ -184,8 +210,7 @@ fn full_update(
     };
     next.learning = args[9].parse().map_err(|_| ())?;
     next.translation = args[10].parse().map_err(|_| ())?;
-    let saved = save_checked(root, current, &next)?;
-    full_record(Some(&saved))
+    Ok(next)
 }
 
 fn run() -> Result<(), ()> {
@@ -205,7 +230,14 @@ fn run() -> Result<(), ()> {
         if args.next().is_some() {
             return Err(());
         }
-        return watch(root, expected, next);
+        return watch(root, Watch::Page { expected, next });
+    }
+    if command == "watch-full" {
+        let fields = args
+            .take(12)
+            .map(|arg| arg.into_string().map_err(|_| ()))
+            .collect::<Result<Vec<_>, _>>()?;
+        return watch(root, Watch::Full(fields));
     }
     let current = persistence::load(&root).map_err(|_| ())?;
     if command == "read-full" {
@@ -220,7 +252,9 @@ fn run() -> Result<(), ()> {
             .take(12)
             .map(|arg| arg.into_string().map_err(|_| ()))
             .collect::<Result<Vec<_>, _>>()?;
-        println!("{}", full_update(&root, current.as_ref(), &fields)?);
+        let next = full_settings(current.as_ref(), &fields)?;
+        let saved = save_checked(&root, current.as_ref(), &next)?;
+        println!("{}", full_record(Some(&saved))?);
         return Ok(());
     }
     if command == "read-appearance" {

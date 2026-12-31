@@ -69,7 +69,13 @@ jobs:
           & $helper $root save-full $fullTicket vertical 7 20 dark compact full '#4779B8' auto false false
           if ($LASTEXITCODE -eq 0) { throw 'stale full ticket accepted' }
           if ((& $helper $root read-full) -cne $savedFull -or $LASTEXITCODE -ne 0) { throw 'stale full save changed state' }
-          "Settings helper read/save/conflict: PASS"
+          # A legacy appearance writer must preserve the full saved policy.
+          $newTicket = $savedFull.Split('|')[0]
+          $legacy = (& $helper $root save-appearance $newTicket horizontal 9 18 system standard basic system)
+          if ($LASTEXITCODE -ne 0 -or !$legacy) { throw 'legacy appearance save' }
+          $legacyFull = (& $helper $root read-full)
+          if ($LASTEXITCODE -ne 0 -or $legacyFull -notmatch '\|horizontal\|9\|18\|system\|standard\|basic\|system\|pinyin\|true\|false$') { throw 'legacy save lost full settings' }
+          "Settings helper read/save/conflict and legacy compatibility: PASS"
       - name: Fetch pinned GPUI source and upstream lock
         shell: bash
         env:
@@ -102,7 +108,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'seed settings' }
           $watchLog = Join-Path $env:RUNNER_TEMP 'moxu-settings-watch.stdout'
           $watchErr = Join-Path $env:RUNNER_TEMP 'moxu-settings-watch.stderr'
-          $watch = Start-Process -FilePath $helper -ArgumentList @(('"' + $root + '"'), 'watch-page', '9', '7') -PassThru -RedirectStandardOutput $watchLog -RedirectStandardError $watchErr
+          $seed = (& $helper $root read-full)
+          if ($LASTEXITCODE -ne 0 -or !$seed) { throw 'watch seed read' }
+          $seedTicket = $seed.Split('|')[0]
+          $watch = Start-Process -FilePath $helper -ArgumentList @(('"' + $root + '"'), 'watch-full', $seedTicket, 'vertical', '7', '20', 'light', 'compact', 'full', '#4779B8', 'zhuyin', 'true', 'true') -PassThru -RedirectStandardOutput $watchLog -RedirectStandardError $watchErr
           $process = $null
           try {
             $readyDeadline = [DateTime]::UtcNow.AddSeconds(5)
@@ -136,7 +145,7 @@ jobs:
             if ($LASTEXITCODE -ne 0 -or $full -notmatch '\|vertical\|7\|20\|light\|compact\|full\|#4779B8\|zhuyin\|true\|true$') { throw 'GPUI full settings not persisted' }
             if ((Get-Content (Join-Path $root "settings.previous.toml") -Raw) -notmatch "page_size = 9") { throw "previous settings missing" }
             if (!$watch.WaitForExit(5000) -or $watch.ExitCode -ne 0) { throw "reload watcher failed" }
-            if ((Get-Content $watchLog -Raw) -notmatch "watch observed page_size=7") { throw "reload evidence missing" }
+            if ((Get-Content $watchLog -Raw) -notmatch "watch observed full settings snapshot") { throw "reload evidence missing" }
             "GPUI handler -> helper -> TOML -> independent reload worker: PASS"
           } finally {
             if ($process -and !$process.HasExited) { Stop-Process -Id $process.Id -Force }
