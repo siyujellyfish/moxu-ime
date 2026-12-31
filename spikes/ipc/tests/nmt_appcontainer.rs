@@ -58,32 +58,45 @@ fn probe(exe: &Path, sid: Option<&str>, mode: &str, input: &str) -> String {
 fn appcontainer_loopback_positive_negative() {
     let exe = env::var("MOXU_PROBE_EXE").unwrap();
     let sid = env::var("MOXU_PROBE_SID").unwrap();
-    for (mode, address) in [
-        ("loopback-probe", "127.0.0.1:0"),
-        ("loopback6-probe", "[::1]:0"),
-    ] {
-        let listener = TcpListener::bind(address).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let port = listener.local_addr().unwrap().port().to_string();
-        assert_eq!(probe(Path::new(&exe), None, mode, &port), "connected");
-        let accepted = listener.accept().unwrap();
-        drop(accepted);
-        println!("APPCONTAINER_POSITIVE_PASS {mode}");
-        assert_eq!(
-            probe(Path::new(&exe), Some(&sid), mode, &port),
-            "access denied"
-        );
-        match listener.accept() {
-            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
-            _ => panic!("unexpected connection from isolated child"),
-        }
-        println!("APPCONTAINER_NETWORK_PASS {mode} positive=true denied=true");
-    }
+    // Environment is an independent prerequisite, not a network verdict.
     let expected = env::var("MOXU_PROBE_LOCALAPPDATA").unwrap();
     assert!(env::var_os("MOXU_PROBE_SENTINEL").is_some());
     assert_eq!(
         probe(Path::new(&exe), Some(&sid), "environment-probe", &expected),
         "environment isolated"
     );
-    println!("APPCONTAINER_PROBE_PASS token_sid=true capabilities=0 reaped=true environment=true");
+    println!("APPCONTAINER_ENV_PASS token_sid=true capabilities=0 reaped=true");
+    let mut unexpected = false;
+    for (mode, address, family) in [
+        ("loopback-probe", "127.0.0.1:0", "v4"),
+        ("loopback6-probe", "[::1]:0", "v6"),
+    ] {
+        let listener = TcpListener::bind(address).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port().to_string();
+        assert_eq!(probe(Path::new(&exe), None, mode, &port), "connected");
+        drop(listener.accept().unwrap());
+        let observed = probe(Path::new(&exe), Some(&sid), mode, &port);
+        match listener.accept() {
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {}
+            _ => panic!("unexpected connection from isolated child"),
+        }
+        // Same listener, same port after the negative observation.
+        assert_eq!(probe(Path::new(&exe), None, mode, &port), "connected");
+        drop(listener.accept().unwrap());
+        let outcome = match observed.as_str() {
+            "access denied" => "denied",
+            "timeout" => "timeout",
+            _ => {
+                println!("APPCONTAINER_UNEXPECTED {family} {observed}");
+                unexpected = true;
+                "unexpected"
+            }
+        };
+        // This is only an observation. The outer CI script must correlate
+        // timeout with an independent WFP AppContainer loopback drop.
+        println!("APPCONTAINER_NETWORK_OBSERVED family={family} port={port} outcome={outcome} controls=2");
+    }
+    assert!(!unexpected, "unclassified socket result");
+    println!("APPCONTAINER_OBSERVATIONS_COMPLETE");
 }

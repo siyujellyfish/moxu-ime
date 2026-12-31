@@ -5,6 +5,8 @@ $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or $env:CI -ne 'true') {
     throw 'Disposable Windows x64 CI runner required'
 }
+. (Join-Path $PSScriptRoot 'appcontainer-wfp-evidence.ps1')
+Test-MoxuWfpParser
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -61,8 +63,26 @@ try {
     $env:MOXU_PROBE_LOCALAPPDATA = [MoxuProbeProfile]::Folder($sid)
     if (![IO.Path]::IsPathRooted($env:MOXU_PROBE_LOCALAPPDATA)) { throw 'Invalid profile folder' }
     $env:MOXU_PROBE_SENTINEL = 'synthetic-not-inherited'
-    & cargo test --manifest-path spikes/ipc/Cargo.toml --locked --target-dir $target --test nmt_appcontainer -- --ignored --nocapture
+    $since = [datetimeoffset]::UtcNow
+    & cargo test --manifest-path spikes/ipc/Cargo.toml --locked --target-dir $target --test nmt_appcontainer -- --ignored --nocapture | Tee-Object -Variable observations
     if ($LASTEXITCODE -ne 0) { throw 'AppContainer probe failed' }
+    if (@($observations | Where-Object { $_ -ceq 'APPCONTAINER_ENV_PASS token_sid=true capabilities=0 reaped=true' }).Count -ne 1 -or @($observations | Where-Object { $_ -ceq 'APPCONTAINER_OBSERVATIONS_COMPLETE' }).Count -ne 1) { throw 'Missing probe prerequisites' }
+    foreach ($family in @('v4','v6')) {
+        $pattern = "^APPCONTAINER_NETWORK_OBSERVED family=$family port=(\d+) outcome=(denied|timeout) controls=2$"
+        $rows = @($observations | Where-Object { $_ -cmatch $pattern })
+        if ($rows.Count -ne 1 -or $rows[0] -cnotmatch $pattern) { throw "Missing valid $family observation" }
+        $port = [int]$Matches[1]
+        $outcome = $Matches[2]
+        if ($port -lt 1 -or $port -gt 65535) { throw 'Invalid synthetic port' }
+        if ($outcome -ceq 'timeout') {
+            $address = if ($family -ceq 'v4') { '127.0.0.1' } else { '::1' }
+            Assert-MoxuLoopbackDrop -Address $address -Port $port -Since $since -Root $root
+            "APPCONTAINER_NETWORK_PASS $family proof=wfp-appcontainer-loopback controls=2"
+        } else {
+            "APPCONTAINER_NETWORK_PASS $family proof=wsaeacces controls=2"
+        }
+    }
+    'APPCONTAINER_PROBE_PASS token_sid=true capabilities=0 reaped=true environment=true'
 } finally {
     Remove-Item Env:MOXU_PROBE_EXE,Env:MOXU_PROBE_SID,Env:MOXU_PROBE_LOCALAPPDATA,Env:MOXU_PROBE_SENTINEL -ErrorAction SilentlyContinue
     try {

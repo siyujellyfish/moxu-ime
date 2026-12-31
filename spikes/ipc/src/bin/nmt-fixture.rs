@@ -72,12 +72,13 @@ fn main() {
                 let result =
                     std::net::TcpStream::connect_timeout(&address, Duration::from_millis(500));
                 let message = match result {
-                    Ok(_) => "connected",
-                    Err(error) if error.raw_os_error() == Some(10013) => "access denied",
-                    Err(_) => "inconclusive",
+                    Ok(_) => "connected".to_owned(),
+                    Err(error) if error.raw_os_error() == Some(10013) => "access denied".to_owned(),
+                    Err(error) if error.kind() == io::ErrorKind::TimedOut => "timeout".to_owned(),
+                    Err(error) => format!("socket error {}", error.raw_os_error().unwrap_or(0)),
                 };
                 let response =
-                    Response::new(request.identity(), Outcome::Translated, message).unwrap();
+                    Response::new(request.identity(), Outcome::Translated, &message).unwrap();
                 if write_packet(&mut output, &response.encode()).is_err() {
                     return;
                 }
