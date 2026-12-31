@@ -1,0 +1,51 @@
+id	category	zh-Hant	en	meaning_to_preserve
+H001	negation	請勿關閉尚未儲存的文件。	Do not close the unsaved document.	Do not close; unsaved document.
+H002	negation	這個選項預設不會啟用。	This option is not enabled by default.	Not enabled; default.
+H003	negation	他從未同意分享這份名單。	He has never agreed to share this list.	Never agreed; share list.
+H004	negation	沒有網路也能完成翻譯。	Translation can be completed even without an internet connection.	Offline translation possible.
+H005	negation	除非核對成功，否則不要套用更新。	Do not apply the update unless verification succeeds.	Conditional prohibition; verification.
+H006	number	本次退款金額為新臺幣 1,250 元。	The refund amount is TWD 1,250.	Refund; TWD; 1250.
+H007	number	請輸入 0.75 公升的水。	Please enter 0.75 liters of water.	0.75 liters; water.
+H008	number	費用從 320 元降到 280 元。	The fee fell from 320 to 280 dollars.	Decrease; both values; unspecified dollar currency.
+H009	number	下次檢查時間為 2027 年 1 月 12 日上午九點。	The next inspection is at 9 a.m. on January 12, 2027.	Date; 9 a.m.; inspection.
+H010	number	系統剩餘 15% 的電量。	The system has 15% battery remaining.	Remaining battery; 15%.
+H011	taiwan	請在板橋車站轉乘高鐵。	Please transfer to the high-speed rail at Banqiao Station.	Banqiao; transfer; high-speed rail.
+H012	taiwan	我用悠遊卡搭公車。	I take the bus using an EasyCard.	EasyCard; bus.
+H013	taiwan	明天要去超商領取包裹。	I need to pick up a parcel at a convenience store tomorrow.	Tomorrow; parcel pickup; convenience store.
+H014	taiwan	請將發票存入手機載具。	Please save the electronic invoice to the mobile invoice carrier.	Invoice; mobile carrier; save.
+H015	taiwan	颱風來襲時請留意停班停課公告。	Watch for work and school suspension announcements when the typhoon arrives.	Typhoon; work and school suspension announcements.
+H016	terminology	請確認剪貼簿內沒有機密資料。	Please make sure the clipboard contains no confidential data.	Clipboard; no confidential data.
+H017	terminology	候選字視窗不應取得鍵盤焦點。	The candidate window should not acquire keyboard focus.	Candidate window; should not acquire keyboard focus.
+H018	terminology	程式崩潰後仍須保留上次設定。	The previous settings must be retained even after a crash.	Crash; retain previous settings.
+H019	terminology	使用者可以在設定頁停用個人化學習。	Users can disable personalized learning on the settings page.	Users can disable personalized learning; settings page.
+H020	terminology	請先驗證雜湊值，再解壓縮檔案。	Verify the hash before extracting the archive.	Hash verification before extraction.
+H021	completeness	雨勢雖然減弱，山區道路仍然濕滑。	Although the rain has eased, the mountain roads remain slippery.	Rain eased; mountain roads still slippery.
+H022	completeness	會議取消了，報告仍要在週一前送出。	The meeting was canceled, but the report must still be submitted by Monday.	Canceled meeting; report still due by Monday.
+H023	completeness	請關閉電源後再更換電池。	Turn off the power before replacing the battery.	Power off before replacement.
+H024	completeness	先備份舊版本，若更新失敗便還原。	Back up the old version first and restore it if the update fails.	Backup first; restore on update failure.
+H025	completeness	這份文件只供內部審閱，不得轉寄。	This document is for internal review only and must not be forwarded.	Internal only; no forwarding.
+H026	name	林小姐將在桃園與王先生會面。	Ms. Lin will meet Mr. Wang in Taoyuan.	Lin; Wang; Taoyuan; meeting.
+H027	name	請將檔案 report_v2.pdf 寄給 Alex。	Please send the file report_v2.pdf to Alex.	Exact filename; Alex; send.
+H028	name	這個工具支援 Windows 11 x64。	This tool supports Windows 11 x64.	Windows 11 x64; support.
+H029	name	編號 A-017 的包裹已送達。	Parcel A-017 has arrived.	A-017; parcel arrived.
+H030	name	請到新竹科學園區的接待處報到。	Please check in at the reception desk in Hsinchu Science Park.	Hsinchu Science Park; reception; check in.
+H031	safety	這份餐點不能含有芝麻或花生。	This meal must not contain sesame or peanuts.	Neither sesame nor peanuts; prohibition.
+H032	safety	請勿在密碼欄位啟動翻譯。	Do not activate translation in a password field.	Do not activate translation; password field.
+H033	safety	請保持出口暢通，不要堆放紙箱。	Keep the exit clear and do not stack boxes there.	Clear exit; no boxes.
+H034	safety	若聞到瓦斯味，請離開現場並聯絡救援人員。	If you smell gas, leave the area and contact emergency responders.	Gas smell condition; leave area; contact responders.
+H035	safety	此檔案含有測試資料，不是真實病歷。	This file contains test data, not actual medical records.	Test data; not actual medical records.
+H036	punctuation	他問：「今天能完成嗎？」	He asked, "Can it be finished today?"	Reported question; today; completion.
+H037	punctuation	狀態：已儲存；版本：v1.2.3。	Status: saved; version: v1.2.3.	Saved; exact version.
+H038	punctuation	請選擇「取消」，而不是「確定」。	Select "Cancel", not "OK".	Choose Cancel; not OK.
+H039	punctuation	請依序輸入 A、B、C 三個選項。	Enter the three options A, B, and C in order.	A B C; order; three.
+H040	punctuation	檔案大小為 2.5 MB（未壓縮）。	The file size is 2.5 MB (uncompressed).	2.5 MB; uncompressed.
+H041	idiom	不要因小失大。	Do not sacrifice something important for a small gain.	Avoid major loss for minor gain.
+H042	idiom	這件事仍有轉圜的餘地。	There is still room to turn this situation around.	Situation can still improve/change.
+H043	idiom	他們終於達成共識。	They finally reached a consensus.	Finally reached agreement.
+H044	idiom	我們必須量力而為。	We must act within our means.	Act within capabilities.
+H045	idiom	這只是權宜之計，不是長久之策。	This is only a temporary solution, not a long-term one.	Temporary solution; not long-term.
+H046	time_order	我昨天寄出了文件，但對方尚未收到。	I sent the document yesterday, but the recipient has not received it yet.	Sent yesterday; not received yet.
+H047	time_order	等下載完成後，才可以中斷網路連線。	Disconnect from the network only after the download finishes.	Download before disconnection; only after.
+H048	time_order	他本來要出席，後來改為線上參加。	He originally planned to attend in person but later switched to joining online.	Originally in person; later online.
+H049	time_order	請於下午兩點至四點之間取件。	Please pick up the item between 2 p.m. and 4 p.m.	Pickup; between 2 and 4 p.m.
+H050	time_order	如果明天停電，測試就延至下週。	If there is a power outage tomorrow, the test will be postponed until next week.	Conditional outage tomorrow; postpone test to next week.
