@@ -17,8 +17,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         },
         UI::TextServices::{
-            CLSID_TF_ThreadMgr, ITfKeystrokeMgr, ITfTextInputProcessor,
-            ITfTextInputProcessorEx, ITfThreadMgr,
+            CLSID_TF_ThreadMgr, ITfKeystrokeMgr, ITfTextInputProcessor, ITfTextInputProcessorEx,
+            ITfThreadMgr,
         },
     };
     use windows_core::{s, IUnknown, Interface, GUID, HRESULT, PCWSTR};
@@ -213,7 +213,11 @@ mod fixture {
         fn KeyUp(&self, _: WPARAM, _: LPARAM) -> Result<BOOL> {
             unsupported()
         }
-        fn GetPreservedKey(&self, _: Ref<'_, ITfContext>, _: *const TF_PRESERVEDKEY) -> Result<GUID> {
+        fn GetPreservedKey(
+            &self,
+            _: Ref<'_, ITfContext>,
+            _: *const TF_PRESERVEDKEY,
+        ) -> Result<GUID> {
             unsupported()
         }
         fn IsPreservedKey(&self, _: *const GUID, _: *const TF_PRESERVEDKEY) -> Result<BOOL> {
