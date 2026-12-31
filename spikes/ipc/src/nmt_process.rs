@@ -1,9 +1,9 @@
 //! Windows child-process transport for the bounded MXN1 core protocol.
 //! Use on a service supervisor thread, never in a TSF key/edit callback.
-//! This controls a direct trusted child only; it is not an OS sandbox.
-//! Production launch must additionally authenticate binary/assets, restrict
-//! inherited handles, assign a kill-on-close job before execution and deny
-//! network access. Do not expose a raw path/argument interface to clients.
+//! Child launch uses an atomic Job Object and explicit inherited handles.
+//! This is not an OS sandbox: binary/asset authentication and network denial
+//! are still required. Do not expose a raw path/argument interface to clients.
+use crate::nmt_job::JobChild;
 use moxu_core::{
     nmt::{self, Context, Lease, Request, Response, MAX_OUTPUT_BYTES},
     translation::Direction,
@@ -11,13 +11,13 @@ use moxu_core::{
 use std::{
     io::{self, Read, Write},
     path::Path,
-    process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
     thread::{self, JoinHandle},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 const MAX_PACKET: usize = 44 + MAX_OUTPUT_BYTES;
+const IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid NMT packet")
@@ -73,11 +73,12 @@ impl From<io::Error> for ProcessError {
 /// try_reap confirms both process exit and transport-thread completion.
 pub struct Process {
     lease: Lease,
-    child: Child,
+    child: JobChild,
     tx: Option<SyncSender<Vec<u8>>>,
     rx: Receiver<io::Result<Vec<u8>>>,
     io_thread: Option<JoinHandle<()>>,
     outstanding: bool,
+    last_activity: Instant,
     reaped: bool,
 }
 
@@ -94,23 +95,7 @@ impl Process {
         if !executable.is_absolute() || !executable.is_file() {
             return Err(invalid().into());
         }
-        let mut command = Command::new(executable);
-        command
-            .args(args)
-            .env_clear()
-            .current_dir(executable.parent().ok_or_else(invalid)?)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        if let Some(root) = std::env::var_os("SystemRoot") {
-            command.env("SystemRoot", root);
-        }
-        let mut child = command.spawn()?;
-        let (Some(mut input), Some(mut output)) = (child.stdin.take(), child.stdout.take()) else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(closed().into());
-        };
+        let (child, mut input, mut output) = JobChild::spawn(executable, args)?;
         let (tx, jobs) = mpsc::sync_channel::<Vec<u8>>(1);
         let (replies, rx) = mpsc::sync_channel(1);
         let io_thread = thread::Builder::new()
@@ -129,7 +114,6 @@ impl Process {
             Ok(thread) => thread,
             Err(error) => {
                 let _ = child.kill();
-                let _ = child.wait();
                 return Err(error.into());
             }
         };
@@ -140,6 +124,7 @@ impl Process {
             rx,
             io_thread: Some(io_thread),
             outstanding: false,
+            last_activity: Instant::now(),
             reaped: false,
         })
     }
@@ -154,9 +139,9 @@ impl Process {
         self.lease.retire();
         self.outstanding = false;
         self.tx = None;
-        if self.child.try_wait()?.is_none() {
+        if !self.child.exited()? {
             if let Err(error) = self.child.kill() {
-                if self.child.try_wait()?.is_none() {
+                if !self.child.exited()? {
                     return Err(error);
                 }
             }
@@ -169,9 +154,13 @@ impl Process {
             self.retire()?;
             return Err(error.into());
         }
-        match self.child.try_wait() {
-            Ok(None) => Ok(()),
-            Ok(Some(_)) => {
+        if !self.outstanding && now.saturating_duration_since(self.last_activity) >= IDLE_TIMEOUT {
+            self.retire()?;
+            return Err(nmt::Error::Expired.into());
+        }
+        match self.child.exited() {
+            Ok(false) => Ok(()),
+            Ok(true) => {
                 self.retire()?;
                 Err(closed().into())
             }
@@ -215,6 +204,7 @@ impl Process {
             return Err(closed().into());
         }
         self.outstanding = true;
+        self.last_activity = now;
         Ok(())
     }
 
@@ -233,6 +223,7 @@ impl Process {
         match self.rx.try_recv() {
             Ok(Ok(bytes)) => {
                 self.outstanding = false;
+                self.last_activity = now;
                 match self.lease.finish(context, now, &bytes) {
                     Ok(response) => {
                         if self.lease.is_retired() {
@@ -260,7 +251,7 @@ impl Process {
 
     /// Nonblocking cleanup observation. On true, child is reaped and its pipe
     /// thread joined. No direction switch/restart before true. Kill/reap
-    /// applies to the direct child; inherited descendant handles need a Job.
+    /// is bounded by the one-process Job Object and handle allowlist.
     pub fn try_reap(&mut self) -> io::Result<bool> {
         if self.reaped {
             return Ok(true);
@@ -269,7 +260,7 @@ impl Process {
             return Ok(false);
         }
         self.retire()?;
-        if self.child.try_wait()?.is_none()
+        if !self.child.exited()?
             || self
                 .io_thread
                 .as_ref()
@@ -289,11 +280,8 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
-        // Fallback only; explicit retire/try_reap on service thread required.
-        // Never drop a live process on a TSF callback. A failed OS kill is
-        // not proof of cleanup; production Job Object is still required.
-        if self.retire().is_ok() {
-            let _ = self.child.wait();
-        }
+        // Explicit retire/try_reap required for replacement. Drop never
+        // blocks; the non-inheritable kill-on-close Job is the fallback.
+        let _ = self.retire();
     }
 }

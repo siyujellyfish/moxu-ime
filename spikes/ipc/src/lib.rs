@@ -7,6 +7,9 @@ pub mod client;
 use std::io::{self, Read, Write};
 
 #[cfg(windows)]
+#[allow(unsafe_code)]
+mod nmt_job;
+#[cfg(windows)]
 pub mod nmt_process;
 pub mod paging;
 pub mod query;

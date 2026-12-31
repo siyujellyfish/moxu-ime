@@ -143,3 +143,23 @@ fn malformed_reply_wrong_identity_and_crash_retire() {
         reap(&mut process);
     }
 }
+
+#[test]
+fn atomic_job_denies_descendants_and_idle_retires() {
+    let mut process = spawn("descendant", Direction::ZhEn);
+    submit(&mut process, Direction::ZhEn);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Some(response) = process.poll(context(), Instant::now()).unwrap() {
+            assert_eq!(response.text(), "descendant blocked");
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    let now = Instant::now() + Duration::from_secs(16);
+    let result = process.poll(context(), now);
+    assert!(matches!(result, Err(ProcessError::Protocol(Error::Expired))));
+    assert!(process.is_retired());
+    reap(&mut process);
+}

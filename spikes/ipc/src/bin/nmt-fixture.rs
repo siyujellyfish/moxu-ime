@@ -17,6 +17,28 @@ fn main() {
                 return;
             }
             "exit" => std::process::exit(7),
+            "descendant" => {
+                let exe = std::env::current_exe().unwrap();
+                let launched = std::process::Command::new(exe)
+                    .arg("exit")
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn();
+                let message = match launched {
+                    Ok(mut child) => {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        "unexpected descendant"
+                    }
+                    Err(_) => "descendant blocked",
+                };
+                let response = Response::new(request.identity(), Outcome::Translated, message)
+                    .unwrap();
+                if write_packet(&mut output, &response.encode()).is_err() {
+                    return;
+                }
+            }
             "truncated" => {
                 use std::io::Write;
                 let _ = output.write_all(&44_u32.to_le_bytes());
