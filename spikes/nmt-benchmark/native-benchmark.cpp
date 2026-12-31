@@ -28,7 +28,8 @@ static void memory(const char* phase) {
     std::cout << "MEMORY_PHASE " << phase
               << " ws_bytes=" << counters.WorkingSetSize
               << " peak_ws_bytes=" << counters.PeakWorkingSetSize
-              << " private_bytes=" << counters.PrivateUsage << std::endl;
+              << " private_bytes=" << counters.PrivateUsage
+              << " peak_commit_bytes=" << counters.PeakPagefileUsage << std::endl;
 }
 int main(int argc, char** argv) {
     if (argc != 4) return 2;

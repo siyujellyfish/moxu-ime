@@ -1,0 +1,42 @@
+{
+  "marian": "2781d735d4a10dca876d61be587afdab2726293c",
+  "bergamot": "9271618ebbdc5d21ac4dc4df9e72beb7ce644774",
+  "scope": "experimental one-shot inference initialization only; general scorer init unchanged except explicit consumed-scorer rejection; retain graph initializers and params",
+  "files": [
+    {
+      "root": "marian",
+      "path": "src/translator/scorers.h",
+      "git_blob": "72ebff5dfff889071e6b8ebdb772f715180e67a7",
+      "sha256_before": "266eb1c5faf81d5cf57e3a63def256198de6ae75f880e64fa360755317837b0f",
+      "replacements": [
+        {
+          "before": "  virtual void init(Ptr<ExpressionGraph>) {}\n",
+          "after": "  virtual void init(Ptr<ExpressionGraph>) {}\n\n  // Explicit one-shot graph initialization; default preserves normal behavior.\n  virtual void initInferenceOnce(Ptr<ExpressionGraph> graph) { init(graph); }\n"
+        },
+        {
+          "before": "  std::vector<io::Item> items_;\n  const void* ptr_;",
+          "after": "  std::vector<io::Item> items_;\n  const void* ptr_;\n  bool inferenceItemsReleased_ = false;"
+        },
+        {
+          "before": "  virtual void init(Ptr<ExpressionGraph> graph) override {\n    graph->switchParams(getName());",
+          "after": "  virtual void init(Ptr<ExpressionGraph> graph) override {\n    ABORT_IF(inferenceItemsReleased_, \"Cannot reload a consumed inference scorer\");\n    graph->switchParams(getName());"
+        },
+        {
+          "before": "  virtual void clear(Ptr<ExpressionGraph> graph) override {\n    graph->switchParams(getName());",
+          "after": "  void initInferenceOnce(Ptr<ExpressionGraph> graph) override {\n    ABORT_IF(!graph->isInference(), \"One-shot scorer requires an inference graph\");\n    init(graph);\n    // File-path io::Items are copied into owning ParamNode initializers by\n    // ExpressionGraph::load / inits::fromItem. Release only these redundant\n    // staging copies, not mapped memory, tensors or graph-owned initializers.\n    // Bergamot creates a fresh scorer ensemble on backend initialization.\n    if(!items_.empty()) {\n      std::vector<io::Item>().swap(items_);\n      inferenceItemsReleased_ = true;\n    }\n  }\n\n  virtual void clear(Ptr<ExpressionGraph> graph) override {\n    graph->switchParams(getName());"
+        }
+      ]
+    },
+    {
+      "root": "bergamot",
+      "path": "src/translator/translation_model.cpp",
+      "git_blob": "6f8dd4dc87215459930829d303651a7f4ee55672",
+      "replacements": [
+        {
+          "before": "    scorer->init(graph);\n    if (shortlistGenerator_) {",
+          "after": "    scorer->initInferenceOnce(graph);\n    if (shortlistGenerator_) {"
+        }
+      ]
+    }
+  ]
+}
