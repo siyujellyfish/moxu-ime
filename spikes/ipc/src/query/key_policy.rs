@@ -1,5 +1,6 @@
-//! Pure arbitration for an existing composition and presentation. No VK
-//! translation, key consumption, document writes, or privacy determination.
+//! Pure arbitration for an existing composition and presentation. Decode
+//! Windows key metadata supplied by a trusted caller, but do not perform
+//! OS keyboard translation, consume keys, write documents or determine privacy.
 //! The host must establish focus/eligibility and composition phase independently.
 use moxu_core::{
     input::{Eligibility, InputMode},
@@ -58,6 +59,50 @@ pub struct Press {
 }
 
 impl Press {
+    /// Decode the low 32 bits of a TSF key-down LPARAM. The caller must
+    /// independently establish focus/privacy and provide the single
+    /// printable ASCII character from its trusted layout translation.
+    /// For navigation/control keys, supply None without translating.
+    /// No VK-to-US-layout guess, key ownership or document mutation.
+    pub fn from_windows_key_down(
+        vk: u32,
+        flags: u32,
+        modifiers: Modifiers,
+        translated: Option<char>,
+    ) -> Option<Self> {
+        // Repeat count 0..15, scan code 16..23, ALT context 29,
+        // previous key state 30, transition state 31.
+        if flags & 0xffff == 0
+            || flags & 0x00ff_0000 == 0
+            || flags & 0x8000_0000 != 0
+            || flags & 0x2000_0000 != 0
+            || modifiers != Modifiers::default()
+        {
+            return None;
+        }
+        let key = match vk {
+            0x20 if translated.is_none() => PhysicalKey::Space,
+            0x0d if translated.is_none() => PhysicalKey::Enter,
+            0x08 if translated.is_none() => PhysicalKey::Backspace,
+            0x1b if translated.is_none() => PhysicalKey::Escape,
+            0x25 if translated.is_none() => PhysicalKey::Left,
+            0x27 if translated.is_none() => PhysicalKey::Right,
+            0x26 if translated.is_none() => PhysicalKey::Up,
+            0x28 if translated.is_none() => PhysicalKey::Down,
+            0x21 if translated.is_none() => PhysicalKey::PageUp,
+            0x22 if translated.is_none() => PhysicalKey::PageDown,
+            0x30..=0x39 | 0x41..=0x5a | 0xba..=0xc0 | 0xdb..=0xdf | 0xe2 => {
+                PhysicalKey::Text(translated.filter(char::is_ascii_graphic)?)
+            }
+            _ => return None,
+        };
+        Some(Self {
+            key,
+            modifiers,
+            repeat: flags & 0x4000_0000 != 0 || flags & 0xffff > 1,
+        })
+    }
+
     pub fn plain(key: PhysicalKey) -> Self {
         Self {
             key,

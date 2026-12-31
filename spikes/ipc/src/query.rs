@@ -533,6 +533,39 @@ mod tests {
             );
             fill(&mut ui, &mut id);
             assert_eq!(ui.visible().unwrap().1.len(), 9);
+            let plain = Modifiers::default();
+            let down = 0x0002_0001;
+            let digit = Press::from_windows_key_down(0x31, down, plain, Some('1')).unwrap();
+            assert_eq!(ui.route_key(token, composing, digit), Route::Composition);
+            assert_eq!(
+                ui.route_key(token, selecting, digit),
+                Route::Candidate(Key::Digit(1))
+            );
+            let enter = Press::from_windows_key_down(0x0d, 0x001c_0001, plain, None).unwrap();
+            assert_eq!(
+                ui.route_key(token, selecting, enter),
+                Route::Candidate(Key::Confirm)
+            );
+            for flags in [0x401c_0001, 0x001c_0002] {
+                let repeated = Press::from_windows_key_down(0x0d, flags, plain, None).unwrap();
+                assert!(repeated.repeat);
+                assert_eq!(ui.route_key(token, selecting, repeated), Route::Host);
+            }
+            for flags in [0, 1, 0x801c_0001, 0x201c_0001] {
+                assert!(Press::from_windows_key_down(0x0d, flags, plain, None).is_none());
+            }
+            for vk in [0x61, 0xe5, 0xe7, 0x10, 0x70] {
+                assert!(Press::from_windows_key_down(vk, down, plain, Some('1')).is_none());
+            }
+            for translated in [None, Some('注'), Some('\n')] {
+                assert!(Press::from_windows_key_down(0x31, down, plain, translated).is_none());
+            }
+            assert!(Press::from_windows_key_down(0x0d, down, plain, Some('1')).is_none());
+            let control = Modifiers {
+                control: true,
+                ..plain
+            };
+            assert!(Press::from_windows_key_down(0x31, down, control, Some('1')).is_none());
             for digit in ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'] {
                 assert_eq!(
                     ui.route_key(token, composing, Press::plain(PhysicalKey::Text(digit))),
