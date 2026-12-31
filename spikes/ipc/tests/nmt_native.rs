@@ -181,7 +181,11 @@ fn native_worker_same_host_parity_and_reap() {
         let denied = service.request(
             || {
                 checks += 1;
-                if checks == 1 { context } else { revoked }
+                if checks == 1 {
+                    context
+                } else {
+                    revoked
+                }
             },
             direction,
             inputs[0],
@@ -196,13 +200,18 @@ fn native_worker_same_host_parity_and_reap() {
         for (index, source) in inputs.iter().take(2).enumerate() {
             let start = Instant::now();
             let deadline = start + Duration::from_secs(3);
-            let id = service.request(|| context, direction, source, deadline).unwrap();
+            let id = service
+                .request(|| context, direction, source, deadline)
+                .unwrap();
             assert_eq!(id, (index + 1) as u64);
             loop {
                 if let Some(response) = service.poll(|| context).unwrap() {
                     assert_eq!(response.identity().id, id);
                     assert_eq!(response.outcome(), Outcome::Translated);
-                    assert!(response.text() == expected[index], "service parity mismatch");
+                    assert!(
+                        response.text() == expected[index],
+                        "service parity mismatch"
+                    );
                     assert!(Instant::now() < deadline);
                     println!(
                         "NATIVE_SERVICE_LATENCY {direction_name} request={id} total_us={}",
@@ -214,6 +223,27 @@ fn native_worker_same_host_parity_and_reap() {
                 thread::sleep(Duration::from_millis(2));
             }
         }
+        // Revoke specifically between the warm request's initial snapshot
+        // and its send boundary; a valid existing worker must be retired.
+        let mut checks = 0;
+        let denied = service.request(
+            || {
+                checks += 1;
+                if checks == 1 {
+                    context
+                } else {
+                    revoked
+                }
+            },
+            direction,
+            inputs[0],
+            Instant::now() + Duration::from_secs(3),
+        );
+        assert!(matches!(
+            denied,
+            Err(ProcessError::Protocol(moxu_core::nmt::Error::Stale))
+        ));
+        assert_eq!(checks, 2);
         assert!(service.poll(|| revoked).is_err());
         assert_eq!(service.state(), State::Retiring);
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -222,6 +252,8 @@ fn native_worker_same_host_parity_and_reap() {
             thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(service.state(), State::Empty);
-        println!("NATIVE_SERVICE_PASS {direction_name} requests=2 cold=true revoked=true reaped=true");
+        println!(
+            "NATIVE_SERVICE_PASS {direction_name} requests=2 cold=true revoked=true reaped=true"
+        );
     }
 }

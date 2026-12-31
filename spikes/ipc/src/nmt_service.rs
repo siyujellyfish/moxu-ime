@@ -86,9 +86,15 @@ impl NmtService {
         self.owner.tick(host, now)?;
         authorize(host, direction, text, now, deadline)?;
         if self.owner.state() != State::Empty {
-            return self
-                .owner
-                .submit(host, direction, text, Instant::now(), deadline);
+            // Warm requests also need a fresh snapshot at the send boundary.
+            // Never dispatch text on the first snapshot after intervening work.
+            let current = snapshot();
+            let now = Instant::now();
+            if let Err(error) = recheck(host, current, deadline, now) {
+                self.owner.cancel()?;
+                return Err(error.into());
+            }
+            return self.owner.submit(current, direction, text, now, deadline);
         }
 
         let verified = VerifiedNmt::load(
@@ -213,7 +219,12 @@ mod tests {
         }
         for text in ["", "invalid\ntext", &"a".repeat(MAX_INPUT_BYTES + 1)] {
             assert!(matches!(
-                service.request(|| host(), direction, text, Instant::now() + MAX_REQUEST_TIME),
+                service.request(
+                    || host(),
+                    direction,
+                    text,
+                    Instant::now() + MAX_REQUEST_TIME
+                ),
                 Err(ProcessError::Protocol(Error::Invalid))
             ));
         }
