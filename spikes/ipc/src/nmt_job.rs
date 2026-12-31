@@ -36,7 +36,7 @@ use windows::Win32::{
         },
         Pipes::CreatePipe,
         Threading::{
-            CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess,
+            CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
             InitializeProcThreadAttributeList, OpenProcessToken, ResumeThread,
             UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
             CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, LPPROC_THREAD_ATTRIBUTE_LIST,
@@ -512,6 +512,17 @@ impl JobChild {
             WAIT_TIMEOUT => Ok(false),
             _ => Err(win(windows_core::Error::from_thread())),
         }
+    }
+
+    // Only report a natural exit if the process is already signaled.
+    // Never misidentify a supervisor-requested kill as the original crash.
+    pub(super) fn exit_code(&self) -> io::Result<Option<u32>> {
+        if !self.exited()? {
+            return Ok(None);
+        }
+        let mut code = 0;
+        unsafe { GetExitCodeProcess(handle(&self.process), &mut code) }.map_err(win)?;
+        Ok(Some(code))
     }
 
     pub(super) fn kill(&self) -> io::Result<()> {

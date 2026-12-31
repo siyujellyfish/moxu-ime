@@ -93,7 +93,8 @@ try {
     if (@($observations | Where-Object { $_ -ceq "NATIVE_SUPERVISOR_PASS $direction isolated=true" }).Count -ne 1 -or @($observations | Where-Object { $_ -ceq "NATIVE_WORKER_PASS $direction requests=40 reaped=true verified=true job=true" }).Count -ne 1) {
         throw 'Missing isolated native completion marker'
     }
-    "NATIVE_ISOLATION_PASS $direction requests=40"
+    if (@($observations | Where-Object { $_ -ceq "NATIVE_SERVICE_PASS $direction requests=2 cold=true revoked=true reaped=true" }).Count -ne 1) { throw 'Missing isolated service completion marker' }
+    "NATIVE_ISOLATION_PASS $direction requests=40 service_requests=2"
 } finally {
     $env:MOXU_NATIVE_EXE = $originalExe
     $env:MOXU_NATIVE_MODELS = $originalModels

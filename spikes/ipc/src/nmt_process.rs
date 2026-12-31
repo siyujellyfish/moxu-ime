@@ -243,14 +243,26 @@ impl Process {
         match self.child.exited() {
             Ok(false) => Ok(()),
             Ok(true) => {
+                let error = self.child_failure(closed());
                 self.retire()?;
-                Err(closed().into())
+                Err(error.into())
             }
             Err(error) => {
                 self.retire()?;
                 Err(error.into())
             }
         }
+    }
+
+    // Capture the already-observed exit status before requesting termination.
+    // No wait on a service tick, no child stderr or payload in this diagnostic.
+    fn child_failure(&self, error: io::Error) -> io::Error {
+        let status = self.child.exit_code().ok().flatten();
+        let detail = match status {
+            Some(code) => format!("NMT child exit=0x{code:08X}"),
+            None => "NMT child exit unknown before retirement".to_owned(),
+        };
+        io::Error::new(error.kind(), format!("{error}; {detail}"))
     }
 
     /// At most one bounded packet in flight. Pipe I/O runs only on the
@@ -320,6 +332,7 @@ impl Process {
                 }
             }
             Ok(Err(error)) => {
+                let error = self.child_failure(error);
                 self.retire()?;
                 Err(error.into())
             }

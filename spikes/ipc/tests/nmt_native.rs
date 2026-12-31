@@ -7,7 +7,11 @@ use moxu_core::{
     nmt::{Context, Outcome, Sensitivity},
     translation::Direction,
 };
-use moxu_ipc_spike::nmt_supervisor::{State, Supervisor};
+use moxu_ipc_spike::{
+    nmt_process::ProcessError,
+    nmt_service::{Installation, NmtService},
+    nmt_supervisor::{State, Supervisor},
+};
 use moxu_resources::{
     nmt::{RuntimePin, VerifiedNmt},
     parse_digest,
@@ -157,4 +161,67 @@ fn native_worker_same_host_parity_and_reap() {
         "NATIVE_WORKER_PASS {direction_name} requests={id} reaped=true verified=true job=true"
     );
     println!("NATIVE_SUPERVISOR_PASS {direction_name} isolated={isolated}");
+    if isolated {
+        // Sequential, after the original owner has fully reaped. Keep the
+        // same profile, runtime pins, and frozen same-host reference.
+        let mut service = NmtService::new(Installation {
+            runtime: runtime.to_owned(),
+            models: Path::new(&models).to_owned(),
+            executable: exe_pin,
+            library: dll_pin,
+            appcontainer_sid: required("MOXU_NATIVE_APPCONTAINER_SID"),
+        });
+        let revoked = Context {
+            sensitivity: Sensitivity::Sensitive,
+            ..context
+        };
+        let mut checks = 0;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        // Revoke after resource verification, before creating a child.
+        let denied = service.request(
+            || {
+                checks += 1;
+                if checks == 1 { context } else { revoked }
+            },
+            direction,
+            inputs[0],
+            deadline,
+        );
+        assert!(matches!(
+            denied,
+            Err(ProcessError::Protocol(moxu_core::nmt::Error::Stale))
+        ));
+        assert_eq!(checks, 2);
+        assert_eq!(service.state(), State::Empty);
+        for (index, source) in inputs.iter().take(2).enumerate() {
+            let start = Instant::now();
+            let deadline = start + Duration::from_secs(3);
+            let id = service.request(|| context, direction, source, deadline).unwrap();
+            assert_eq!(id, (index + 1) as u64);
+            loop {
+                if let Some(response) = service.poll(|| context).unwrap() {
+                    assert_eq!(response.identity().id, id);
+                    assert_eq!(response.outcome(), Outcome::Translated);
+                    assert!(response.text() == expected[index], "service parity mismatch");
+                    assert!(Instant::now() < deadline);
+                    println!(
+                        "NATIVE_SERVICE_LATENCY {direction_name} request={id} total_us={}",
+                        start.elapsed().as_micros()
+                    );
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+        assert!(service.poll(|| revoked).is_err());
+        assert_eq!(service.state(), State::Retiring);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !service.try_reap().unwrap() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(service.state(), State::Empty);
+        println!("NATIVE_SERVICE_PASS {direction_name} requests=2 cold=true revoked=true reaped=true");
+    }
 }

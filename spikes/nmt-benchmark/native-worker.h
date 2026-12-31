@@ -55,24 +55,26 @@ static bool valid_text(const std::string& s, size_t limit) {
     return visible;
 }
 
-// Reserve an independent duplicate of stdout for binary replies, and redirect
-// the ordinary CRT stdout descriptor to NUL before entering the engine.
-// The upstream DLL uses a separate CRT, so stderr is discarded by the parent;
-// quiet engine flags are still required. Unexpected bytes fail closed in Rust.
+// Reserve an independent duplicate of stdout for binary replies. Redirect
+// ordinary CRT stdout to the already inherited stderr sink. Do not open a
+// device by name inside an AppContainer. The parent owns the NUL handle.
+// The DLL uses a separate CRT; quiet flags and strict frame validation remain.
 struct FileClose {
     void operator()(FILE* f) const { if (f) std::fclose(f); }
 };
 
 static int serve(const char* config, unsigned char direction) {
-    if (_setmode(_fileno(stdin), _O_BINARY) == -1 ||
-        _setmode(_fileno(stdout), _O_BINARY) == -1) return 10;
+    if (_setmode(_fileno(stdin), _O_BINARY) == -1) return 20;
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1) return 21;
     int fd = _dup(_fileno(stdout));
-    if (fd < 0) return 10;
+    if (fd < 0) return 22;
     FILE* raw = _fdopen(fd, "wb");
-    if (!raw) { _close(fd); return 10; }
+    if (!raw) { _close(fd); return 23; }
     std::unique_ptr<FILE, FileClose> reply(raw);
-    FILE* discard = nullptr;
-    if (freopen_s(&discard, "NUL", "wb", stdout) != 0) return 10;
+    if (_dup2(_fileno(stderr), _fileno(stdout)) != 0) return 24;
+    HANDLE sink = GetStdHandle(STD_ERROR_HANDLE);
+    if (!sink || sink == INVALID_HANDLE_VALUE ||
+        !SetStdHandle(STD_OUTPUT_HANDLE, sink)) return 25;
     // The parent keeps authority. This child never accepts user paths or
     // launches another process; load only after a valid request arrives.
     std::unique_ptr<void, decltype(&translator_free)> model(nullptr, translator_free);
