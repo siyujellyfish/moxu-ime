@@ -1,0 +1,18 @@
+# P5 外部 Windows 11 驗收移交（2026-12-31）
+使用者決議：需要外部 Win11 執行的項目延後為 P5 最終驗收的一部分；其他阻斷繼續處理。此決議不豁免產品功能、安全、授權或 K01–K22，不代表現有 CI 通過。
+
+## P5.1 外部驗收待辦（全部 Pending）
+- 受控 Win11 x64 標準使用者：正式 TIP/TSF 註冊、啟用、解除及實際系統派發 key/focus callbacks，成功與拒絕路徑。
+- 真實宿主的組字、提交、取消、選字、焦點/文件切換、密碼與未知敏感欄位、無焦點候選窗，確認實際 Applied 才學習。實機安全未通過前不啟用正式 Key Sink。
+- 實際滑鼠、快捷鍵、混合 DPI、多螢幕、主題/高對比與可及性，依 UI V1.0。
+- 標準使用者安裝、更新、失敗回滾、ACL、備份還原、解除及重新登入等實機流程。
+- 原規格目標硬體完整 K01–K22、離線/穩定/效能及相容性。P5.2 維持 RC、資料/模型授權、簽章、雜湊、發布 Gate；P5.1 未通過不得發布。
+每項記錄確切 commit/產物雜湊、OS/硬體/宿主、步驟、預期及實際結果、證據與 PASS/FAIL/PENDING；修復後重驗受影響項。
+
+## 不延後的阻斷與處理方向
+- P3.2 52939759080 (39a761c): strict fmt/Clippy/workspace Debug/Release/doc 通過，TSF 合成文件、IPC/HWND、學習 fixture 通過，tsf_dll_smoke 為 sole required fixture failure。52937012776 確認 AdviseKeyEventSink 0x80070057；拒絕後 cleanup/unload 通過。未證實根因。先分離未註冊 DLL 的有效 ABI/生命週期/失敗清理測試與需正式 TSF 註冊的啟用路徑；保留可注入 sink-advice 成功/失敗測試及既有實際 TSF synthetic document regression。不能將任意 E_INVALIDARG 當成功、跳過 fixture、放寬 protected gate 或以假成功推進 baseline。若 CI 驗證契約需調整，先審查等價或更嚴格覆蓋，並保留外部真實派發測試。
+- P3.2 完成正式 key controller 與服務/IPC、宿主 lease authority、focus/privacy fail-closed、settings revoke、成功 receipt→SQLite、UI/鍵盤整合及異常復原；測試可以注入/合成但不可授權產品啟用。
+- P3.3 52940177999 (8a7a2b1): selected rustfmt failed before compile；使用該 run 的 canonical formatter output 修正 core/resources lexicon/translation 等四檔，再驗證受影響分區，不先推進 baseline。繼續 M7 字典、來源/授權、M8 隔離 worker/取消/崩潰及 M9 證據。原模型約 412 MB peak WS、約 399 MB 壓縮模型代理總量，不符合原目標；替代模型需雙向品質、RAM、容量、延遲、離線及權利實測，不把選型問題移交 P5。
+- P3.1 剩餘架構/品質與資源風險：owned FST 保留，persistent zero-copy mmap 仍未交付；先安全 backing、不可變資源及故障隔離、獨立比較，再決定採用。實際四模組合併資源、天雨路滑缺失、今 rank41、語料授權與保存仍須在相應可執行工作中處理；原 K 和發布 hold 保留。原 V1.0 ZIP 全量追溯仍未完成。
+- P4 可先完成安裝交易、安全路徑、更新失敗注入、回滾、備份、包裝與合成端對端；僅外部實際執行移交。
+仍使用兩個既有分支與原 PR 預算。此文件不改 CI 或 branch protection，不推進驗證基準，不開 PR 或發布。
