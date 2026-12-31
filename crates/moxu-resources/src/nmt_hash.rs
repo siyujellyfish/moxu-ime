@@ -1,7 +1,11 @@
 //! Bounded streaming SHA-256 using Windows CNG. No model-sized allocation.
 #![allow(unsafe_code)]
 use crate::{invalid, Digest};
-use std::{ffi::c_void, io::{self, Read}, ptr};
+use std::{
+    ffi::c_void,
+    io::{self, Read},
+    ptr,
+};
 
 type Handle = *mut c_void;
 const CHUNK: usize = 64 * 1024;
@@ -100,9 +104,15 @@ mod tests {
     fn chunks_match_independent_one_shot_and_reject_length_changes() {
         let data = vec![0x5a; CHUNK * 2 + 17];
         let expected = crate::sha256(&data).unwrap();
-        assert_eq!(exact(&mut data.as_slice(), data.len() as u64).unwrap(), expected);
+        assert_eq!(
+            exact(&mut data.as_slice(), data.len() as u64).unwrap(),
+            expected
+        );
         assert!(exact(&mut data.as_slice(), data.len() as u64 - 1).is_err());
         assert!(exact(&mut data.as_slice(), data.len() as u64 + 1).is_err());
-        assert_eq!(exact(&mut [].as_slice(), 0).unwrap(), crate::sha256(&[]).unwrap());
+        assert_eq!(
+            exact(&mut [].as_slice(), 0).unwrap(),
+            crate::sha256(&[]).unwrap()
+        );
     }
 }

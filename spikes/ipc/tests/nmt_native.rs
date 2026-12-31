@@ -8,7 +8,10 @@ use moxu_core::{
     translation::Direction,
 };
 use moxu_ipc_spike::nmt_process::Process;
-use moxu_resources::{nmt::{RuntimePin, VerifiedNmt}, parse_digest};
+use moxu_resources::{
+    nmt::{RuntimePin, VerifiedNmt},
+    parse_digest,
+};
 use std::{
     env, fs,
     path::Path,
@@ -76,7 +79,8 @@ fn native_worker_same_host_parity_and_reap() {
     let mut wrong = exe_pin;
     wrong.hash[0] ^= 1;
     assert!(VerifiedNmt::load(runtime, Path::new(&models), direction, wrong, dll_pin).is_err());
-    let verified = VerifiedNmt::load(runtime, Path::new(&models), direction, exe_pin, dll_pin).unwrap();
+    let verified =
+        VerifiedNmt::load(runtime, Path::new(&models), direction, exe_pin, dll_pin).unwrap();
     let mut process = Process::spawn_verified(verified, context).unwrap();
     let mut id = 0;
     for _ in 0..2 {
@@ -108,5 +112,7 @@ fn native_worker_same_host_parity_and_reap() {
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(5));
     }
-    println!("NATIVE_WORKER_PASS {direction_name} requests={id} reaped=true verified=true job=true");
+    println!(
+        "NATIVE_WORKER_PASS {direction_name} requests={id} reaped=true verified=true job=true"
+    );
 }

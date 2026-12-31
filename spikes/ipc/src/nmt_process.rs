@@ -86,10 +86,7 @@ pub struct Process {
 impl Process {
     /// Service-thread operation, not a key callback. Executable and arguments
     /// come only from trusted local configuration, not an NMT request.
-    pub fn spawn_verified(
-        verified: VerifiedNmt,
-        context: Context,
-    ) -> Result<Self, ProcessError> {
+    pub fn spawn_verified(verified: VerifiedNmt, context: Context) -> Result<Self, ProcessError> {
         let direction = verified.direction();
         let executable = verified.executable().to_owned();
         let config = verified.config().to_str().ok_or_else(invalid)?.to_owned();

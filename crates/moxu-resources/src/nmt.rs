@@ -81,7 +81,8 @@ fn local_path(path: &Path) -> bool {
     let mut parts = path.components();
     matches!(parts.next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
         && matches!(parts.next(), Some(Component::RootDir))
-        && parts.all(|p| matches!(p, Component::Normal(name) if !name.to_string_lossy().contains(':')))
+        && parts
+            .all(|p| matches!(p, Component::Normal(name) if !name.to_string_lossy().contains(':')))
 }
 
 fn directory(path: &Path) -> io::Result<File> {
@@ -255,7 +256,14 @@ mod tests {
         assert!(verify_file(&path, pin).is_err());
         std::fs::write(&path, b"short").unwrap();
         assert!(verify_file(&path, pin).is_err());
-        assert!(verify_file(&path, RuntimePin { bytes: MAX_FILE + 1, ..pin }).is_err());
+        assert!(verify_file(
+            &path,
+            RuntimePin {
+                bytes: MAX_FILE + 1,
+                ..pin
+            }
+        )
+        .is_err());
     }
 
     #[test]
@@ -281,7 +289,12 @@ mod tests {
                 assert!(asset.bytes <= MAX_FILE);
             }
         }
-        for path in ["relative", r"\\server\share", r"C:\one\..\two", r"C:\one:stream"] {
+        for path in [
+            "relative",
+            r"\\server\share",
+            r"C:\one\..\two",
+            r"C:\one:stream",
+        ] {
             assert!(!local_path(Path::new(path)));
         }
         assert!(local_path(Path::new(r"C:\Program Files\MoXu")));
