@@ -1,0 +1,251 @@
+{
+  "run": 52953597341,
+  "job": 163948955370,
+  "head": "4e7d345d88793a13628da7d35f0f5250b45614308f6f296e42189285a86fd880",
+  "corpus_sha256": "6541f5305be68e326fc12021ad6d4eec73af8150d4a4ff4069f9bed261108649",
+  "os": "Windows Server 2025 Datacenter 10.0.26100",
+  "cpu": "Intel Xeon Platinum 8573C, 2 cores / 4 logical CPUs",
+  "candidate_status": "built; initialization aborted before translation (batching slack)",
+  "candidate_archives": {
+    "zh_Hant_en": 36133333,
+    "en_zh_Hant": 35006641
+  },
+  "candidate_runtime": {
+    "dll_bytes": 22413824,
+    "fixture_exe_bytes": 1319936
+  },
+  "baseline": [
+    {
+      "direction": "zh-en",
+      "setup_us": 1483131,
+      "WARM_COUNT": 100,
+      "P50_US": 799904,
+      "P95_US": 1006587,
+      "P99_US": 1043381,
+      "exit": 0,
+      "peak_ws_bytes": 429576192,
+      "sampled_private_bytes": 670564352,
+      "samples": 3068,
+      "wall_ms": 96605,
+      "outputs": [
+        {
+          "id": 0,
+          "us": 571118,
+          "text": "Hello."
+        },
+        {
+          "id": 1,
+          "us": 760245,
+          "text": "It's a test."
+        },
+        {
+          "id": 2,
+          "us": 702618,
+          "text": "It's raining."
+        },
+        {
+          "id": 3,
+          "us": 704149,
+          "text": "Thanks for your help."
+        },
+        {
+          "id": 4,
+          "us": 637781,
+          "text": "Close the window."
+        },
+        {
+          "id": 5,
+          "us": 812987,
+          "text": "Please save the file on the desktop."
+        },
+        {
+          "id": 6,
+          "us": 691572,
+          "text": "Do not delete backup."
+        },
+        {
+          "id": 7,
+          "us": 891976,
+          "text": "The meeting was postponed until 3 p.m."
+        },
+        {
+          "id": 8,
+          "us": 856026,
+          "text": "Today's temperature is 18 degrees Celsius."
+        },
+        {
+          "id": 9,
+          "us": 815154,
+          "text": "I took a lift to Taipei Station."
+        },
+        {
+          "id": 10,
+          "us": 778839,
+          "text": "Please confirm the amount of $250."
+        },
+        {
+          "id": 11,
+          "us": 771508,
+          "text": "This account has no administrator privileges."
+        },
+        {
+          "id": 12,
+          "us": 875430,
+          "text": "The Internet is still accessible to input users."
+        },
+        {
+          "id": 13,
+          "us": 806253,
+          "text": "He did not agree to the change."
+        },
+        {
+          "id": 14,
+          "us": 803051,
+          "text": "Please download the data before restarting."
+        },
+        {
+          "id": 15,
+          "us": 1026672,
+          "text": "I need a ground table that doesn't contain peanuts."
+        },
+        {
+          "id": 16,
+          "us": 662579,
+          "text": "Please respond by Friday."
+        },
+        {
+          "id": 17,
+          "us": 800716,
+          "text": "The computer has 8 GB memory."
+        },
+        {
+          "id": 18,
+          "us": 945397,
+          "text": "If an error occurs, please keep the original file."
+        },
+        {
+          "id": 19,
+          "us": 1015059,
+          "text": "This is not a password. Do not record personal data."
+        }
+      ],
+      "diagnostic_chrf": 62.19513856212713
+    },
+    {
+      "direction": "en-zh",
+      "setup_us": 1458279,
+      "WARM_COUNT": 100,
+      "P50_US": 788251,
+      "P95_US": 992969,
+      "P99_US": 1028477,
+      "exit": 0,
+      "peak_ws_bytes": 428756992,
+      "sampled_private_bytes": 685862912,
+      "samples": 2995,
+      "wall_ms": 94308,
+      "outputs": [
+        {
+          "id": 0,
+          "us": 522468,
+          "text": "你好"
+        },
+        {
+          "id": 1,
+          "us": 588178,
+          "text": "這是考驗"
+        },
+        {
+          "id": 2,
+          "us": 747387,
+          "text": "路很滑,因為下雨"
+        },
+        {
+          "id": 3,
+          "us": 595485,
+          "text": "謝謝你的幫助"
+        },
+        {
+          "id": 4,
+          "us": 593271,
+          "text": "請關窗"
+        },
+        {
+          "id": 5,
+          "us": 802536,
+          "text": "請將檔案儲存到桌面 。"
+        },
+        {
+          "id": 6,
+          "us": 716002,
+          "text": "不要刪除備份 。"
+        },
+        {
+          "id": 7,
+          "us": 640957,
+          "text": "至下午3:00"
+        },
+        {
+          "id": 8,
+          "us": 843434,
+          "text": "今天的溫度是18摄氏度"
+        },
+        {
+          "id": 9,
+          "us": 842212,
+          "text": "我帶MRT去台北主站"
+        },
+        {
+          "id": 10,
+          "us": 763060,
+          "text": "請確認付款是250美元"
+        },
+        {
+          "id": 11,
+          "us": 849873,
+          "text": "此帳號沒有管理權限 。"
+        },
+        {
+          "id": 12,
+          "us": 995036,
+          "text": "輸入方法在網路斷線時仍然有效 。"
+        },
+        {
+          "id": 13,
+          "us": 738593,
+          "text": "他不同意這一修改。"
+        },
+        {
+          "id": 14,
+          "us": 869753,
+          "text": "請先下載資料,然後重新啟動。"
+        },
+        {
+          "id": 15,
+          "us": 814306,
+          "text": "我需要一頓沒有花生的晚餐"
+        },
+        {
+          "id": 16,
+          "us": 716552,
+          "text": "請在星期五前回覆"
+        },
+        {
+          "id": 17,
+          "us": 892091,
+          "text": "這台電腦有8GB的記憶力"
+        },
+        {
+          "id": 18,
+          "us": 964502,
+          "text": "發生錯誤時, 請保留原始檔案 。"
+        },
+        {
+          "id": 19,
+          "us": 877640,
+          "text": "這不是密碼; 不登入個人資料 。"
+        }
+      ],
+      "diagnostic_chrf": 35.23565771540097
+    }
+  ]
+}

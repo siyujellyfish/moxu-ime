@@ -37,6 +37,15 @@ foreach ($model in $pin.models) {
         $files[$file.role] = $file.filename
     }
     if ($files.Count -ne 4) { throw 'Missing model role' }
+    # BatchingPool reserves pivot slack: floor(maxLengthBreak * maxLengthFactor).
+    # Keep all other inference knobs fixed for the comparison.
+    $maxLengthBreak = 128
+    $maxLengthFactor = 2.0
+    $miniBatchWords = 256
+    if ($miniBatchWords -lt [Math]::Floor($maxLengthBreak * $maxLengthFactor)) {
+        throw 'Bergamot batching budget does not cover pivot slack'
+    }
+    Write-Output "BATCH_CONFIG $($model.direction) max_break=$maxLengthBreak factor=$maxLengthFactor batch_words=$miniBatchWords"
     $config = @"
 relative-paths: true
 models:
@@ -50,10 +59,10 @@ shortlist:
 beam-size: 1
 normalize: 1.0
 word-penalty: 0
-max-length-break: 128
-mini-batch-words: 128
+max-length-break: $maxLengthBreak
+mini-batch-words: $miniBatchWords
 workspace: 128
-max-length-factor: 2.0
+max-length-factor: $($maxLengthFactor.ToString("0.0", [Globalization.CultureInfo]::InvariantCulture))
 skip-cost: true
 cpu-threads: 0
 quiet: true
