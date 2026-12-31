@@ -32,6 +32,19 @@ fn invalid() -> io::Error {
     )
 }
 
+/// Distinguish a revoked settings binding from malformed wire data or
+/// a transport failure. Never include file contents or input in the error.
+#[derive(Debug)]
+pub struct SettingsRevoked;
+
+impl std::fmt::Display for SettingsRevoked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("settings binding revoked")
+    }
+}
+
+impl std::error::Error for SettingsRevoked {}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lease {
     pub session: u64,
@@ -198,14 +211,15 @@ impl Connection<'_> {
             return Err(invalid());
         }
         if let Some(binding) = &self.binding {
-            if Lease::from_settings(
+            let bound = Lease::from_settings(
                 binding,
                 current.session,
                 current.eligibility,
                 current.learning,
-            )? != current
-            {
-                return Err(invalid());
+            )
+            .map_err(|_| io::Error::new(io::ErrorKind::PermissionDenied, SettingsRevoked))?;
+            if bound != current {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, SettingsRevoked));
             }
         }
         Ok(())

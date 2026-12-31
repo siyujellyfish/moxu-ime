@@ -13,7 +13,7 @@ mod windows_service {
         server::{current_sid, AnyResult, Pipe},
     };
     use moxu_settings_spike::worker::ReloadWorker;
-    use moxu_learning_spike::service::{Lease, Runtime};
+    use moxu_learning_spike::service::{Lease, Runtime, SettingsRevoked};
     use moxu_resources::{
         parse_digest,
         unihan_catalog::{PinnedResource, WorkerBundle},
@@ -67,7 +67,7 @@ mod windows_service {
         )?)
     }
 
-    pub fn run() -> AnyResult<()> {
+    pub fn run() -> AnyResult<i32> {
         let args: Vec<OsString> = std::env::args_os().skip(1).take(10).collect();
         match args.as_slice() {
             [mode, catalog, words, symbols, context, registry]
@@ -89,7 +89,7 @@ mod windows_service {
                     "Development resources verified: generation={}",
                     runtime.generation()
                 );
-                Ok(())
+                Ok(0)
             }
             [mode, root, catalog, words, symbols, context, endpoint, peer]
                 if mode == "--disposable-fixture-pipe" =>
@@ -148,6 +148,16 @@ mod windows_service {
                 match result {
                     Err(error)
                         if error.downcast_ref::<io::Error>().is_some_and(|err| {
+                            err.get_ref().is_some_and(|source| source.is::<SettingsRevoked>())
+                        }) && binding.current().is_err() =>
+                    {
+                        // Dedicated disposable-fixture result: the transport
+                        // rejected its lease and the joined reload worker
+                        // left a different snapshot. Not a successful edit.
+                        Ok(2)
+                    }
+                    Err(error)
+                        if error.downcast_ref::<io::Error>().is_some_and(|err| {
                             matches!(
                                 err.kind(),
                                 io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
@@ -155,9 +165,9 @@ mod windows_service {
                         }) =>
                     {
                         // Disposable connection is over, never resume or replay.
-                        Ok(())
+                        Ok(0)
                     }
-                    result => result,
+                    result => result.map(|()| 0),
                 }
             }
             _ => {
@@ -169,10 +179,14 @@ mod windows_service {
 
 #[cfg(windows)]
 fn main() {
-    if windows_service::run().is_err() {
-        // No resource path, input, or payload in diagnostics.
-        eprintln!("MoXu service refused startup or closed after an error");
-        std::process::exit(1);
+    match windows_service::run() {
+        Ok(0) => {}
+        Ok(code) => std::process::exit(code),
+        Err(_) => {
+            // No resource path, input, or payload in diagnostics.
+            eprintln!("MoXu service refused startup or closed after an error");
+            std::process::exit(1);
+        }
     }
 }
 

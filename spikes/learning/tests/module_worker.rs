@@ -535,6 +535,54 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         .unwrap(),
     );
     assert_eq!(Receipt::accept(&response, 4, 3).unwrap(), Receipt::Recorded);
+
+    // Save through the actual settings writer in the parent process.
+    // Each probe is a fresh synthetic query, never a replay of a commit.
+    // Allow the independent polling worker to observe the atomic replacement,
+    // but require a specific revocation exit rather than accepting a timeout.
+    let previous = moxu_settings_spike::persistence::load(&root).unwrap().unwrap();
+    let next = moxu_settings_spike::Settings {
+        mode: moxu_settings_spike::Mode::English,
+        learning: false,
+        ..previous.clone()
+    };
+    moxu_settings_spike::persistence::save(&root, Some(&previous), &next).unwrap();
+    let end = Instant::now() + Duration::from_secs(2);
+    let mut request_id = 5;
+    'revoked: loop {
+        assert!(Instant::now() < end, "settings revocation deadline");
+        let scope = Scope {
+            stamp: moxu_core::snapshot::Stamp {
+                revision: revision(request_id),
+                ..scope.stamp
+            },
+            presentation: request_id,
+            ..scope
+        };
+        let begin = Begin {
+            scope,
+            mode: InputMode::Zhuyin,
+            raw: "i".into(),
+        };
+        let stamp = WorkerStamp { revision: request_id, ..stamp };
+        let worker = supervisor.worker_mut().unwrap();
+        worker.submit(stamp, begin.encode(request_id).unwrap(), end).unwrap();
+        loop {
+            match worker.poll(stamp) {
+                Ok(Some(frame)) => {
+                    assert_eq!(begin.accept(&frame, request_id).unwrap().rows[0].candidate.surface, "喔");
+                    break;
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(1)),
+                Err(error) => {
+                    assert_ne!(error.kind(), io::ErrorKind::TimedOut);
+                    break 'revoked;
+                }
+            }
+        }
+        request_id += 1;
+        std::thread::sleep(Duration::from_millis(10));
+    }
     supervisor.begin_shutdown(Duration::from_secs(5)).unwrap();
     assert!(supervisor.worker_mut().is_err());
     assert!(supervisor.poll_ready().is_err());
@@ -544,7 +592,7 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         }
         std::thread::sleep(Duration::from_millis(10));
     };
-    assert!(status.success());
+    assert_eq!(status.code(), Some(2), "service did not observe settings revocation");
     assert!(supervisor.poll_shutdown().is_err());
     drop(supervisor);
     // Registry lock released by the independent process.
