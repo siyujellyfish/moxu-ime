@@ -255,40 +255,78 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     let words_path = root.join("words");
     let symbols_path = root.join("symbols");
     let bundle = WorkerBundle {
-        catalog: PinnedResource { path: &root, digest: catalog },
-        words: PinnedResource { path: &words_path, digest: words },
-        symbols: PinnedResource { path: &symbols_path, digest: symbols },
-        context: PinnedResource { path: &context_path, digest: sha256(table.as_bytes()).unwrap() },
+        catalog: PinnedResource {
+            path: &root,
+            digest: catalog,
+        },
+        words: PinnedResource {
+            path: &words_path,
+            digest: words,
+        },
+        symbols: PinnedResource {
+            path: &symbols_path,
+            digest: symbols,
+        },
+        context: PinnedResource {
+            path: &context_path,
+            digest: sha256(table.as_bytes()).unwrap(),
+        },
         word_cost: 0,
         preload: Some(InputMode::Auto),
     };
     let database = root.join("learn.sqlite");
-    let mut runtime = Runtime::open(bundle, Registry::open(&path).unwrap(), Some(&database)).unwrap();
+    let mut runtime =
+        Runtime::open(bundle, Registry::open(&path).unwrap(), Some(&database)).unwrap();
     let generation = runtime.generation();
     let lease = Lease {
-        session: 4, settings_revision: 1, eligibility: Eligibility::Allowed,
-        mode: InputMode::Auto, learning: true,
+        session: 4,
+        settings_revision: 1,
+        eligibility: Eligibility::Allowed,
+        mode: InputMode::Auto,
+        learning: true,
     };
     let scope = Scope {
         session: lease.session,
-        stamp: moxu_core::snapshot::Stamp { generation, revision: revision(1) },
+        stamp: moxu_core::snapshot::Stamp {
+            generation,
+            revision: revision(1),
+        },
         presentation: 1,
     };
-    let begin = Begin { scope, mode: lease.mode, raw: "i".into() };
+    let begin = Begin {
+        scope,
+        mode: lease.mode,
+        raw: "i".into(),
+    };
     {
         let mut conn = runtime.connect(lease, &layout).unwrap();
-        let reply = conn.dispatch(&begin.encode(1).unwrap(), lease, 100).unwrap();
+        let reply = conn
+            .dispatch(&begin.encode(1).unwrap(), lease, 100)
+            .unwrap();
         let meta = begin.accept(&reply, 1).unwrap();
         assert!(meta.total > 1);
         // Existing aggregate counts survive reopening the verified bundle.
         assert_eq!(meta.rows[0].dictionary_id, target);
-        let page = Request { scope, offset: 0, limit: 9 };
+        let page = Request {
+            scope,
+            offset: 0,
+            limit: 9,
+        };
         conn.dispatch(&page.encode(2).unwrap(), lease, 100).unwrap();
-        conn.dispatch(&Choice { scope, index: 0 }.encode(3).unwrap(), lease, 100).unwrap();
+        conn.dispatch(&Choice { scope, index: 0 }.encode(3).unwrap(), lease, 100)
+            .unwrap();
         assert!(conn.pending_deadline().is_some());
-        let ack = Ack { selection_id: 3, outcome: Outcome::Applied };
-        let changed = Lease { settings_revision: 2, ..lease };
-        assert!(conn.dispatch(&ack.encode(4).unwrap(), changed, 100).is_err());
+        let ack = Ack {
+            selection_id: 3,
+            outcome: Outcome::Applied,
+        };
+        let changed = Lease {
+            settings_revision: 2,
+            ..lease
+        };
+        assert!(conn
+            .dispatch(&ack.encode(4).unwrap(), changed, 100)
+            .is_err());
         assert!(conn.pending_deadline().is_none());
         assert!(conn.dispatch(&ack.encode(5).unwrap(), lease, 100).is_err());
     }
@@ -299,49 +337,103 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         ..lease
     };
     assert!(runtime.connect(denied, &layout).is_err());
-    let lease = Lease { session: 5, settings_revision: 2, ..lease };
-    let scope = Scope { session: 5, ..scope };
+    let lease = Lease {
+        session: 5,
+        settings_revision: 2,
+        ..lease
+    };
+    let scope = Scope {
+        session: 5,
+        ..scope
+    };
     {
         let mut conn = runtime.connect(lease, &layout).unwrap();
         let begin = Begin { scope, ..begin };
-        conn.dispatch(&begin.encode(1).unwrap(), lease, 100).unwrap();
-        let page = Request { scope, offset: 0, limit: 9 };
+        conn.dispatch(&begin.encode(1).unwrap(), lease, 100)
+            .unwrap();
+        let page = Request {
+            scope,
+            offset: 0,
+            limit: 9,
+        };
         conn.dispatch(&page.encode(2).unwrap(), lease, 100).unwrap();
-        let receipt = conn.dispatch(&Choice { scope, index: 0 }.encode(3).unwrap(), lease, 100).unwrap();
+        let receipt = conn
+            .dispatch(&Choice { scope, index: 0 }.encode(3).unwrap(), lease, 100)
+            .unwrap();
         assert_eq!(Receipt::accept(&receipt, 3, 3).unwrap(), Receipt::Reserved);
-        let ack = Ack { selection_id: 3, outcome: Outcome::Applied };
+        let ack = Ack {
+            selection_id: 3,
+            outcome: Outcome::Applied,
+        };
         let receipt = conn.dispatch(&ack.encode(4).unwrap(), lease, 100).unwrap();
         assert_eq!(Receipt::accept(&receipt, 4, 3).unwrap(), Receipt::Recorded);
         assert!(conn.dispatch(&ack.encode(5).unwrap(), lease, 100).is_err());
     }
     assert!(runtime.connect(lease, &layout).is_err());
     // A disabled lease must not read or increment the learned count.
-    let disabled = Lease { session: 6, learning: false, ..lease };
-    let scope = Scope { session: 6, ..scope };
+    let disabled = Lease {
+        session: 6,
+        learning: false,
+        ..lease
+    };
+    let scope = Scope {
+        session: 6,
+        ..scope
+    };
     {
         let mut conn = runtime.connect(disabled, &layout).unwrap();
-        let begin = Begin { scope, mode: disabled.mode, raw: "i".into() };
-        let response = conn.dispatch(&begin.encode(1).unwrap(), disabled, 100).unwrap();
-        assert_eq!(begin.accept(&response, 1).unwrap().rows[0].candidate.surface, "一");
-        let page = Request { scope, offset: 0, limit: 9 };
-        let response = conn.dispatch(&page.encode(2).unwrap(), disabled, 100).unwrap();
+        let begin = Begin {
+            scope,
+            mode: disabled.mode,
+            raw: "i".into(),
+        };
+        let response = conn
+            .dispatch(&begin.encode(1).unwrap(), disabled, 100)
+            .unwrap();
+        assert_eq!(
+            begin.accept(&response, 1).unwrap().rows[0]
+                .candidate
+                .surface,
+            "一"
+        );
+        let page = Request {
+            scope,
+            offset: 0,
+            limit: 9,
+        };
+        let response = conn
+            .dispatch(&page.encode(2).unwrap(), disabled, 100)
+            .unwrap();
         let page = moxu_ipc_spike::query::snapshot_page::accept(&response, 2, page).unwrap();
-        let index = page.rows.iter().position(|row| row.dictionary_id == target).unwrap() as u32;
-        conn.dispatch(&Choice { scope, index }.encode(3).unwrap(), disabled, 100).unwrap();
-        let ack = Ack { selection_id: 3, outcome: Outcome::Applied };
-        conn.dispatch(&ack.encode(4).unwrap(), disabled, 100).unwrap();
+        let index = page
+            .rows
+            .iter()
+            .position(|row| row.dictionary_id == target)
+            .unwrap() as u32;
+        conn.dispatch(&Choice { scope, index }.encode(3).unwrap(), disabled, 100)
+            .unwrap();
+        let ack = Ack {
+            selection_id: 3,
+            outcome: Outcome::Applied,
+        };
+        conn.dispatch(&ack.encode(4).unwrap(), disabled, 100)
+            .unwrap();
     }
     drop(runtime);
     // Missing or unapproved module: no partial Runtime or new database.
     let absent = root.join("must-not-exist.sqlite");
     assert!(Runtime::open(
         WorkerBundle {
-            context: PinnedResource { digest: [0; 32], ..bundle.context },
+            context: PinnedResource {
+                digest: [0; 32],
+                ..bundle.context
+            },
             ..bundle
         },
         Registry::open(&path).unwrap(),
         Some(&absent),
-    ).is_err());
+    )
+    .is_err());
     assert!(!absent.exists());
     let mut no_learning = Runtime::open(bundle, Registry::open(&path).unwrap(), None).unwrap();
     assert!(no_learning.connect(lease, &layout).is_err());
@@ -349,9 +441,19 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     drop(no_learning);
     let db = Learning::open(&database).unwrap();
     let id = target.unwrap();
-    assert_eq!(db.score(true, Context::Allowed, moxu_learning_spike::CandidateId {
-        generation: id.generation.get(), id: id.row.get(),
-    }, 100).unwrap(), 3);
+    assert_eq!(
+        db.score(
+            true,
+            Context::Allowed,
+            moxu_learning_spike::CandidateId {
+                generation: id.generation.get(),
+                id: id.row.get(),
+            },
+            100
+        )
+        .unwrap(),
+        3
+    );
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -23,7 +23,10 @@ use moxu_resources::{
 use std::{collections::BTreeSet, io, num::NonZeroU32, path::Path, time::Instant};
 
 fn invalid() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "service policy or state invalid")
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "service policy or state invalid",
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,11 +82,7 @@ impl Runtime {
 
     /// Borrow exclusively for the lifetime of one authenticated lease.
     /// Dropping the connection discards all pending input and reservations.
-    pub fn connect(
-        &mut self,
-        lease: Lease,
-        layout: &ZhuyinLayout,
-    ) -> io::Result<Connection<'_>> {
+    pub fn connect(&mut self, lease: Lease, layout: &ZhuyinLayout) -> io::Result<Connection<'_>> {
         if !lease.allowed()
             || lease.session <= self.last_session
             || (lease.learning && self.learning.is_none())
@@ -172,12 +171,7 @@ impl Connection<'_> {
     /// Call only on the worker after obtaining a current trusted policy.
     /// No authorization comes from the frame. A changed lease permanently
     /// revokes this connection; no retries of a confirmation on error.
-    pub fn dispatch(
-        &mut self,
-        frame: &Frame,
-        current: Lease,
-        day: u32,
-    ) -> io::Result<Frame> {
+    pub fn dispatch(&mut self, frame: &Frame, current: Lease, day: u32) -> io::Result<Frame> {
         let result = self.dispatch_inner(frame, current, day);
         if result.is_err() {
             self.revoke();
@@ -185,12 +179,7 @@ impl Connection<'_> {
         result
     }
 
-    fn dispatch_inner(
-        &mut self,
-        frame: &Frame,
-        current: Lease,
-        day: u32,
-    ) -> io::Result<Frame> {
+    fn dispatch_inner(&mut self, frame: &Frame, current: Lease, day: u32) -> io::Result<Frame> {
         if self.closed || current != self.lease || !current.allowed() || day > MAX_DAY {
             return Err(invalid());
         }
@@ -236,7 +225,10 @@ impl Connection<'_> {
             return Err(invalid());
         }
         let Runtime {
-            worker, learning, high_water_day, ..
+            worker,
+            learning,
+            high_water_day,
+            ..
         } = &mut *self.runtime;
         let layout = &self.layout;
         self.session.dispatch(frame, current.eligibility, |query| {
@@ -249,23 +241,39 @@ impl Connection<'_> {
                 }
                 let db = learning.as_ref().ok_or_else(invalid)?;
                 let scores = db
-                    .scores(true, Context::Allowed, generation.get(), day, high_water_day)
+                    .scores(
+                        true,
+                        Context::Allowed,
+                        generation.get(),
+                        day,
+                        high_water_day,
+                    )
                     .map_err(|_| io::Error::other("learning scores failed"))?;
                 scores
                     .map(|scores| {
-                        scores.personalization(generation, *high_water_day)
+                        scores
+                            .personalization(generation, *high_water_day)
                             .map_err(|_| io::Error::other("learning weights failed"))
                     })
                     .transpose()
             };
-            Ok(worker.query_refined_personalized(
-                query.scope.stamp.revision,
-                &query.raw,
-                query.mode,
-                layout,
-                current.eligibility,
-                (WorkerRefinement { english: &english, model: &model, context: &context }, &mut provider),
-            )?.candidates)
+            Ok(worker
+                .query_refined_personalized(
+                    query.scope.stamp.revision,
+                    &query.raw,
+                    query.mode,
+                    layout,
+                    current.eligibility,
+                    (
+                        WorkerRefinement {
+                            english: &english,
+                            model: &model,
+                            context: &context,
+                        },
+                        &mut provider,
+                    ),
+                )?
+                .candidates)
         })
     }
 }
