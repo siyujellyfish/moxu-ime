@@ -1865,15 +1865,16 @@ mod probe {
             let before = data.borrow().text.clone();
             set_fixture_selection(context, tid, before.len() as i32, 0)?;
             let gate = SessionGate::default();
+            let controller = HostController::new(host, context.clone(), tid);
+            let stamp = SessionStamp {
+                connection: 2,
+                revision: 1,
+                generation: u64::from(generation.get()),
+            };
             let lease = gate
-                .publish(SessionStamp {
-                    connection: 2,
-                    revision: 1,
-                    generation: u64::from(generation.get()),
-                })
+                .publish_host(stamp, controller.revoker())
                 .ok_or_else(|| fail(E_UNEXPECTED))?;
             let deadline = Instant::now() + Duration::from_secs(2);
-            let controller = HostController::new(host, context.clone(), tid);
             let ctx = context.clone();
             let mgr = manager.clone();
             let initial_lease = lease.clone();
@@ -2273,10 +2274,14 @@ mod probe {
             assert!(controller.blocks_input());
             let preedit = data.borrow().text.clone();
             if scenario != 0 {
-                // Live snapshot deliberately unchanged. In one case only
-                // HostQuery revokes; in the other the owner also cancels.
+                // Live snapshot deliberately unchanged. The gate's
+                // revocation must itself reach the retained controller.
                 if scenario == 1 {
-                    controller.revoker().revoke();
+                    gate.invalidate();
+                    assert!(!lease.current());
+                    assert!(!controller.revoker().current());
+                    assert!(gate.publish_host(stamp, controller.revoker()).is_none());
+                    println!("Bound host gate revokes deferred edit and cannot revive old controller: PASS");
                 } else {
                     controller.revoke();
                     assert!(!controller.try_reap());

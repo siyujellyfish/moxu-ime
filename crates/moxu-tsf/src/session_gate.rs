@@ -1,5 +1,6 @@
 //! Apartment-local invalidation gate. Does not authorize input or own a document.
 //! All transition sources must invalidate before publishing a new selection.
+use crate::host_controller::Revoker;
 use std::{
     cell::Cell,
     rc::{Rc, Weak},
@@ -20,6 +21,16 @@ pub struct SessionStamp {
 struct Epoch {
     serial: Cell<u64>,
     active: Cell<Option<SessionStamp>>,
+    host: Cell<Option<Revoker>>,
+}
+
+impl Epoch {
+    fn invalidate(&self) {
+        self.active.set(None);
+        if let Some(host) = self.host.take() {
+            host.revoke();
+        }
+    }
 }
 
 /// Own on one TSF apartment. Dropping the owner invalidates every lease.
@@ -33,7 +44,7 @@ pub(crate) struct FocusInvalidator(Weak<Epoch>);
 impl FocusInvalidator {
     pub(crate) fn invalidate(&self) {
         if let Some(epoch) = self.0.upgrade() {
-            epoch.active.set(None);
+            epoch.invalidate();
         }
     }
 }
@@ -50,6 +61,7 @@ impl Default for SessionGate {
         Self(Rc::new(Epoch {
             serial: Cell::new(0),
             active: Cell::new(None),
+            host: Cell::new(None),
         }))
     }
 }
@@ -63,13 +75,29 @@ impl SessionGate {
     /// new epoch. Overflow fails permanently closed rather than wrapping.
     /// Call only after independent privacy and host eligibility checks.
     pub fn publish(&self, stamp: SessionStamp) -> Option<Lease> {
+        self.publish_inner(stamp, None)
+    }
+
+    /// Bind an independently authorized host owner to this epoch.
+    /// All existing gate invalidation sources revoke the same owner.
+    /// This never grants privacy, focus or settings permission and never
+    /// revives a retired controller. Use a fresh owner for a new epoch.
+    pub fn publish_host(&self, stamp: SessionStamp, host: Revoker) -> Option<Lease> {
+        self.publish_inner(stamp, Some(host))
+    }
+
+    fn publish_inner(&self, stamp: SessionStamp, host: Option<Revoker>) -> Option<Lease> {
         self.invalidate();
+        if host.as_ref().is_some_and(|host| !host.current()) {
+            return None;
+        }
         let serial = self.0.serial.get().checked_add(1)?;
         if stamp.connection == 0 || stamp.revision == 0 || stamp.generation == 0 {
             return None;
         }
         self.0.serial.set(serial);
         self.0.active.set(Some(stamp));
+        self.0.host.set(host);
         Some(Lease {
             epoch: Rc::downgrade(&self.0),
             serial,
@@ -80,7 +108,13 @@ impl SessionGate {
     /// Called on focus loss, context change, deactivation, composition end,
     /// resource reload, disconnect, or new input. Does not undo a running edit.
     pub fn invalidate(&self) {
-        self.0.active.set(None);
+        self.0.invalidate();
+    }
+}
+
+impl Drop for SessionGate {
+    fn drop(&mut self) {
+        self.invalidate();
     }
 }
 
@@ -98,7 +132,7 @@ impl Listener {
 
     fn revoke(&self) {
         if let Some(epoch) = self.epoch.upgrade() {
-            epoch.active.set(None);
+            epoch.invalidate();
         }
     }
 }
@@ -203,7 +237,7 @@ impl Lease {
     fn revoke(&self) {
         if let Some(epoch) = self.epoch.upgrade() {
             if epoch.serial.get() == self.serial {
-                epoch.active.set(None);
+                epoch.invalidate();
             }
         }
     }
