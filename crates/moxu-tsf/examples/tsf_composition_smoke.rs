@@ -1823,7 +1823,9 @@ mod probe {
             drop(sink);
             let (mut controller, live) = driver.into_controller()?;
             assert_eq!(live.revision.get(), 5);
-            println!("HostKeyDriver actual layout -> COM preview/down/up -> owned TSF preedit: PASS");
+            println!(
+                "HostKeyDriver actual layout -> COM preview/down/up -> owned TSF preedit: PASS"
+            );
             let (view, index) = loop {
                 controller.poll(live)?;
                 if let Some((view, rows)) = controller.visible(live)? {
@@ -1864,8 +1866,14 @@ mod probe {
                     ),
                 };
                 let route = Route::Candidate(moxu_ui_spike::navigation::Key::Digit(digit as u8));
-                assert_eq!(controller.test_down(live, context, event), Down::Offer(route));
-                assert_eq!(controller.test_down(live, context, event), Down::Offer(route));
+                assert_eq!(
+                    controller.test_down(live, context, event),
+                    Down::Offer(route)
+                );
+                assert_eq!(
+                    controller.test_down(live, context, event),
+                    Down::Offer(route)
+                );
                 assert_eq!(
                     controller.physical_down(live, context, event)?,
                     PhysicalDispatch::Candidate(Navigation::Reserving)

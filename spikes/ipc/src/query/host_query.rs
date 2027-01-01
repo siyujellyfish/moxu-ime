@@ -3,8 +3,8 @@
 //! must supply independently established live policy on every entry.
 use super::{
     host_keys::Policy,
-    key_policy::{self, Context as KeyContext, Press, Route},
     invalid,
+    key_policy::{self, Context as KeyContext, Press, Route},
     presentation::{Event, Presenter},
     settings_binding::Binding,
     snapshot_page::{Row, Scope},
@@ -213,8 +213,12 @@ impl HostQuery {
     /// allows the first input before a query revision has been published.
     pub fn key_authorized(&self, live: Live) -> bool {
         self.policy_current(live)
-            && self.revision.is_none_or(|revision| revision == live.revision)
-            && self.deadline.is_none_or(|deadline| Instant::now() < deadline)
+            && self
+                .revision
+                .is_none_or(|revision| revision == live.revision)
+            && self
+                .deadline
+                .is_none_or(|deadline| Instant::now() < deadline)
     }
 
     fn policy_current(&self, live: Live) -> bool {
@@ -228,7 +232,8 @@ impl HostQuery {
                 self.policy.session,
                 self.policy.generation,
             )
-            .ok() == Some(self.policy)
+            .ok()
+                == Some(self.policy)
     }
 
     /// Pure arbitration for the exact current presentation. A pending
