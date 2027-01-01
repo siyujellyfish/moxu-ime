@@ -35,8 +35,8 @@ mod probe {
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::{
         Foundation::{
-            E_INVALIDARG, E_NOTIMPL, E_POINTER, E_UNEXPECTED, HINSTANCE, HWND, LPARAM, POINT,
-            RECT, S_OK, WPARAM,
+            E_INVALIDARG, E_NOTIMPL, E_POINTER, E_UNEXPECTED, HINSTANCE, HWND, LPARAM, POINT, RECT,
+            S_OK, WPARAM,
         },
         System::Com::{
             CoCreateInstance, CoInitializeEx, CoUninitialize, IDataObject, CLSCTX_INPROC_SERVER,
@@ -1785,10 +1785,9 @@ mod probe {
     ) -> Result<()> {
         let diagnostic = driver.clone();
         edit_read(context, tid, move |cookie| {
-            println!(
-                "RETAINED_OWNED {stage}={:?}",
-                unsafe { diagnostic.fixture_owned_caret(cookie)? }
-            );
+            println!("RETAINED_OWNED {stage}={:?}", unsafe {
+                diagnostic.fixture_owned_caret(cookie)?
+            });
             Ok(())
         })
     }
