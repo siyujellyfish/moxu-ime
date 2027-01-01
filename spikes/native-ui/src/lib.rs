@@ -754,6 +754,20 @@ pub struct Popup {
 
 impl Popup {
     pub fn new() -> Result<Self> {
+        Self::create(None)
+    }
+
+    /// Use the actual application window as owner, never the foreground
+    /// window of another application. The caller retains that HWND on
+    /// this apartment until the popup is destroyed.
+    pub fn new_owned(owner: HWND) -> Result<Self> {
+        if owner.is_invalid() || !unsafe { IsWindow(Some(owner)) }.as_bool() {
+            return Err(fail());
+        }
+        Self::create(Some(owner))
+    }
+
+    fn create(owner: Option<HWND>) -> Result<Self> {
         unsafe {
             let _dpi = DpiContextGuard::enter()?;
             let module = HINSTANCE(GetModuleHandleW(None)?.0);
@@ -775,7 +789,7 @@ impl Popup {
                 24,
                 640,
                 120,
-                None,
+                owner,
                 None,
                 Some(module),
                 None,

@@ -35,20 +35,25 @@ mod probe {
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::{
         Foundation::{
-            E_INVALIDARG, E_NOTIMPL, E_POINTER, E_UNEXPECTED, HWND, LPARAM, POINT, RECT, S_OK,
-            WPARAM,
+            E_INVALIDARG, E_NOTIMPL, E_POINTER, E_UNEXPECTED, HINSTANCE, HWND, LPARAM, POINT,
+            RECT, S_OK, WPARAM,
         },
         System::Com::{
             CoCreateInstance, CoInitializeEx, CoUninitialize, IDataObject, CLSCTX_INPROC_SERVER,
             COINIT_APARTMENTTHREADED, FORMATETC,
         },
+        System::LibraryLoader::GetModuleHandleW,
         UI::{
             TextServices::*,
-            WindowsAndMessaging::{DispatchMessageW, TranslateMessage, MSG, PM_REMOVE, WM_QUIT},
+            WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, DispatchMessageW, GetForegroundWindow, ShowWindow,
+                TranslateMessage, MSG, PM_REMOVE, SW_SHOWNOACTIVATE, WINDOW_EX_STYLE, WM_QUIT,
+                WS_OVERLAPPEDWINDOW,
+            },
         },
     };
     use windows_core::{
-        implement, Error, IUnknown, Interface, Ref, Result, BOOL, GUID, HRESULT, PCWSTR, PWSTR,
+        implement, w, Error, IUnknown, Interface, Ref, Result, BOOL, GUID, HRESULT, PCWSTR, PWSTR,
     };
 
     fn fail(code: HRESULT) -> Error {
@@ -151,6 +156,7 @@ mod probe {
 
     #[implement(ITextStoreACP)]
     struct MemoryStore {
+        window: HWND,
         data: Rc<RefCell<Data>>,
         sink: RefCell<Option<ITextStoreACPSink>>,
         locked: Cell<u32>,
@@ -515,7 +521,7 @@ mod probe {
             unsupported()
         }
         fn GetWnd(&self, _: u32) -> Result<HWND> {
-            Ok(HWND::default())
+            Ok(self.window)
         }
     }
 
@@ -1771,6 +1777,22 @@ mod probe {
 
     // The real TSF document and shared C2/A1 controller, with a disposable
     // local service Session. The fixture alone grants absent scope metadata.
+    fn fixture_owned_stage(
+        context: &ITfContext,
+        tid: u32,
+        driver: &HostKeyDriver,
+        stage: &'static str,
+    ) -> Result<()> {
+        let diagnostic = driver.clone();
+        edit_read(context, tid, move |cookie| {
+            println!(
+                "RETAINED_OWNED {stage}={:?}",
+                unsafe { diagnostic.fixture_owned_caret(cookie)? }
+            );
+            Ok(())
+        })
+    }
+
     unsafe fn exercise_reserved_edit(
         manager: &ITfThreadMgr,
         context: &ITfContext,
@@ -1920,7 +1942,12 @@ mod probe {
                         .iter()
                         .position(|surface| surface == "命")
                         .ok_or_else(|| fail(E_UNEXPECTED))? as u32;
-                let mut popup = CandidatePopup::new(driver.clone())?;
+                let foreground = GetForegroundWindow();
+                let mut popup = if remote_only {
+                    CandidatePopup::new_owned(driver.clone(), context.GetActiveView()?.GetWnd()?)?
+                } else {
+                    CandidatePopup::new(driver.clone())?
+                };
                 let work = popup.fixture_work_area()?;
                 let anchor = RECT {
                     left: work.right - 1,
@@ -1950,6 +1977,9 @@ mod probe {
                 assert_eq!(rect.get(), Some(anchor));
                 assert!(popup.refresh(rect.get())?);
                 assert!(popup.visible());
+                if remote_only {
+                    fixture_owned_stage(context, tid, &driver, "shown")?;
+                }
                 let local = index - view.offset;
                 // Queue a click on the old geometry, then lose layout.
                 // Republishing must discard that queued mouse input.
@@ -1958,6 +1988,9 @@ mod probe {
                 assert!(!popup.visible());
                 assert!(popup.refresh(rect.get())?);
                 assert_eq!(popup.take_click()?, Navigation::Ignored);
+                if remote_only {
+                    fixture_owned_stage(context, tid, &driver, "republished")?;
+                }
                 assert!(popup.fixture_queue_click(local));
                 let pump: ITfMessagePump = manager.cast()?;
                 loop {
@@ -1986,17 +2019,13 @@ mod probe {
                 }
                 assert!(!popup.visible());
                 assert!(driver.visible()?.is_none());
-                drop(popup);
                 if remote_only {
-                    let diagnostic = driver.clone();
-                    edit_read(context, tid, move |cookie| {
-                        println!(
-                            "RETAINED_OWNED after_click={:?}",
-                            diagnostic.fixture_owned_caret(cookie)?
-                        );
-                        Ok(())
-                    })?;
+                    fixture_owned_stage(context, tid, &driver, "after_click_before_destroy")?;
+                    assert_eq!(GetForegroundWindow(), foreground);
                 }
+                // Retain the hidden, nonactivating HWND through the
+                // deferred edit and receipt. Destruction is not part of
+                // a candidate-selection transaction.
                 // The candidate HWND is gone, but the document geometry is
                 // still valid until the deferred edit has retired. Do not
                 // introduce an artificial layout loss during the write.
@@ -2042,6 +2071,7 @@ mod probe {
                         std::thread::sleep(Duration::from_millis(1));
                     }
                 }
+                drop(popup);
                 data.borrow_mut().layout_rect = None;
                 if !remote_only {
                     assert_eq!(reports.try_recv().unwrap(), selection::Outcome::Applied);
@@ -2273,6 +2303,7 @@ mod probe {
         // This fixture acts as the application, not the text service.
         let other_doc = manager.CreateDocumentMgr()?;
         let store: ITextStoreACP = MemoryStore {
+            window: HWND::default(),
             data: Rc::new(RefCell::new(Data::default())),
             sink: RefCell::new(None),
             locked: Cell::new(0),
@@ -2380,6 +2411,38 @@ mod probe {
             let tid = manager.Activate()?;
             let _thread = Thread(manager.clone());
             let doc = manager.CreateDocumentMgr()?;
+            // A fresh retained child models an application with a real
+            // top-level window. Do not activate another application or
+            // change system focus policy. The ordinary fixture remains
+            // unchanged and exercises the windowless synthetic store.
+            struct FixtureWindow(HWND);
+            impl Drop for FixtureWindow {
+                fn drop(&mut self) {
+                    if !self.0.is_invalid() {
+                        let _ = unsafe { DestroyWindow(self.0) };
+                    }
+                }
+            }
+            let window = FixtureWindow(if bridge.retained {
+                let hwnd = CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    w!("MoXu disposable TSF host"),
+                    WS_OVERLAPPEDWINDOW,
+                    32,
+                    32,
+                    480,
+                    200,
+                    None,
+                    None,
+                    Some(HINSTANCE(GetModuleHandleW(None)?.0)),
+                    None,
+                )?;
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                hwnd
+            } else {
+                HWND::default()
+            });
             let data = Rc::new(RefCell::new(Data {
                 text: "前".encode_utf16().collect(),
                 selection: TS_SELECTION_ACP {
@@ -2395,6 +2458,7 @@ mod probe {
             }));
             let deny_lock = Rc::new(Cell::new(false));
             let store: ITextStoreACP = MemoryStore {
+                window: window.0,
                 data: data.clone(),
                 sink: RefCell::new(None),
                 locked: Cell::new(0),
@@ -2430,7 +2494,8 @@ mod probe {
                     let actual: IUnknown = top.cast()?;
                     let expected: IUnknown = context.cast()?;
                     assert!(actual == expected);
-                    println!("RETAINED_FRESH_CONTEXT_READY drained={drained}");
+                    assert_eq!(context.GetActiveView()?.GetWnd()?, window.0);
+                    println!("RETAINED_FRESH_CONTEXT_READY drained={drained} owned_hwnd=true");
                     return exercise_reserved_edit(
                         &manager,
                         &context,

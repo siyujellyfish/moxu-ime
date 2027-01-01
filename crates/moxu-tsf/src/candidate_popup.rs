@@ -4,7 +4,7 @@
 use crate::{key_driver::HostKeyDriver, key_sink::KeyDriver, layout::validate_screen_rect};
 use moxu_ipc_spike::query::host_query::Navigation;
 use moxu_ui_spike::{navigation::View, system_theme::SystemTheme, Popup, Stamp};
-use windows::Win32::Foundation::{E_UNEXPECTED, RECT};
+use windows::Win32::Foundation::{E_UNEXPECTED, HWND, RECT};
 use windows_core::{Error, Result};
 
 fn failed() -> Error {
@@ -29,12 +29,22 @@ pub struct CandidatePopup {
 
 impl CandidatePopup {
     pub fn new(driver: HostKeyDriver) -> Result<Self> {
-        Ok(Self {
+        Ok(Self::with_popup(driver, Popup::new()?))
+    }
+
+    /// The caller must supply the independently verified original
+    /// application HWND and retain it for this popup's lifetime.
+    pub fn new_owned(driver: HostKeyDriver, owner: HWND) -> Result<Self> {
+        Ok(Self::with_popup(driver, Popup::new_owned(owner)?))
+    }
+
+    fn with_popup(driver: HostKeyDriver, popup: Popup) -> Self {
+        Self {
             driver,
-            popup: Popup::new()?,
+            popup,
             shown: None,
             last_request: 0,
-        })
+        }
     }
 
     pub fn hide(&mut self) {
