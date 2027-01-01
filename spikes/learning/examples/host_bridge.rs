@@ -231,14 +231,9 @@ fn runtime_bridge(
     );
     // Real Runtime owns the verified bundle, session, reservation and
     // SQLite. Constant policy here is exclusively for this synthetic store.
-    let result = runtime.serve_pipe_bound(
-        pipe,
-        child.0.id(),
-        lease,
-        &binding,
-        &layout,
-        || Ok((lease, 100)),
-    );
+    let result = runtime.serve_pipe_bound(pipe, child.0.id(), lease, &binding, &layout, || {
+        Ok((lease, 100))
+    });
     let error = result.expect_err("fixture must close its connection");
     assert!(error.downcast_ref::<io::Error>().is_some_and(|error| {
         matches!(
@@ -255,7 +250,9 @@ fn runtime_bridge(
             .map_err(|_| "runtime fixture score")?,
         1
     );
-    println!("Retained COM/HWND -> verified Runtime -> service-owned SQLite stable row count 1: PASS");
+    println!(
+        "Retained COM/HWND -> verified Runtime -> service-owned SQLite stable row count 1: PASS"
+    );
     Ok(())
 }
 
