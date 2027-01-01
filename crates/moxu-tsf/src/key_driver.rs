@@ -345,6 +345,16 @@ impl HostKeyDriver {
         result
     }
 
+    /// Diagnostic status for the disposable integration fixture. No text,
+    /// cookie, grant or authority leaves the controller.
+    #[doc(hidden)]
+    pub fn fixture_edit_status(&self) -> Option<(crate::async_edit::EditStatus, bool)> {
+        let taken = self.take()?;
+        let state = taken.state.as_ref()?;
+        let ticket = state.host.ticket()?;
+        Some((ticket.status(), ticket.retired()))
+    }
+
     /// Transfer back to the detached fixture/event-loop owner only once
     /// every sink/driver clone is gone. Does not undo a document mutation
     /// or reauthorize a revoked owner. Raw/phase are not transferred;

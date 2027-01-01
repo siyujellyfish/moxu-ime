@@ -1831,6 +1831,8 @@ mod probe {
             let ctx = context.clone();
             let mgr = manager.clone();
             let initial_lease = lease.clone();
+            let authority_checks = Rc::new(Cell::new(0u32));
+            let checked = authority_checks.clone();
             let driver = HostKeyDriver::new(
                 controller,
                 context.clone(),
@@ -1846,6 +1848,7 @@ mod probe {
                     // Fixture-only independent authority for its own store.
                     // Real application admission cannot use missing metadata.
                     if let Some(cookie) = cookie {
+                        checked.set(checked.get().saturating_add(1));
                         let at = caret_range(&ctx, cookie)?;
                         if inspect(&ctx, &at, cookie) == ScopeHint::Restricted {
                             current.eligibility = Eligibility::Sensitive;
@@ -1952,12 +1955,29 @@ mod probe {
                 assert!(!popup.visible());
                 assert!(driver.visible()?.is_none());
                 drop(popup);
-                data.borrow_mut().layout_rect = None;
+                // The candidate HWND is gone, but the document geometry is
+                // still valid until the deferred edit has retired. Do not
+                // introduce an artificial layout loss during the write.
+                let before_edit_checks = authority_checks.get();
+                let mut last_status = None;
                 loop {
+                    let status = driver.fixture_edit_status();
+                    if remote_only && status.is_some() && status != last_status {
+                        println!(
+                            "RETAINED_EDIT_STATUS {:?} authority_checks={}",
+                            status,
+                            authority_checks.get().saturating_sub(before_edit_checks)
+                        );
+                        last_status = status;
+                    }
                     match driver.tick()? {
                         SelectionProgress::Recorded(HostOutcome::Applied) => break,
                         SelectionProgress::Waiting => {}
-                        _ => return Err(fail(E_UNEXPECTED)),
+                        SelectionProgress::Recorded(outcome) => {
+                            eprintln!("RETAINED_EDIT_REJECTED {outcome:?}");
+                            return Err(fail(E_UNEXPECTED));
+                        }
+                        SelectionProgress::Retired => return Err(fail(E_UNEXPECTED)),
                     }
                     assert!(Instant::now() < deadline);
                     let mut msg = MSG::default();
@@ -1980,6 +2000,7 @@ mod probe {
                         std::thread::sleep(Duration::from_millis(1));
                     }
                 }
+                data.borrow_mut().layout_rect = None;
                 if !remote_only {
                     assert_eq!(reports.try_recv().unwrap(), selection::Outcome::Applied);
                 }
@@ -2346,6 +2367,21 @@ mod probe {
             let result = (|| -> Result<()> {
                 if bridge.retained {
                     manager.SetFocus(&doc)?;
+                    // Initialize the fresh synthetic context exactly as
+                    // in the ordinary regression path. No privacy bypass
+                    // is granted to an actual application.
+                    let cm: ITfCompartmentMgr = context.cast()?;
+                    cm.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)?
+                        .SetValue(tid, &VARIANT::from(0i32))?;
+                    let ctx = context.clone();
+                    edit_read(&context, tid, move |cookie| {
+                        let at = caret_range(&ctx, cookie)?;
+                        if inspect(&ctx, &at, cookie) != ScopeHint::Unknown {
+                            return Err(fail(E_UNEXPECTED));
+                        }
+                        Ok(())
+                    })?;
+                    println!("RETAINED_FRESH_CONTEXT_READY");
                     return exercise_reserved_edit(
                         &manager,
                         &context,

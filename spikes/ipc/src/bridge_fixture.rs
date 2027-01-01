@@ -204,14 +204,14 @@ pub fn run_retained(
     assert_eq!(request.request_id, 4);
     let ack = selection::Ack::decode(&request)?;
     assert_eq!(ack.selection_id, 3);
-    assert_eq!(ack.outcome, selection::Outcome::Applied);
+    println!("RETAINED_ACK outcome={:?}", ack.outcome);
     let (recorded, event) = session.control(&request, Eligibility::Allowed)?;
     assert_eq!(
         selection::Receipt::accept(&recorded, 4, 3)?,
         selection::Receipt::Recorded
     );
     let confirmed = event.ok_or("missing retained confirmation")?;
-    assert_eq!(confirmed.outcome, selection::Outcome::Applied);
+    assert_eq!(confirmed.outcome, ack.outcome);
     assert_eq!(confirmed.reservation.stamp(), begin.scope.stamp);
     assert_eq!(confirmed.reservation.item().candidate().surface, "命");
     assert!(confirmed.reservation.item().dictionary_id().is_some());
@@ -230,7 +230,13 @@ pub fn run_retained(
         error.kind(),
         std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::UnexpectedEof
     ));
-    assert!(child.0.wait()?.success());
+    // Let a truthful NotApplied/Indeterminate receipt finish and allow
+    // the child's terminal diagnostic to reach CI. Never learn or mark
+    // success from a failed outcome, even if the child exits cleanly.
+    let status = child.0.wait()?;
+    if confirmed.outcome != selection::Outcome::Applied || !status.success() {
+        return Err("retained fixture did not complete an applied edit".into());
+    }
     confirm(confirmed)?;
     println!("Verified retained COM/HWND child and authenticated Q2/P2/C2/A1 receipt: PASS");
     Ok(())
