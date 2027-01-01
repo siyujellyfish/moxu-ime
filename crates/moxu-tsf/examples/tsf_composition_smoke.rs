@@ -16,8 +16,9 @@ mod probe {
     use moxu_tsf::{
         async_edit::{EditStatus, EditTicket},
         composition::{apply_owned, caret_range, Composition, EditIntent},
-        host_controller::{HostController, PhysicalDispatch, PhysicalEvent, PreeditResult},
+        host_controller::{HostController, PhysicalDispatch, PhysicalEvent},
         host_edit::{HostEdit, HostOutcome, HostReceipt},
+        key_driver::HostKeyDriver,
         key_sink::{detached_sink, KeyDriver},
         layout::caret_screen_rect,
         privacy::{inspect, ScopeHint},
@@ -1733,7 +1734,7 @@ mod probe {
             let generation = NonZeroU32::new(7).unwrap();
             let binding = wire(Binding::capture(Arc::new(Store::default())))?;
             let policy = wire(Policy::from_settings(&binding, 1, 2, 7))?;
-            let live = Live {
+            let initial = Live {
                 policy,
                 revision: NonZeroU64::new(1).unwrap(),
                 focused: true,
@@ -1772,31 +1773,57 @@ mod probe {
                 })
                 .ok_or_else(|| fail(E_UNEXPECTED))?;
             let deadline = Instant::now() + Duration::from_secs(2);
-            let owner = Rc::new(Cell::new(Some(HostController::new(
-                host,
-                context.clone(),
-                tid,
-            ))));
-            let saved = owner.clone();
+            let controller = HostController::new(host, context.clone(), tid);
             let ctx = context.clone();
             let mgr = manager.clone();
             let initial_lease = lease.clone();
-            edit(context, tid, move |cookie| {
-                let mut controller = saved.take().ok_or_else(|| fail(E_UNEXPECTED))?;
-                let result = controller.preedit(live, cookie, "ming", deadline, || {
-                    let mut current = live;
+            let driver = HostKeyDriver::new(
+                controller,
+                context.clone(),
+                tid,
+                initial,
+                moxu_core::phonetic::ZhuyinLayout::default(),
+                move |revision, cookie| {
+                    let mut current = Live {
+                        revision,
+                        ..initial
+                    };
                     current.focused = initial_lease.focused(&mgr, &ctx)?;
-                    let at = caret_range(&ctx, cookie)?;
-                    if inspect(&ctx, &at, cookie) == ScopeHint::Restricted {
-                        current.eligibility = Eligibility::Sensitive;
+                    // Fixture-only independent authority for its own store.
+                    // Real application admission cannot use missing metadata.
+                    if let Some(cookie) = cookie {
+                        let at = caret_range(&ctx, cookie)?;
+                        if inspect(&ctx, &at, cookie) == ScopeHint::Restricted {
+                            current.eligibility = Eligibility::Sensitive;
+                        }
                     }
                     Ok(current)
-                });
-                saved.set(Some(controller));
-                assert_eq!(result?, PreeditResult::Applied);
-                Ok(())
-            })?;
-            let mut controller = owner.take().ok_or_else(|| fail(E_UNEXPECTED))?;
+                },
+            );
+            let sink = detached_sink(driver.clone());
+            // Actual current Windows layout decoding, no keyboard injection
+            // or layout switching. Require the known CI fixture input.
+            for (vk, scan) in [(0x4d, 0x32), (0x49, 0x17), (0x4e, 0x31), (0x47, 0x22)] {
+                let w = WPARAM(vk);
+                let flags = (scan << 16) | 1;
+                let l = LPARAM(flags);
+                let before_key = data.borrow().text.clone();
+                assert!(sink.OnTestKeyDown(context, w, l)?.as_bool());
+                assert!(sink.OnTestKeyDown(context, w, l)?.as_bool());
+                assert_eq!(data.borrow().text, before_key);
+                assert!(sink.OnKeyDown(context, w, l)?.as_bool());
+                let up = LPARAM((flags as u32 | 0xc000_0000) as isize);
+                assert!(sink.OnTestKeyUp(context, w, up)?.as_bool());
+                assert!(sink.OnKeyUp(context, w, up)?.as_bool());
+                assert!(!sink.OnKeyUp(context, w, up)?.as_bool());
+            }
+            let mut expected_preedit = before.clone();
+            expected_preedit.extend("ming".encode_utf16());
+            assert_eq!(data.borrow().text, expected_preedit);
+            drop(sink);
+            let (mut controller, live) = driver.into_controller()?;
+            assert_eq!(live.revision.get(), 5);
+            println!("HostKeyDriver actual layout -> COM preview/down/up -> owned TSF preedit: PASS");
             let (view, index) = loop {
                 controller.poll(live)?;
                 if let Some((view, rows)) = controller.visible(live)? {

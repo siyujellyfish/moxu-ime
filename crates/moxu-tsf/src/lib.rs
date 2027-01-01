@@ -10,6 +10,8 @@ pub mod host_controller;
 #[cfg(windows)]
 pub mod host_edit;
 #[cfg(windows)]
+pub mod key_driver;
+#[cfg(windows)]
 pub mod key_sink;
 #[cfg(windows)]
 pub mod layout;

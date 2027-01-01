@@ -14,7 +14,6 @@ windows-core = "=0.62.2"
 moxu-ipc-spike = { path = "../../spikes/ipc" }
 moxu-ui-spike = { path = "../../spikes/native-ui" }
 
-[dev-dependencies]
 moxu-core = { path = "../moxu-core" }
 
 [target.'cfg(windows)'.dev-dependencies]
