@@ -109,7 +109,8 @@ impl EditPermit {
                 self.policy.session,
                 self.policy.generation,
             )
-            .ok() == Some(self.policy);
+            .ok()
+                == Some(self.policy);
         if !allowed {
             self.alive.set(false);
         }

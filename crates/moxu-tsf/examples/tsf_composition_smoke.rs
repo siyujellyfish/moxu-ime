@@ -1831,7 +1831,10 @@ mod probe {
                 // Live snapshot is deliberately unchanged: the independent
                 // connection revoke must itself invalidate the queued grant.
                 host.revoke();
-                assert_eq!(await_fixture_edit(manager, pending.ticket())?, EditStatus::Skipped);
+                assert_eq!(
+                    await_fixture_edit(manager, pending.ticket())?,
+                    EditStatus::Skipped
+                );
                 assert!(pending.poll(&mut host, live).is_err());
                 assert_eq!(data.borrow().text, preedit);
                 assert!(reports.try_recv().is_err());
@@ -1842,7 +1845,10 @@ mod probe {
                 })?;
                 assert_eq!(data.borrow().text, before);
             } else {
-                assert_eq!(await_fixture_edit(manager, pending.ticket())?, EditStatus::Applied);
+                assert_eq!(
+                    await_fixture_edit(manager, pending.ticket())?,
+                    EditStatus::Applied
+                );
                 assert_eq!(pending.poll(&mut host, live)?, Some(HostOutcome::Applied));
                 assert!(pending.poll(&mut host, live)?.is_none());
                 loop {
