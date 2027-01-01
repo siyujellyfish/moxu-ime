@@ -1,17 +1,20 @@
 //! Host-side nonblocking Q2/P2 orchestration for an authenticated connection.
-//! No OS calls, document edits, selection reservation, or learning. The owner
+//! No OS calls, document edits or learning. The owner
 //! must supply independently established live policy on every entry.
 use super::{
     host_keys::Policy,
     invalid,
-    presentation::Presenter,
+    presentation::{Event, Presenter},
     settings_binding::Binding,
     snapshot_page::{Row, Scope},
-    snapshot_service::Begin,
+    snapshot_service::{Begin, Choice},
 };
-use crate::worker::{Stamp as WorkerStamp, Worker};
+use crate::{
+    selection::{Ack, Outcome, Receipt},
+    worker::{Stamp as WorkerStamp, Worker},
+};
 use moxu_core::{input::Eligibility, snapshot::Stamp};
-use moxu_ui_spike::navigation::{Presentation, View};
+use moxu_ui_spike::navigation::{Key, Presentation, View};
 use std::{
     io,
     num::{NonZeroU32, NonZeroU64},
@@ -27,17 +30,77 @@ pub struct Live {
 }
 
 enum Flight {
-    Begin { id: u64, begin: Begin },
-    Page { revision: NonZeroU64 },
+    Begin {
+        id: u64,
+        begin: Begin,
+    },
+    Page {
+        revision: NonZeroU64,
+    },
+    Reserve {
+        revision: NonZeroU64,
+        id: u64,
+    },
+    Receipt {
+        revision: NonZeroU64,
+        id: u64,
+        selection_id: u64,
+    },
 }
 
 impl Flight {
     fn revision(&self) -> NonZeroU64 {
         match self {
             Self::Begin { begin, .. } => begin.scope.stamp.revision,
-            Self::Page { revision } => *revision,
+            Self::Page { revision }
+            | Self::Reserve { revision, .. }
+            | Self::Receipt { revision, .. } => *revision,
         }
     }
+}
+
+/// Local navigation results. None of these is authorization to write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Navigation {
+    Ignored,
+    Changed,
+    Loading,
+    Reserving,
+    Cancel,
+}
+
+/// One-shot host edit intent after service reservation. The caller must
+/// independently revalidate the focus/context/owned range and actual edit
+/// outcome. Keep the original composition revision until A1 completes.
+#[must_use]
+pub struct EditGrant {
+    policy: Policy,
+    revision: NonZeroU64,
+    id: u64,
+    deadline: Instant,
+    row: Row,
+}
+
+impl EditGrant {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn surface(&self) -> &str {
+        &self.row.candidate.surface
+    }
+
+    pub fn deadline(&self) -> Instant {
+        self.deadline
+    }
+}
+
+struct PendingSelection {
+    id: u64,
+    revision: NonZeroU64,
+    deadline: Instant,
+    row: Option<Row>,
+    reserved: bool,
 }
 
 /// Own one worker and one focus epoch. Session is the transport connection
@@ -52,6 +115,9 @@ pub struct HostQuery {
     queued: Option<Begin>,
     flight: Option<Flight>,
     presenter: Option<Presenter>,
+    emitted: Option<View>,
+    selection: Option<PendingSelection>,
+    recorded: Option<u64>,
     last_id: u64,
     deadline: Option<Instant>,
     closed: bool,
@@ -75,6 +141,9 @@ impl HostQuery {
             queued: None,
             flight: None,
             presenter: None,
+            emitted: None,
+            selection: None,
+            recorded: None,
             last_id: 0,
             deadline: None,
             closed: false,
@@ -103,7 +172,11 @@ impl HostQuery {
 
     fn current(&mut self, live: Live) -> io::Result<()> {
         self.check(live)?;
-        if self.revision != Some(live.revision) {
+        if self.revision != Some(live.revision)
+            || self
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+        {
             self.revoke();
             return Err(invalid());
         }
@@ -138,7 +211,8 @@ impl HostQuery {
     fn update_inner(&mut self, live: Live, raw: &str, deadline: Instant) -> io::Result<()> {
         self.check(live)?;
         let now = Instant::now();
-        if self.revision.is_some_and(|old| old >= live.revision)
+        if self.selection.is_some()
+            || self.revision.is_some_and(|old| old >= live.revision)
             || deadline <= now
             || deadline.duration_since(now) > Duration::from_secs(3)
             || (!raw.is_empty() && !super::valid_raw(raw))
@@ -147,6 +221,8 @@ impl HostQuery {
         }
         self.revision = Some(live.revision);
         self.presenter = None;
+        self.emitted = None;
+        self.recorded = None;
         self.deadline = Some(deadline);
         self.queued = (!raw.is_empty()).then(|| Begin {
             scope: Scope {
@@ -177,12 +253,6 @@ impl HostQuery {
 
     fn poll_inner(&mut self, live: Live) -> io::Result<bool> {
         self.current(live)?;
-        if self
-            .deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            return Err(invalid());
-        }
         if let Some(flight) = &self.flight {
             let revision = flight.revision();
             let stamp = self.stamp(revision);
@@ -217,16 +287,49 @@ impl HostQuery {
                     Flight::Page { .. } => {
                         let presenter = self.presenter.as_mut().ok_or_else(invalid)?;
                         if presenter.accept(&frame)? {
+                            self.emitted = Some(presenter.view());
                             self.current(live)?;
                             self.deadline = None;
                             return Ok(true);
                         }
                     }
+                    Flight::Reserve { id, .. } => {
+                        let pending = self.selection.as_mut().ok_or_else(invalid)?;
+                        if pending.id != id
+                            || pending.reserved
+                            || Receipt::accept(&frame, id, id)? != Receipt::Reserved
+                        {
+                            return Err(invalid());
+                        }
+                        pending.reserved = true;
+                        self.current(live)?;
+                        return Ok(false);
+                    }
+                    Flight::Receipt {
+                        id, selection_id, ..
+                    } => {
+                        let pending = self.selection.take().ok_or_else(invalid)?;
+                        if pending.id != selection_id
+                            || pending.reserved
+                            || pending.row.is_some()
+                            || Receipt::accept(&frame, id, selection_id)? != Receipt::Recorded
+                        {
+                            return Err(invalid());
+                        }
+                        self.current(live)?;
+                        self.deadline = None;
+                        self.recorded = Some(selection_id);
+                        return Ok(false);
+                    }
                 }
             }
         }
-        // Check again before sending newly queued raw text.
+        // No query or page can run while a reservation or edit is open.
         self.current(live)?;
+        if self.selection.is_some() {
+            return Ok(false);
+        }
+        // Check again before sending newly queued raw text.
         let deadline = self.deadline;
         let stamp = self.stamp(live.revision);
         if let Some(begin) = self.queued.take() {
@@ -249,8 +352,207 @@ impl HostQuery {
         Ok(false)
     }
 
+    /// Only process semantic navigation after independent keyboard
+    /// arbitration. No new navigation while a page or selection is pending.
+    pub fn key(&mut self, live: Live, token: Presentation, key: Key) -> io::Result<Navigation> {
+        let result = (|| {
+            self.current(live)?;
+            if self.flight.is_some() || self.selection.is_some() {
+                return Ok(Navigation::Ignored);
+            }
+            let Some(presenter) = self.presenter.as_mut() else {
+                return Ok(Navigation::Ignored);
+            };
+            let event = presenter.key(token, key)?;
+            self.event(live, event)
+        })();
+        if result.is_err() {
+            self.revoke();
+        }
+        result
+    }
+
+    pub fn mouse_down(&mut self, live: Live, token: Presentation, index: u32) -> io::Result<bool> {
+        self.current(live)?;
+        if self.flight.is_some() || self.selection.is_some() {
+            return Ok(false);
+        }
+        Ok(self
+            .presenter
+            .as_mut()
+            .is_some_and(|presenter| presenter.mouse_down(token, index)))
+    }
+
+    pub fn mouse_up(
+        &mut self,
+        live: Live,
+        token: Presentation,
+        index: u32,
+    ) -> io::Result<Navigation> {
+        let result = (|| {
+            self.current(live)?;
+            if self.flight.is_some() || self.selection.is_some() {
+                return Ok(Navigation::Ignored);
+            }
+            let Some(presenter) = self.presenter.as_mut() else {
+                return Ok(Navigation::Ignored);
+            };
+            let event = presenter.mouse_up(token, index)?;
+            self.event(live, event)
+        })();
+        if result.is_err() {
+            self.revoke();
+        }
+        result
+    }
+
+    fn event(&mut self, live: Live, event: Event) -> io::Result<Navigation> {
+        match event {
+            Event::Ignored => Ok(Navigation::Ignored),
+            Event::Changed(view) => {
+                // A pure cursor move reuses the exact previously emitted
+                // window. The UI version advances; the service scope does not.
+                let emitted = self.emitted.ok_or_else(invalid)?;
+                if emitted.offset != view.offset || emitted.count != view.count {
+                    return Err(invalid());
+                }
+                Ok(Navigation::Changed)
+            }
+            Event::Load(_) => {
+                self.emitted = None;
+                self.deadline = Some(Instant::now() + Duration::from_secs(3));
+                Ok(Navigation::Loading)
+            }
+            Event::Cancel => {
+                self.presenter = None;
+                self.emitted = None;
+                self.deadline = None;
+                Ok(Navigation::Cancel)
+            }
+            Event::Selected(selected, row) => {
+                let emitted = self.emitted.take().ok_or_else(invalid)?;
+                // Presenter validated the latest local token and returned
+                // the actual displayed row. Reserve under the last exact
+                // P2 scope, not the locally advanced cursor version.
+                if selected.token.session != emitted.token.session
+                    || selected.token.revision != emitted.token.revision
+                    || selected.token.generation != emitted.token.generation
+                    || selected.token.settings_revision != emitted.token.settings_revision
+                    || selected.token.version < emitted.token.version
+                    || selected.absolute_index < emitted.offset
+                    || selected.absolute_index >= emitted.offset + emitted.count
+                {
+                    return Err(invalid());
+                }
+                let choice = Choice {
+                    scope: Scope {
+                        session: emitted.token.session,
+                        stamp: Stamp {
+                            revision: live.revision,
+                            generation: self.generation,
+                        },
+                        presentation: emitted.token.version,
+                    },
+                    index: selected.absolute_index,
+                };
+                self.current(live)?;
+                let id = self.next_id()?;
+                let deadline = Instant::now() + Duration::from_secs(3);
+                let stamp = self.stamp(live.revision);
+                self.worker.submit(stamp, choice.encode(id)?, deadline)?;
+                self.presenter = None;
+                self.deadline = Some(deadline);
+                self.selection = Some(PendingSelection {
+                    id,
+                    revision: live.revision,
+                    deadline,
+                    row: Some(row),
+                    reserved: false,
+                });
+                self.flight = Some(Flight::Reserve {
+                    revision: live.revision,
+                    id,
+                });
+                Ok(Navigation::Reserving)
+            }
+        }
+    }
+
+    /// Take exactly once after a verified Reserved response. No caller-
+    /// supplied text or row index can enter this edit grant.
+    pub fn take_edit(&mut self, live: Live) -> io::Result<Option<EditGrant>> {
+        self.current(live)?;
+        let Some(pending) = self.selection.as_mut() else {
+            return Ok(None);
+        };
+        if !pending.reserved || self.flight.is_some() {
+            return Ok(None);
+        }
+        Ok(pending.row.take().map(|row| EditGrant {
+            policy: self.policy,
+            revision: pending.revision,
+            id: pending.id,
+            deadline: pending.deadline,
+            row,
+        }))
+    }
+
+    /// Accept the actual terminal host edit outcome, never a mere
+    /// scheduling success. Consumes the grant; no retry on lost receipt.
+    /// The owner must keep the original revision until the transaction
+    /// completes and revoke on any intervening focus or policy change.
+    pub fn acknowledge(
+        &mut self,
+        live: Live,
+        grant: EditGrant,
+        outcome: Outcome,
+    ) -> io::Result<()> {
+        let result = (|| {
+            self.current(live)?;
+            let pending = self.selection.as_ref().ok_or_else(invalid)?;
+            if self.flight.is_some()
+                || !pending.reserved
+                || pending.row.is_some()
+                || grant.policy != self.policy
+                || grant.revision != live.revision
+                || grant.id != pending.id
+                || grant.deadline != pending.deadline
+            {
+                return Err(invalid());
+            }
+            let deadline = pending.deadline;
+            let selection_id = pending.id;
+            let id = self.next_id()?;
+            let frame = Ack {
+                selection_id,
+                outcome,
+            }
+            .encode(id)?;
+            let stamp = self.stamp(live.revision);
+            self.worker.submit(stamp, frame, deadline)?;
+            self.selection.as_mut().ok_or_else(invalid)?.reserved = false;
+            self.flight = Some(Flight::Receipt {
+                revision: live.revision,
+                id,
+                selection_id,
+            });
+            Ok(())
+        })();
+        if result.is_err() {
+            self.revoke();
+        }
+        result
+    }
+
+    /// A recorded receipt is not independent proof of learning or a
+    /// successful document mutation. Deliver once, only under live policy.
+    pub fn take_recorded(&mut self, live: Live) -> io::Result<Option<u64>> {
+        self.current(live)?;
+        Ok(self.recorded.take())
+    }
+
     /// No partial pages and no stale window. Returned rows are display
-    /// data only; the future selection path must reserve the emitted P2 row.
+    /// data only; selection must reserve the emitted P2 row.
     pub fn visible(&mut self, live: Live) -> io::Result<Option<(View, &[Row])>> {
         self.current(live)?;
         Ok(self.presenter.as_ref().and_then(Presenter::visible))
@@ -261,6 +563,9 @@ impl HostQuery {
         self.queued = None;
         self.flight = None;
         self.presenter = None;
+        self.emitted = None;
+        self.selection = None;
+        self.recorded = None;
         self.deadline = None;
         self.worker.invalidate();
     }
@@ -307,9 +612,15 @@ mod tests {
                 gate.recv_timeout(Duration::from_secs(2))
                     .map_err(|_| invalid())?;
             }
-            session.dispatch(&frame, Eligibility::Allowed, |begin| {
-                Ok(engine.query(begin.scope.stamp.revision, &begin.raw, begin.mode))
-            })
+            if frame.payload.starts_with(b"C2") || frame.payload.starts_with(b"A1") {
+                session
+                    .control(&frame, Eligibility::Allowed)
+                    .map(|(reply, _)| reply)
+            } else {
+                session.dispatch(&frame, Eligibility::Allowed, |begin| {
+                    Ok(engine.query(begin.scope.stamp.revision, &begin.raw, begin.mode))
+                })
+            }
         })
         .unwrap();
         (
@@ -364,5 +675,64 @@ mod tests {
             assert!(Instant::now() < deadline);
             thread::yield_now();
         }
+    }
+
+    #[test]
+    fn cursor_move_reserves_emitted_scope_and_reports_once() {
+        let (mut host, live, entered, release) = setup();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        host.update(live, "ming", deadline).unwrap();
+        host.poll(live).unwrap();
+        entered.recv_timeout(Duration::from_secs(1)).unwrap();
+        release.send(()).unwrap();
+        while !host.poll(live).unwrap() {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        let (old, rows) = host.visible(live).unwrap().unwrap();
+        assert!(rows.len() >= 2);
+        let key = match old.orientation {
+            moxu_ui_spike::Orientation::Horizontal => Key::Right,
+            moxu_ui_spike::Orientation::Vertical => Key::Down,
+        };
+        assert_eq!(host.key(live, old.token, key).unwrap(), Navigation::Changed);
+        let (view, rows) = host.visible(live).unwrap().unwrap();
+        assert!(view.token.version > old.token.version);
+        let expected = rows[(view.selected - view.offset) as usize]
+            .candidate
+            .surface
+            .clone();
+        assert_eq!(
+            host.key(live, old.token, Key::Confirm).unwrap(),
+            Navigation::Ignored
+        );
+        assert_eq!(
+            host.key(live, view.token, Key::Confirm).unwrap(),
+            Navigation::Reserving
+        );
+        assert!(host.visible(live).unwrap().is_none());
+        let grant = loop {
+            host.poll(live).unwrap();
+            if let Some(grant) = host.take_edit(live).unwrap() {
+                break grant;
+            }
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        };
+        assert_eq!(grant.surface(), expected);
+        assert!(host.take_edit(live).unwrap().is_none());
+        let id = grant.id();
+        host.acknowledge(live, grant, Outcome::NotApplied).unwrap();
+        loop {
+            host.poll(live).unwrap();
+            if let Some(recorded) = host.take_recorded(live).unwrap() {
+                assert_eq!(recorded, id);
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert!(host.take_recorded(live).unwrap().is_none());
+        assert!(host.take_edit(live).unwrap().is_none());
     }
 }
