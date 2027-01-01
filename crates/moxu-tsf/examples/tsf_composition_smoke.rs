@@ -16,11 +16,12 @@ mod probe {
     use moxu_tsf::{
         async_edit::{EditStatus, EditTicket},
         composition::{apply_owned, caret_range, Composition, EditIntent},
+        host_controller::{HostController, PreeditResult},
         host_edit::{HostEdit, HostOutcome, HostReceipt},
         key_sink::{detached_sink, KeyDriver},
         layout::caret_screen_rect,
         privacy::{inspect, ScopeHint},
-        reserved_edit::{SelectionOwner, SelectionProgress},
+        reserved_edit::SelectionProgress,
         session_gate::{Lease, SessionGate, SessionStamp},
     };
     use moxu_ui_spike::{Intent, Model, Orientation, Popup, Stamp};
@@ -1757,22 +1758,9 @@ mod probe {
                     })
                 }
             }))?;
-            let mut host = wire(HostQuery::new(worker, binding, policy))?;
+            let host = wire(HostQuery::new(worker, binding, policy))?;
             let before = data.borrow().text.clone();
             set_fixture_selection(context, tid, before.len() as i32, 0)?;
-            let slot = Rc::new(Cell::new(None::<Composition>));
-            let saved = slot.clone();
-            let ctx = context.clone();
-            edit(context, tid, move |cookie| {
-                let mut owner = None;
-                if !apply_owned(&mut owner, &ctx, cookie, EditIntent::Update("ming"), || {
-                    Ok(true)
-                })? {
-                    return Err(fail(E_UNEXPECTED));
-                }
-                saved.set(owner);
-                Ok(())
-            })?;
             let gate = SessionGate::default();
             let lease = gate
                 .publish(SessionStamp {
@@ -1782,36 +1770,56 @@ mod probe {
                 })
                 .ok_or_else(|| fail(E_UNEXPECTED))?;
             let deadline = Instant::now() + Duration::from_secs(2);
-            wire(host.update(live, "ming", deadline))?;
-            while !wire(host.poll(live))? {
+            let owner = Rc::new(Cell::new(Some(HostController::new(
+                host,
+                context.clone(),
+                tid,
+            ))));
+            let saved = owner.clone();
+            let ctx = context.clone();
+            let mgr = manager.clone();
+            let initial_lease = lease.clone();
+            edit(context, tid, move |cookie| {
+                let mut controller = saved.take().ok_or_else(|| fail(E_UNEXPECTED))?;
+                let result = controller.preedit(live, cookie, "ming", deadline, || {
+                    let mut current = live;
+                    current.focused = initial_lease.focused(&mgr, &ctx)?;
+                    let at = caret_range(&ctx, cookie)?;
+                    if inspect(&ctx, &at, cookie) == ScopeHint::Restricted {
+                        current.eligibility = Eligibility::Sensitive;
+                    }
+                    Ok(current)
+                });
+                saved.set(Some(controller));
+                assert_eq!(result?, PreeditResult::Applied);
+                Ok(())
+            })?;
+            let mut controller = owner.take().ok_or_else(|| fail(E_UNEXPECTED))?;
+            let (view, index) = loop {
+                controller.poll(live)?;
+                if let Some((view, rows)) = controller.visible(live)? {
+                    let index = rows
+                        .iter()
+                        .position(|row| row.candidate.surface == "命")
+                        .ok_or_else(|| fail(E_UNEXPECTED))? as u32
+                        + view.offset;
+                    break (view, index);
+                }
                 assert!(Instant::now() < deadline);
                 std::thread::yield_now();
-            }
-            let (view, rows) = wire(host.visible(live))?.ok_or_else(|| fail(E_UNEXPECTED))?;
-            let index = rows
-                .iter()
-                .position(|row| row.candidate.surface == "命")
-                .ok_or_else(|| fail(E_UNEXPECTED))? as u32
-                + view.offset;
-            assert!(wire(host.mouse_down(live, view.token, index))?);
+            };
+            assert!(controller.mouse_down(live, view.token, index)?);
             assert_eq!(
-                wire(host.mouse_up(live, view.token, index))?,
+                controller.mouse_up(live, view.token, index)?,
                 Navigation::Reserving
             );
-            let mut selection = SelectionOwner::default();
-            assert!(selection.blocks_input(&host));
+            assert!(controller.blocks_input());
             loop {
-                wire(host.poll(live))?;
+                controller.poll(live)?;
                 let manager = manager.clone();
                 let ctx = context.clone();
                 let lease = lease.clone();
-                if selection.start(
-                    &mut host,
-                    live,
-                    context,
-                    tid,
-                    slot.clone(),
-                    move |cookie| {
+                if controller.start_selection(live, move |cookie| {
                         let mut current = live;
                         current.focused = lease.focused(&manager, &ctx)?;
                         let at = caret_range(&ctx, cookie)?;
@@ -1819,55 +1827,55 @@ mod probe {
                             current.eligibility = Eligibility::Sensitive;
                         }
                         Ok(current)
-                    },
-                )? {
+                })? {
                     break;
                 }
                 assert!(Instant::now() < deadline);
                 std::thread::yield_now();
             }
-            let ticket = selection.ticket().ok_or_else(|| fail(E_UNEXPECTED))?;
+            let ticket = controller.ticket().ok_or_else(|| fail(E_UNEXPECTED))?;
             assert_eq!(ticket.status(), EditStatus::Pending);
-            assert_eq!(selection.poll(&mut host, live)?, SelectionProgress::Waiting);
-            assert!(selection.blocks_input(&host));
+            assert_eq!(controller.poll(live)?, SelectionProgress::Waiting);
+            assert!(controller.blocks_input());
             let preedit = data.borrow().text.clone();
             if scenario != 0 {
                 // Live snapshot deliberately unchanged. In one case only
                 // HostQuery revokes; in the other the owner also cancels.
                 if scenario == 1 {
-                    host.revoke();
+                    controller.revoker().revoke();
                 } else {
-                    selection.revoke(&mut host);
-                    assert!(!selection.try_retire());
-                    assert!(selection.blocks_input(&host));
+                    controller.revoke();
+                    assert!(!controller.try_reap());
+                    assert!(controller.blocks_input());
                 }
-                let ticket = selection.ticket().ok_or_else(|| fail(E_UNEXPECTED))?;
+                let ticket = controller.ticket().ok_or_else(|| fail(E_UNEXPECTED))?;
                 let expected = if scenario == 1 {
                     EditStatus::Skipped
                 } else {
                     EditStatus::Cancelled
                 };
                 assert_eq!(await_fixture_edit(manager, ticket)?, expected);
-                if scenario == 1 {
-                    assert!(selection.poll(&mut host, live).is_err());
-                }
-                assert_eq!(selection.poll(&mut host, live)?, SelectionProgress::Retired);
-                assert!(selection.blocks_input(&host));
+                assert_eq!(controller.poll(live)?, SelectionProgress::Retired);
+                assert!(controller.blocks_input());
                 assert_eq!(data.borrow().text, preedit);
                 assert!(reports.try_recv().is_err());
-                let saved = slot.clone();
-                edit(context, tid, move |cookie| {
-                    let mut owner = saved.take().ok_or_else(|| fail(E_UNEXPECTED))?;
-                    owner.cancel(cookie)
-                })?;
+                let retire_deadline = Instant::now() + Duration::from_secs(2);
+                while !controller.try_reap() {
+                    assert!(Instant::now() < retire_deadline);
+                    std::thread::yield_now();
+                }
+                let mut owner = controller
+                    .take_retired_composition()
+                    .ok_or_else(|| fail(E_UNEXPECTED))?;
+                edit(context, tid, move |cookie| owner.cancel(cookie))?;
                 assert_eq!(data.borrow().text, before);
             } else {
-                let ticket = selection.ticket().ok_or_else(|| fail(E_UNEXPECTED))?;
+                let ticket = controller.ticket().ok_or_else(|| fail(E_UNEXPECTED))?;
                 assert_eq!(await_fixture_edit(manager, ticket)?, EditStatus::Applied);
-                assert_eq!(selection.poll(&mut host, live)?, SelectionProgress::Waiting);
-                assert!(selection.blocks_input(&host));
+                assert_eq!(controller.poll(live)?, SelectionProgress::Waiting);
+                assert!(controller.blocks_input());
                 loop {
-                    match selection.poll(&mut host, live)? {
+                    match controller.poll(live)? {
                         SelectionProgress::Recorded(HostOutcome::Applied) => break,
                         SelectionProgress::Waiting => {}
                         _ => return Err(fail(E_UNEXPECTED)),
@@ -1875,24 +1883,24 @@ mod probe {
                     assert!(Instant::now() < deadline);
                     std::thread::yield_now();
                 }
-                assert!(!selection.blocks_input(&host));
-                assert_eq!(selection.poll(&mut host, live)?, SelectionProgress::Waiting);
+                assert!(!controller.blocks_input());
+                assert_eq!(controller.poll(live)?, SelectionProgress::Waiting);
                 assert_eq!(reports.try_recv().unwrap(), selection::Outcome::Applied);
                 assert!(reports.try_recv().is_err());
                 let mut expected = before;
                 expected.extend("命".encode_utf16());
                 assert_eq!(data.borrow().text, expected);
-                assert!(slot.take().is_none());
             }
             gate.invalidate();
-            host.revoke();
+            controller.revoke();
             let deadline = Instant::now() + Duration::from_secs(2);
-            while !host.reap() {
+            while !controller.try_reap() {
                 assert!(Instant::now() < deadline);
                 std::thread::yield_now();
             }
+            assert!(controller.take_retired_composition().is_none());
         }
-        println!("HostQuery C2 -> SelectionOwner -> real TSF -> A1; revoke/cancel retain callback through retirement: PASS");
+        println!("HostController preedit -> Q2/P2/C2 -> SelectionOwner -> real TSF -> A1; revoke/cancel retain callback through retirement: PASS");
         Ok(())
     }
 

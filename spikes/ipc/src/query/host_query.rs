@@ -23,7 +23,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Live {
     pub policy: Policy,
     pub revision: NonZeroU64,
@@ -262,7 +262,15 @@ impl HostQuery {
         result
     }
 
-    fn update_inner(&mut self, live: Live, raw: &str, deadline: Instant) -> io::Result<()> {
+    /// Check a proposed revision before a document edit, without queuing
+    /// text or publishing anything. The owner must recheck under the
+    /// granted cookie and call update only after a completed edit.
+    pub fn preflight_update(
+        &mut self,
+        live: Live,
+        raw: &str,
+        deadline: Instant,
+    ) -> io::Result<()> {
         self.check(live)?;
         let now = Instant::now();
         if self.selection.is_some()
@@ -271,8 +279,14 @@ impl HostQuery {
             || deadline.duration_since(now) > Duration::from_secs(3)
             || (!raw.is_empty() && !super::valid_raw(raw))
         {
+            self.revoke();
             return Err(invalid());
         }
+        Ok(())
+    }
+
+    fn update_inner(&mut self, live: Live, raw: &str, deadline: Instant) -> io::Result<()> {
+        self.preflight_update(live, raw, deadline)?;
         self.revision = Some(live.revision);
         self.presenter = None;
         self.emitted = None;

@@ -6,6 +6,8 @@ pub mod composition;
 #[cfg(windows)]
 pub mod edit_session;
 #[cfg(windows)]
+pub mod host_controller;
+#[cfg(windows)]
 pub mod host_edit;
 #[cfg(windows)]
 pub mod key_sink;

@@ -12,10 +12,10 @@ crate-type = ["cdylib", "rlib"]
 windows = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_LibraryLoader", "Win32_System_StationsAndDesktops", "Win32_System_Threading", "Win32_UI_TextServices"] }
 windows-core = "=0.62.2"
 moxu-ipc-spike = { path = "../../spikes/ipc" }
+moxu-ui-spike = { path = "../../spikes/native-ui" }
 
 [dev-dependencies]
 moxu-core = { path = "../moxu-core" }
 
 [target.'cfg(windows)'.dev-dependencies]
-moxu-ui-spike = { path = "../../spikes/native-ui" }
 windows = { version = "=0.62.2", features = ["Win32_System_Pipes"] }

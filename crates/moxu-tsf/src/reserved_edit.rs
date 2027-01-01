@@ -20,9 +20,9 @@ fn failed() -> Error {
 /// Return the original composition owner even if the edit action unwinds.
 /// The surrounding driver must serialize access to the slot for the entire
 /// transaction, including reentrant COM callbacks.
-struct Restore {
-    slot: Rc<Cell<Option<Composition>>>,
-    owner: Option<Composition>,
+pub(crate) struct Restore {
+    pub(crate) slot: Rc<Cell<Option<Composition>>>,
+    pub(crate) owner: Option<Composition>,
 }
 
 impl Drop for Restore {
