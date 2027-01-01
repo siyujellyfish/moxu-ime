@@ -58,17 +58,18 @@ mod probe {
         result.map_err(|_| Error::new(E_UNEXPECTED, "fixture pipe exchange failed"))
     }
 
-    fn open_bridge() -> Result<Option<Worker>> {
+    fn open_bridge() -> Result<(Option<Worker>, bool)> {
         let mut args = std::env::args().skip(1);
         let Some(mode) = args.next() else {
-            return Ok(None);
+            return Ok((None, false));
         };
         let endpoint = args.next().ok_or_else(|| fail(E_INVALIDARG))?;
         let pid = args
             .next()
             .and_then(|s| s.parse::<u32>().ok())
             .ok_or_else(|| fail(E_INVALIDARG))?;
-        if mode != "bridge"
+        let retained = mode == "retained-bridge";
+        if (mode != "bridge" && !retained)
             || !endpoint.starts_with(r"\\.\pipe\MoXu-spike-")
             || pid == 0
             || args.next().is_some()
@@ -78,10 +79,10 @@ mod probe {
         // Open during fixture setup, never from a TSF key/edit callback.
         let mut client = wire(Client::open(&endpoint, pid))?;
         let worker = wire(Worker::spawn_cancellable(
-            1,
+            if retained { 2 } else { 1 },
             move |request, deadline, cancel| client.exchange(request, deadline, cancel),
         ))?;
-        Ok(Some(worker))
+        Ok((Some(worker), retained))
     }
 
     fn unsupported<T>() -> Result<T> {
@@ -1716,6 +1717,7 @@ mod probe {
         context: &ITfContext,
         tid: u32,
         data: &Rc<RefCell<Data>>,
+        mut remote: Option<Worker>,
     ) -> Result<()> {
         use moxu_core::snapshot::VersionedEngine;
         use moxu_ipc_spike::query::{
@@ -1731,7 +1733,8 @@ mod probe {
             sync::{mpsc, Arc},
             time::{Duration, Instant},
         };
-        for scenario in 0..4 {
+        let remote_only = remote.is_some();
+        for scenario in if remote_only { 3..4 } else { 0..4 } {
             let generation = NonZeroU32::new(7).unwrap();
             let binding = wire(Binding::capture(Arc::new(Store::default())))?;
             let policy = wire(Policy::from_settings(&binding, 1, 2, 7))?;
@@ -1748,20 +1751,24 @@ mod probe {
                 &[],
             );
             let (sent, reports) = mpsc::channel();
-            let worker = wire(Worker::spawn(2, move |frame, _| {
-                if frame.payload.starts_with(b"C2") || frame.payload.starts_with(b"A1") {
-                    let (reply, confirmed) = service.control(&frame, Eligibility::Allowed)?;
-                    if let Some(event) = confirmed {
-                        sent.send(event.outcome)
-                            .map_err(|_| std::io::Error::other("fixture report"))?;
+            let worker = if let Some(worker) = remote.take() {
+                worker
+            } else {
+                wire(Worker::spawn(2, move |frame, _| {
+                    if frame.payload.starts_with(b"C2") || frame.payload.starts_with(b"A1") {
+                        let (reply, confirmed) = service.control(&frame, Eligibility::Allowed)?;
+                        if let Some(event) = confirmed {
+                            sent.send(event.outcome)
+                                .map_err(|_| std::io::Error::other("fixture report"))?;
+                        }
+                        Ok(reply)
+                    } else {
+                        service.dispatch(&frame, Eligibility::Allowed, |begin| {
+                            Ok(engine.query(begin.scope.stamp.revision, &begin.raw, begin.mode))
+                        })
                     }
-                    Ok(reply)
-                } else {
-                    service.dispatch(&frame, Eligibility::Allowed, |begin| {
-                        Ok(engine.query(begin.scope.stamp.revision, &begin.raw, begin.mode))
-                    })
-                }
-            }))?;
+                }))?
+            };
             let host = wire(HostQuery::new(worker, binding, policy))?;
             let before = data.borrow().text.clone();
             set_fixture_selection(context, tid, before.len() as i32, 0)?;
@@ -1927,7 +1934,9 @@ mod probe {
                         std::thread::sleep(Duration::from_millis(1));
                     }
                 }
-                assert_eq!(reports.try_recv().unwrap(), selection::Outcome::Applied);
+                if !remote_only {
+                    assert_eq!(reports.try_recv().unwrap(), selection::Outcome::Applied);
+                }
                 assert!(reports.try_recv().is_err());
                 let mut committed = before.clone();
                 committed.extend("命".encode_utf16());
@@ -1963,6 +1972,9 @@ mod probe {
                 }
                 assert!(controller.take_retired_composition().is_none());
                 println!("HostKeyDriver retained COM sink -> TSF caret/HWND click/C2/async edit/A1 -> fresh preedit/cancel: PASS");
+                if remote_only {
+                    println!("Retained COM HWND authenticated pipe fixture completed: PASS");
+                }
                 continue;
             }
             drop(sink);
@@ -2238,7 +2250,7 @@ mod probe {
     }
 
     pub fn run() -> Result<()> {
-        let mut bridge = open_bridge()?;
+        let (mut bridge, retained) = open_bridge()?;
         struct Apartment;
         impl Drop for Apartment {
             fn drop(&mut self) {
@@ -2286,6 +2298,10 @@ mod probe {
             let context = context.ok_or_else(|| fail(E_UNEXPECTED))?;
             doc.Push(&context)?;
             let result = (|| -> Result<()> {
+                if retained {
+                    manager.SetFocus(&doc)?;
+                    return exercise_reserved_edit(&manager, &context, tid, &data, bridge.take());
+                }
                 let cm: ITfCompartmentMgr = context.cast()?;
                 let disabled = cm.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)?;
                 disabled.SetValue(tid, &VARIANT::from(1i32))?;
@@ -2436,7 +2452,7 @@ mod probe {
                     bridge.as_mut(),
                 )?;
                 manager.SetFocus(&doc)?;
-                exercise_reserved_edit(&manager, &context, tid, &data)?;
+                exercise_reserved_edit(&manager, &context, tid, &data, None)?;
                 exercise_focus_gate(&manager, &doc, &context, tid, &data)?;
                 Ok(())
             })();
