@@ -53,8 +53,8 @@ mod transport {
         System::{
             Pipes::{
                 ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId,
-                GetNamedPipeServerProcessId, PeekNamedPipe, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-                PIPE_TYPE_BYTE, PIPE_WAIT,
+                GetNamedPipeServerProcessId, PeekNamedPipe, PIPE_READMODE_BYTE,
+                PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
             },
             Threading::{CreateEventW, GetCurrentProcess, OpenProcessToken, WaitForSingleObject},
             IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
@@ -254,14 +254,7 @@ mod transport {
             if !revoked.get() {
                 let mut available = 0;
                 let result = unsafe {
-                    PeekNamedPipe(
-                        self.handle.0,
-                        None,
-                        0,
-                        None,
-                        Some(&mut available),
-                        None,
-                    )
+                    PeekNamedPipe(self.handle.0, None, 0, None, Some(&mut available), None)
                 };
                 if result.is_err() || available != 0 {
                     revoked.set(true);

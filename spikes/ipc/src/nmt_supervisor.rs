@@ -241,15 +241,20 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Retain occupied slot on all cleanup errors. Caller retries on later
-    /// service ticks; no replacement until actual process+pipe completion.
+    /// Retain occupied slot on cleanup error and permanently poison this
+    /// owner. Only a clean, completed process+pipe reap permits replacement.
     pub fn try_reap(&mut self) -> io::Result<bool> {
         if self.poisoned {
-            return Err(io::Error::other("NMT owner poisoned by failed launch"));
+            return Err(io::Error::other("NMT owner poisoned by launch or cleanup"));
         }
         if let Some(active) = self.active.as_mut() {
-            if !active.process.try_reap()? {
-                return Ok(false);
+            match active.process.try_reap() {
+                Ok(true) => {}
+                Ok(false) => return Ok(false),
+                Err(error) => {
+                    self.poisoned = true;
+                    return Err(error);
+                }
             }
         }
         self.active = None;

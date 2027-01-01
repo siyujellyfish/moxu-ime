@@ -94,6 +94,7 @@ pub struct Process {
     outstanding: bool,
     last_activity: Instant,
     reaped: bool,
+    reap_failed: bool,
 }
 
 impl Process {
@@ -203,6 +204,7 @@ impl Process {
             outstanding: false,
             last_activity: Instant::now(),
             reaped: false,
+            reap_failed: false,
         })
     }
 
@@ -348,6 +350,9 @@ impl Process {
     /// thread joined. No direction switch/restart before true. Kill/reap
     /// is bounded by the one-process Job Object and handle allowlist.
     pub fn try_reap(&mut self) -> io::Result<bool> {
+        if self.reap_failed {
+            return Err(io::Error::other("NMT cleanup previously failed"));
+        }
         if self.reaped {
             return Ok(true);
         }
@@ -364,13 +369,39 @@ impl Process {
             return Ok(false);
         }
         if let Some(thread) = self.io_thread.take() {
-            thread
-                .join()
-                .map_err(|_| io::Error::other("NMT pipe thread failed"))?;
+            // Joining consumes the handle even on panic. Latch failure
+            // before returning; a later call must not unlock the bundle.
+            latch_join(&mut self.reap_failed, thread.join().is_ok())?;
         }
         self.child.release_verified();
         self.reaped = true;
         Ok(true)
+    }
+}
+
+fn latch_join(failed: &mut bool, joined: bool) -> io::Result<()> {
+    *failed |= !joined;
+    if *failed {
+        Err(io::Error::other("NMT pipe thread failed"))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn consumed_panicked_join_never_becomes_success() {
+        let mut failed = false;
+        let thread = thread::spawn(|| panic!("synthetic cleanup fault"));
+        assert!(latch_join(&mut failed, thread.join().is_ok()).is_err());
+        assert!(failed);
+        assert!(latch_join(&mut failed, true).is_err());
+        let mut clean = false;
+        assert!(latch_join(&mut clean, true).is_ok());
+        assert!(!clean);
     }
 }
 
