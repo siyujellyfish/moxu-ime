@@ -271,10 +271,7 @@ impl HostController {
     }
 
     pub fn physical_up(&mut self, live: Live, vk: u32, flags: u32) -> bool {
-        if !self.revoker.current()
-            || self.terminated_owner()
-            || !self.host.key_authorized(live)
-        {
+        if !self.revoker.current() || self.terminated_owner() || !self.host.key_authorized(live) {
             self.revoke();
             return false;
         }
