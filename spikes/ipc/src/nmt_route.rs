@@ -3,7 +3,8 @@
 //! file paths, SID, permission flags, learning receipt or document write.
 //! A real authenticated connection and live host policy are prerequisites.
 use crate::{
-    nmt_process::ProcessError,
+    nmt_job::sample_peer,
+    nmt_process::{MemorySample, ProcessError},
     nmt_service::{Installation, NmtService},
     nmt_supervisor::State,
     Frame,
@@ -12,7 +13,7 @@ use moxu_core::{
     nmt::{Context, Error, Identity, Lease, Outcome, Request, Response},
     translation::Direction,
 };
-use std::{io, time::Instant};
+use std::{io, process::Child, time::Instant};
 
 /// Non-cloneable publication ticket. Consume once, only with fresh host
 /// state. The host supplies the original local deadline, never a wire clock.
@@ -126,6 +127,27 @@ impl HostTicket {
             request_id: self.identity.id,
             payload: response.encode(),
         })
+    }
+}
+
+/// Three consecutive samples from live, owned process handles. Diagnostic
+/// only: shared pages can be counted more than once, and intervals are not
+/// atomic. Never add independent lifetime peaks as a measured total.
+#[derive(Clone, Copy, Debug)]
+pub struct TripletMemory {
+    pub service_worker: MemorySample,
+    pub host_ws: u64,
+    pub host_private: u64,
+    pub sample_us: u128,
+}
+
+impl TripletMemory {
+    pub fn total_ws(self) -> u64 {
+        self.service_worker.parent_ws + self.service_worker.worker_ws + self.host_ws
+    }
+
+    pub fn total_private(self) -> u64 {
+        self.service_worker.parent_private + self.service_worker.worker_private + self.host_private
     }
 }
 
@@ -264,6 +286,23 @@ impl Route {
     pub fn disconnect(&mut self) -> io::Result<()> {
         self.disconnected = true;
         self.cancel()
+    }
+
+    /// Explicit fixture telemetry; caller must own and verify the peer
+    /// process. No user-supplied PID or memory query in the wire protocol.
+    #[doc(hidden)]
+    pub fn sample_triplet(&self, peer: &Child) -> io::Result<Option<TripletMemory>> {
+        let start = Instant::now();
+        let Some(service_worker) = self.service.memory_sample()? else {
+            return Ok(None);
+        };
+        let (host_ws, host_private) = sample_peer(peer)?;
+        Ok(Some(TripletMemory {
+            service_worker,
+            host_ws,
+            host_private,
+            sample_us: start.elapsed().as_micros(),
+        }))
     }
 
     pub fn try_reap(&mut self) -> io::Result<bool> {

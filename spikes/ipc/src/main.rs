@@ -463,6 +463,11 @@ mod transport {
         let mut route =
             Route::new(nmt_host().session, installation).map_err(|_| "invalid NMT route")?;
         let revoked = Cell::new(false);
+        let mut samples = 0_u64;
+        let mut max_ws = 0_u64;
+        let mut max_private = 0_u64;
+        let mut max_sample_us = 0_u128;
+        let mut peak_components = (0_u64, 0_u64, 0_u64);
         // One absolute broker deadline includes receiving the frame, resource
         // verification, launch, inference and response write.
         for (index, target) in expected.iter().enumerate() {
@@ -474,6 +479,20 @@ mod transport {
                 .submit(&request, || pipe.nmt_snapshot(&revoked), deadline)
                 .map_err(|_| "NMT native pipe submit failed")?;
             let reply = loop {
+                let sample = route
+                    .sample_triplet(&child.0)?
+                    .ok_or("missing native triplet sample")?;
+                samples += 1;
+                if sample.total_ws() > max_ws {
+                    max_ws = sample.total_ws();
+                    peak_components = (
+                        sample.service_worker.parent_ws,
+                        sample.host_ws,
+                        sample.service_worker.worker_ws,
+                    );
+                }
+                max_private = max_private.max(sample.total_private());
+                max_sample_us = max_sample_us.max(sample.sample_us);
                 if let Some(frame) = route
                     .poll(|| pipe.nmt_snapshot(&revoked))
                     .map_err(|_| "NMT pipe poll failed")?
@@ -492,12 +511,23 @@ mod transport {
                 "NMT native pipe parity mismatch"
             );
             assert_eq!(response.identity().id, request.request_id);
+            assert_eq!(response.identity().direction, direction);
             if !pipe.nmt_snapshot(&revoked).focused {
                 route.disconnect()?;
                 return Err("NMT peer revoked before response write".into());
             }
             reply.write_to(&mut pipe)?;
         }
+        assert!(samples >= 2);
+        assert!(peak_components.0 > 0 && peak_components.1 > 0 && peak_components.2 > 0);
+        assert_eq!(
+            max_ws,
+            peak_components.0 + peak_components.1 + peak_components.2
+        );
+        println!(
+            "NATIVE_PIPE_MEMORY {direction_name} samples={samples} triplet_ws_bytes={max_ws} triplet_private_bytes={max_private} service_at_ws_peak={} host_at_ws_peak={} worker_at_ws_peak={} max_sample_us={max_sample_us} scope=fixture",
+            peak_components.0, peak_components.1, peak_components.2
+        );
         // Third transaction: acknowledge dispatch only, then wait for the
         // actual pipe closure without polling/consuming any model result.
         pipe.reset_deadline(NORMAL);

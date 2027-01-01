@@ -388,6 +388,14 @@ fn latch_join(failed: &mut bool, joined: bool) -> io::Result<()> {
     }
 }
 
+impl Drop for Process {
+    fn drop(&mut self) {
+        // Explicit retire/try_reap required for replacement. Verified child
+        // Drop may wait up to five seconds to preserve file locks.
+        let _ = self.retire();
+    }
+}
+
 #[cfg(test)]
 mod cleanup_tests {
     use super::*;
@@ -402,13 +410,5 @@ mod cleanup_tests {
         let mut clean = false;
         assert!(latch_join(&mut clean, true).is_ok());
         assert!(!clean);
-    }
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        // Explicit retire/try_reap required for replacement. Verified child
-        // Drop may wait up to five seconds to preserve file locks.
-        let _ = self.retire();
     }
 }

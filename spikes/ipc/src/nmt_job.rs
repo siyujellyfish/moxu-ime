@@ -13,6 +13,7 @@ use std::{
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::Path,
+    process::Child,
 };
 use windows::Win32::{
     Foundation::{
@@ -85,6 +86,17 @@ fn counters(process: HANDLE) -> io::Result<ProcessCounters> {
         return Err(io::Error::last_os_error());
     }
     Ok(data)
+}
+
+// The fixture owns this Child handle throughout sampling. No PID lookup,
+// new process access, or ability to select an unrelated process by ID.
+pub(super) fn sample_peer(peer: &Child) -> io::Result<(u64, u64)> {
+    let process = HANDLE(peer.as_raw_handle());
+    if unsafe { WaitForSingleObject(process, 0) } != WAIT_TIMEOUT {
+        return Err(invalid());
+    }
+    let data = counters(process)?;
+    Ok((data.working_set_size as u64, data.private_usage as u64))
 }
 
 fn invalid() -> io::Error {
