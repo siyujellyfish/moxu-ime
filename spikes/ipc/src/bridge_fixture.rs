@@ -14,6 +14,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+/// Identical independently loaded settings for the disposable Runtime
+/// fixture on both sides. This is not a user consent or privacy authority.
+pub const RUNTIME_SETTINGS: &[u8] = b"schema = 1\nmode = 'pinyin'\norientation = 'horizontal'\npage_size = 9\nfont_size = 18\nlearning = true\ntranslation = false\n";
+
 pub fn run(executable: &Path, confirm: impl FnOnce(Confirmed) -> AnyResult<()>) -> AnyResult<()> {
     let sid = current_sid()?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();

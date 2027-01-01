@@ -58,17 +58,37 @@ mod probe {
         result.map_err(|_| Error::new(E_UNEXPECTED, "fixture pipe exchange failed"))
     }
 
-    fn open_bridge() -> Result<(Option<Worker>, bool)> {
+    struct Bridge {
+        worker: Option<Worker>,
+        retained: bool,
+        runtime_generation: Option<u32>,
+    }
+
+    fn open_bridge() -> Result<Bridge> {
         let mut args = std::env::args().skip(1);
         let Some(mode) = args.next() else {
-            return Ok((None, false));
+            return Ok(Bridge {
+                worker: None,
+                retained: false,
+                runtime_generation: None,
+            });
         };
         let endpoint = args.next().ok_or_else(|| fail(E_INVALIDARG))?;
         let pid = args
             .next()
             .and_then(|s| s.parse::<u32>().ok())
             .ok_or_else(|| fail(E_INVALIDARG))?;
-        let retained = mode == "retained-bridge";
+        let runtime_generation = if mode == "retained-runtime" {
+            Some(
+                args.next()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .filter(|&generation| generation != 0)
+                    .ok_or_else(|| fail(E_INVALIDARG))?,
+            )
+        } else {
+            None
+        };
+        let retained = mode == "retained-bridge" || runtime_generation.is_some();
         if (mode != "bridge" && !retained)
             || !endpoint.starts_with(r"\\.\pipe\MoXu-spike-")
             || pid == 0
@@ -82,7 +102,11 @@ mod probe {
             if retained { 2 } else { 1 },
             move |request, deadline, cancel| client.exchange(request, deadline, cancel),
         ))?;
-        Ok((Some(worker), retained))
+        Ok(Bridge {
+            worker: Some(worker),
+            retained,
+            runtime_generation,
+        })
     }
 
     fn unsupported<T>() -> Result<T> {
@@ -1718,6 +1742,7 @@ mod probe {
         tid: u32,
         data: &Rc<RefCell<Data>>,
         mut remote: Option<Worker>,
+        runtime_generation: Option<u32>,
     ) -> Result<()> {
         use moxu_core::snapshot::VersionedEngine;
         use moxu_ipc_spike::query::{
@@ -1735,9 +1760,20 @@ mod probe {
         };
         let remote_only = remote.is_some();
         for scenario in if remote_only { 3..4 } else { 0..4 } {
-            let generation = NonZeroU32::new(7).unwrap();
-            let binding = wire(Binding::capture(Arc::new(Store::default())))?;
-            let policy = wire(Policy::from_settings(&binding, 1, 2, 7))?;
+            let generation = NonZeroU32::new(runtime_generation.unwrap_or(7)).unwrap();
+            let settings = Arc::new(Store::default());
+            if runtime_generation.is_some() {
+                settings
+                    .reload_bytes(moxu_ipc_spike::bridge_fixture::RUNTIME_SETTINGS)
+                    .map_err(|_| fail(E_UNEXPECTED))?;
+            }
+            let binding = wire(Binding::capture(settings))?;
+            let policy = wire(Policy::from_settings(
+                &binding,
+                1,
+                2,
+                u64::from(generation.get()),
+            ))?;
             let initial = Live {
                 policy,
                 revision: NonZeroU64::new(1).unwrap(),
@@ -1777,7 +1813,7 @@ mod probe {
                 .publish(SessionStamp {
                     connection: 2,
                     revision: 1,
-                    generation: 7,
+                    generation: u64::from(generation.get()),
                 })
                 .ok_or_else(|| fail(E_UNEXPECTED))?;
             let deadline = Instant::now() + Duration::from_secs(2);
@@ -2250,7 +2286,7 @@ mod probe {
     }
 
     pub fn run() -> Result<()> {
-        let (mut bridge, retained) = open_bridge()?;
+        let mut bridge = open_bridge()?;
         struct Apartment;
         impl Drop for Apartment {
             fn drop(&mut self) {
@@ -2298,9 +2334,16 @@ mod probe {
             let context = context.ok_or_else(|| fail(E_UNEXPECTED))?;
             doc.Push(&context)?;
             let result = (|| -> Result<()> {
-                if retained {
+                if bridge.retained {
                     manager.SetFocus(&doc)?;
-                    return exercise_reserved_edit(&manager, &context, tid, &data, bridge.take());
+                    return exercise_reserved_edit(
+                        &manager,
+                        &context,
+                        tid,
+                        &data,
+                        bridge.worker.take(),
+                        bridge.runtime_generation,
+                    );
                 }
                 let cm: ITfCompartmentMgr = context.cast()?;
                 let disabled = cm.GetCompartment(&GUID_COMPARTMENT_KEYBOARD_DISABLED)?;
@@ -2440,7 +2483,7 @@ mod probe {
                 println!("Real TSF denied edit session leaves document untouched: PASS");
                 exercise_engine(&context, tid, &data, &deny_lock)?;
                 // The fixture acts as the application and owns document focus.
-                if bridge.is_some() {
+                if bridge.worker.is_some() {
                     manager.SetFocus(&doc)?;
                 }
                 exercise_key_callbacks(
@@ -2449,10 +2492,10 @@ mod probe {
                     tid,
                     &data,
                     &deny_lock,
-                    bridge.as_mut(),
+                    bridge.worker.as_mut(),
                 )?;
                 manager.SetFocus(&doc)?;
-                exercise_reserved_edit(&manager, &context, tid, &data, None)?;
+                exercise_reserved_edit(&manager, &context, tid, &data, None, None)?;
                 exercise_focus_gate(&manager, &doc, &context, tid, &data)?;
                 Ok(())
             })();
