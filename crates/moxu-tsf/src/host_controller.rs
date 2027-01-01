@@ -113,8 +113,32 @@ impl HostController {
         self.revoker.clone()
     }
 
+    // The termination sink latches external termination without COM or
+    // borrowing the controller. A normal successful commit/cancel removes
+    // its owner from the slot; an externally ended owner remains there.
+    fn terminated_owner(&self) -> bool {
+        let owner = self.slot.take();
+        let terminated = owner.as_ref().is_some_and(|owner| !owner.is_active());
+        self.slot.set(owner);
+        terminated
+    }
+
+    fn retire_terminated(&mut self) -> bool {
+        // An already-reserved edit must still be allowed to report its
+        // truthful terminal outcome. Before reservation, abandon stale
+        // presentation and prohibit any further candidate choice.
+        if !self.host.selection_pending() && self.terminated_owner() {
+            self.revoke();
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn blocks_input(&self) -> bool {
-        !self.revoker.current() || self.selection.blocks_input(&self.host)
+        !self.revoker.current()
+            || self.terminated_owner()
+            || self.selection.blocks_input(&self.host)
     }
 
     fn physical_route(
@@ -124,6 +148,7 @@ impl HostController {
         event: PhysicalEvent,
     ) -> (Down, Option<Presentation>) {
         if !self.revoker.current()
+            || self.terminated_owner()
             || !self.host.key_authorized(live)
             || context.mode != live.policy.mode
             || context.focused != live.focused
@@ -240,12 +265,16 @@ impl HostController {
     /// OnTestKeyUp: only the matching physical key in the same epoch.
     pub fn test_up(&self, live: Live, vk: u32, flags: u32) -> bool {
         self.revoker.current()
+            && !self.terminated_owner()
             && self.host.key_authorized(live)
             && self.ownership.test_up(live.policy.epoch, vk, flags)
     }
 
     pub fn physical_up(&mut self, live: Live, vk: u32, flags: u32) -> bool {
-        if !self.revoker.current() || !self.host.key_authorized(live) {
+        if !self.revoker.current()
+            || self.terminated_owner()
+            || !self.host.key_authorized(live)
+        {
             self.revoke();
             return false;
         }
@@ -270,7 +299,7 @@ impl HostController {
         deadline: Instant,
         mut authority: impl FnMut() -> Result<Live>,
     ) -> Result<PreeditResult> {
-        if self.blocks_input() {
+        if self.retire_terminated() || self.blocks_input() {
             return Ok(PreeditResult::Rejected);
         }
         if self.host.preflight_update(live, raw, deadline).is_err() {
@@ -324,7 +353,7 @@ impl HostController {
     }
 
     pub fn visible(&mut self, live: Live) -> Result<Option<(View, &[Row])>> {
-        if self.blocks_input() {
+        if self.retire_terminated() || self.blocks_input() {
             return Ok(None);
         }
         checked(self.host.visible(live))
@@ -337,7 +366,7 @@ impl HostController {
         request_id: u64,
         system: SystemAppearance,
     ) -> Result<Option<moxu_ui_spike::Model>> {
-        if self.blocks_input() {
+        if self.retire_terminated() || self.blocks_input() {
             return Ok(None);
         }
         let result = checked(self.host.model(live, context, request_id, system));
@@ -348,7 +377,7 @@ impl HostController {
     }
 
     pub fn key(&mut self, live: Live, token: Presentation, key: Key) -> Result<Navigation> {
-        if self.blocks_input() {
+        if self.retire_terminated() || self.blocks_input() {
             return Ok(Navigation::Ignored);
         }
         let result = checked(self.host.key(live, token, key));
@@ -359,7 +388,7 @@ impl HostController {
     }
 
     pub fn mouse_down(&mut self, live: Live, token: Presentation, index: u32) -> Result<bool> {
-        if self.blocks_input() {
+        if self.retire_terminated() || self.blocks_input() {
             return Ok(false);
         }
         let result = checked(self.host.mouse_down(live, token, index));
@@ -370,7 +399,7 @@ impl HostController {
     }
 
     pub fn mouse_up(&mut self, live: Live, token: Presentation, index: u32) -> Result<Navigation> {
-        if self.blocks_input() {
+        if self.retire_terminated() || self.blocks_input() {
             return Ok(Navigation::Ignored);
         }
         let result = checked(self.host.mouse_up(live, token, index));
@@ -383,6 +412,7 @@ impl HostController {
     /// Drive outside synchronous key callbacks; caller supplies the live
     /// snapshot for the original revision until Recorded.
     pub fn poll(&mut self, live: Live) -> Result<SelectionProgress> {
+        self.retire_terminated();
         if !self.revoker.current() {
             self.revoke();
         }

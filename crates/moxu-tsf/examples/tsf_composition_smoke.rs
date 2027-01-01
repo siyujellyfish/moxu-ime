@@ -1815,7 +1815,7 @@ mod probe {
             time::{Duration, Instant},
         };
         let remote_only = remote.is_some();
-        for scenario in if remote_only { 3..4 } else { 0..4 } {
+        for scenario in if remote_only { 3..4 } else { 0..5 } {
             let generation = NonZeroU32::new(runtime_generation.unwrap_or(7)).unwrap();
             let settings = Arc::new(Store::default());
             if runtime_generation.is_some() {
@@ -1925,6 +1925,52 @@ mod probe {
             let mut expected_preedit = before.clone();
             expected_preedit.extend("ming".encode_utf16());
             assert_eq!(data.borrow().text, expected_preedit);
+            if scenario == 4 {
+                let (view, _) = loop {
+                    assert_eq!(driver.tick()?, SelectionProgress::Waiting);
+                    if let Some(visible) = driver.visible()? {
+                        break visible;
+                    }
+                    assert!(Instant::now() < deadline);
+                    std::thread::yield_now();
+                };
+                // Simulate the application/TSF terminating the owned
+                // composition while a previously valid page is visible.
+                let owner: ITfContextOwnerCompositionServices = context.cast()?;
+                owner.TerminateComposition(None::<&ITfCompositionView>)?;
+                let after = data.borrow().text.clone();
+                assert!(driver.visible()?.is_none());
+                assert!(!driver.mouse_down(view.token, view.offset)?);
+                assert_eq!(
+                    driver.mouse_up(view.token, view.offset)?,
+                    Navigation::Ignored
+                );
+                assert!(!sink
+                    .OnTestKeyDown(context, WPARAM(0x4d), LPARAM(0x0032_0001))?
+                    .as_bool());
+                assert!(!sink
+                    .OnKeyDown(context, WPARAM(0x4d), LPARAM(0x0032_0001))?
+                    .as_bool());
+                assert_eq!(driver.tick()?, SelectionProgress::Retired);
+                assert_eq!(data.borrow().text, after);
+                assert!(reports.try_recv().is_err());
+                gate.invalidate();
+                drop(sink);
+                let (mut controller, _) = driver.into_controller()?;
+                let retire_deadline = Instant::now() + Duration::from_secs(2);
+                while !controller.try_reap() {
+                    assert!(Instant::now() < retire_deadline);
+                    std::thread::yield_now();
+                }
+                let mut owner = controller
+                    .take_retired_composition()
+                    .ok_or_else(|| fail(E_UNEXPECTED))?;
+                assert!(!owner.is_active());
+                edit(context, tid, move |cookie| owner.cancel(cookie))?;
+                assert_eq!(data.borrow().text, after);
+                println!("Externally terminated preedit hides candidates and rejects stale selection before C2: PASS");
+                continue;
+            }
             if scenario == 3 {
                 // New integrated path keeps the same COM sink and driver
                 // throughout query, reservation, deferred edit and A1.
