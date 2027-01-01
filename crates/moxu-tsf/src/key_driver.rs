@@ -345,6 +345,16 @@ impl HostKeyDriver {
         result
     }
 
+    /// Read-only fixture diagnostic under a granted read or write cookie.
+    /// # Safety
+    /// Caller owns the original apartment and context cookie.
+    #[doc(hidden)]
+    pub unsafe fn fixture_owned_caret(&self, cookie: u32) -> Result<Option<(bool, bool)>> {
+        let taken = self.take().ok_or_else(failed)?;
+        let state = taken.state.as_ref().ok_or_else(failed)?;
+        state.host.fixture_owned_caret(cookie)
+    }
+
     /// Diagnostic status for the disposable integration fixture. No text,
     /// cookie, grant or authority leaves the controller.
     #[doc(hidden)]

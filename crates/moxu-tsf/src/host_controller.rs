@@ -425,6 +425,26 @@ impl HostController {
         result
     }
 
+    /// Read-only fixture diagnostic: (active, caret matches owned end).
+    /// Does not authorize input, inspect text or return a COM range.
+    /// # Safety
+    /// The cookie belongs to the original context and owning apartment.
+    #[doc(hidden)]
+    pub unsafe fn fixture_owned_caret(&self, cookie: u32) -> Result<Option<(bool, bool)>> {
+        let restore = Restore {
+            owner: self.slot.take(),
+            slot: self.slot.clone(),
+        };
+        let Some(owner) = restore.owner.as_ref() else {
+            return Ok(None);
+        };
+        let caret = crate::composition::caret_range(&self.context, cookie)?;
+        Ok(Some((
+            owner.is_active(),
+            owner.caret_at_end(&caret, cookie)?,
+        )))
+    }
+
     pub fn ticket(&self) -> Option<&EditTicket> {
         self.selection.ticket()
     }

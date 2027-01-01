@@ -869,6 +869,31 @@ mod probe {
         })
     }
 
+    // Settle initial application/TSF messages before the first composition.
+    // The standalone fixture has already exercised its outer message loop;
+    // a fresh cross-process child must not postpone that loop until a
+    // candidate click. Bounded, no input injection and no driver callback.
+    unsafe fn settle_fixture_messages(manager: &ITfThreadMgr) -> Result<u32> {
+        let pump: ITfMessagePump = manager.cast()?;
+        for count in 0..256 {
+            let mut msg = MSG::default();
+            let mut available = BOOL(0);
+            pump.PeekMessageW(&mut msg, HWND::default(), 0, 0, PM_REMOVE.0, &mut available)?;
+            if !available.as_bool() {
+                return Ok(count);
+            }
+            if msg.message == WM_QUIT {
+                return Err(fail(E_UNEXPECTED));
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        Err(Error::new(
+            E_UNEXPECTED,
+            "fixture startup queue did not settle",
+        ))
+    }
+
     // Only this disposable fixture owns the entire thread message queue.
     // Production TSF callbacks must return without a nested wait/pump.
     unsafe fn await_fixture_edit(
@@ -1911,8 +1936,15 @@ mod probe {
                 let rect = Rc::new(Cell::new(None));
                 let out = rect.clone();
                 let ctx = context.clone();
+                let diagnostic = driver.clone();
                 edit_read(context, tid, move |cookie| {
                     out.set(caret_screen_rect(&ctx, cookie)?);
+                    if remote_only {
+                        println!(
+                            "RETAINED_OWNED before_hwnd={:?}",
+                            diagnostic.fixture_owned_caret(cookie)?
+                        );
+                    }
                     Ok(())
                 })?;
                 assert_eq!(rect.get(), Some(anchor));
@@ -1955,6 +1987,16 @@ mod probe {
                 assert!(!popup.visible());
                 assert!(driver.visible()?.is_none());
                 drop(popup);
+                if remote_only {
+                    let diagnostic = driver.clone();
+                    edit_read(context, tid, move |cookie| {
+                        println!(
+                            "RETAINED_OWNED after_click={:?}",
+                            diagnostic.fixture_owned_caret(cookie)?
+                        );
+                        Ok(())
+                    })?;
+                }
                 // The candidate HWND is gone, but the document geometry is
                 // still valid until the deferred edit has retired. Do not
                 // introduce an artificial layout loss during the write.
@@ -2381,7 +2423,14 @@ mod probe {
                         }
                         Ok(())
                     })?;
-                    println!("RETAINED_FRESH_CONTEXT_READY");
+                    let drained = settle_fixture_messages(&manager)?;
+                    // Revalidate the actual focused context after startup
+                    // messages, before any input or lease publication.
+                    let top = manager.GetFocus()?.GetTop()?;
+                    let actual: IUnknown = top.cast()?;
+                    let expected: IUnknown = context.cast()?;
+                    assert!(actual == expected);
+                    println!("RETAINED_FRESH_CONTEXT_READY drained={drained}");
                     return exercise_reserved_edit(
                         &manager,
                         &context,
