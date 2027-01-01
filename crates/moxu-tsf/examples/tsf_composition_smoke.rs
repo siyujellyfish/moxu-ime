@@ -1820,13 +1820,13 @@ mod probe {
                 let ctx = context.clone();
                 let lease = lease.clone();
                 if controller.start_selection(live, move |cookie| {
-                        let mut current = live;
-                        current.focused = lease.focused(&manager, &ctx)?;
-                        let at = caret_range(&ctx, cookie)?;
-                        if inspect(&ctx, &at, cookie) == ScopeHint::Restricted {
-                            current.eligibility = Eligibility::Sensitive;
-                        }
-                        Ok(current)
+                    let mut current = live;
+                    current.focused = lease.focused(&manager, &ctx)?;
+                    let at = caret_range(&ctx, cookie)?;
+                    if inspect(&ctx, &at, cookie) == ScopeHint::Restricted {
+                        current.eligibility = Eligibility::Sensitive;
+                    }
+                    Ok(current)
                 })? {
                     break;
                 }

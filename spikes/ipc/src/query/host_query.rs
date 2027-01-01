@@ -265,12 +265,7 @@ impl HostQuery {
     /// Check a proposed revision before a document edit, without queuing
     /// text or publishing anything. The owner must recheck under the
     /// granted cookie and call update only after a completed edit.
-    pub fn preflight_update(
-        &mut self,
-        live: Live,
-        raw: &str,
-        deadline: Instant,
-    ) -> io::Result<()> {
+    pub fn preflight_update(&mut self, live: Live, raw: &str, deadline: Instant) -> io::Result<()> {
         self.check(live)?;
         let now = Instant::now();
         if self.selection.is_some()
