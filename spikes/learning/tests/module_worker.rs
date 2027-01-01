@@ -613,6 +613,115 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     drop(supervisor);
     // Registry lock released by the independent process.
     drop(Registry::open(&path).unwrap());
+
+    // Restore the previous valid preference through the real settings
+    // writer. Only after the old child and worker have retired may the
+    // fixture start a separate process on a fresh endpoint.
+    let disabled = moxu_settings_spike::persistence::load(&root)
+        .unwrap()
+        .unwrap();
+    moxu_settings_spike::persistence::save(&root, Some(&disabled), &previous).unwrap();
+    let endpoint = format!(r"\\.\pipe\MoXu-spike-runtime-{}-2", std::process::id());
+    let mut command = Command::new(env!("CARGO_BIN_EXE_moxu-service"));
+    command
+        .arg("--disposable-fixture-pipe")
+        .arg(&root)
+        .args([
+            hex(&catalog),
+            hex(&words),
+            hex(&symbols),
+            hex(&bundle.context.digest),
+        ])
+        .arg(&endpoint)
+        .arg(std::process::id().to_string());
+    let mut restarted =
+        Supervisor::start(&mut command, endpoint, 2, Duration::from_secs(5)).unwrap();
+    assert!(restarted.worker_mut().is_err());
+    while !restarted.poll_ready().unwrap() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The disposable EXE starts a new process-local protocol session 1.
+    // The host Worker connection identity must nevertheless be fresh.
+    let fresh_scope = Scope {
+        stamp: moxu_core::snapshot::Stamp {
+            revision: revision(1),
+            ..scope.stamp
+        },
+        presentation: 1,
+        ..scope
+    };
+    let fresh_stamp = WorkerStamp {
+        connection: 2,
+        revision: 1,
+        generation: u64::from(generation.get()),
+    };
+    let begin = Begin {
+        scope: fresh_scope,
+        mode: InputMode::Zhuyin,
+        raw: "i".into(),
+    };
+    {
+        let worker = restarted.worker_mut().unwrap();
+        let error = worker
+            .submit(
+                stamp,
+                begin.encode(1).unwrap(),
+                Instant::now() + Duration::from_secs(2),
+            )
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    }
+    let mut exchange = |frame: Frame| {
+        let worker = restarted.worker_mut().unwrap();
+        let end = Instant::now() + Duration::from_secs(2);
+        worker.submit(fresh_stamp, frame, end).unwrap();
+        loop {
+            if let Some(frame) = worker.poll(fresh_stamp).unwrap() {
+                break frame;
+            }
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let response = exchange(begin.encode(1).unwrap());
+    let meta = begin.accept(&response, 1).unwrap();
+    assert_eq!(meta.rows[0].candidate.surface, "喔");
+    let page = Request {
+        scope: fresh_scope,
+        offset: 0,
+        limit: 9,
+    };
+    let response = exchange(page.encode(2).unwrap());
+    let page = moxu_ipc_spike::query::snapshot_page::accept(&response, 2, page).unwrap();
+    let index = page
+        .rows
+        .iter()
+        .position(|row| row.dictionary_id == target)
+        .unwrap() as u32;
+    let response = exchange(
+        Choice {
+            scope: fresh_scope,
+            index,
+        }
+        .encode(3)
+        .unwrap(),
+    );
+    assert_eq!(Receipt::accept(&response, 3, 3).unwrap(), Receipt::Reserved);
+    // Disconnect without A1, while a real reservation is pending.
+    // The EXE must exit normally and release the registry again.
+    restarted.begin_shutdown(Duration::from_secs(5)).unwrap();
+    assert!(restarted.worker_mut().is_err());
+    let status = loop {
+        if let Some(status) = restarted.poll_shutdown().unwrap() {
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!(status.success());
+    assert!(restarted.poll_shutdown().is_err());
+    drop(restarted);
+    drop(Registry::open(&path).unwrap());
+    println!("Service EXE restart: fresh worker, stale stamp rejected, pending reservation discarded: PASS");
     let db = Learning::open(&database).unwrap();
     let id = target.unwrap();
     assert_eq!(
