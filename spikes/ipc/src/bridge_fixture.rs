@@ -125,7 +125,10 @@ pub fn run_retained(
     use moxu_core::{input::Eligibility, snapshot::VersionedEngine};
     let sid = current_sid()?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let name = format!(r"\\.\pipe\MoXu-spike-retained-{}-{stamp}", std::process::id());
+    let name = format!(
+        r"\\.\pipe\MoXu-spike-retained-{}-{stamp}",
+        std::process::id()
+    );
     let mut pipe = Pipe::create(&name, &sid)?;
     let mut child = ChildGuard(
         Command::new(executable)

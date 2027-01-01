@@ -146,3 +146,5 @@ No registration or activation. Controlled Windows 11 x64 standard-user environme
 2027-01-01: 53146313606 / 164575222014 exact 8ca3763 stopped at rustfmt, only candidate_popup.rs line wrap. Apply exact logged formatting; baseline remains 0c6e4ee. Retry existing cumulative checkpoint, no activation.
 
 2027-01-01: 53146871439 / 164576992037 exact 8f7bd15 passed selected format, failed TSF example compile E0308 at OnSetFocus(BOOL(0)); windows 0.62.2 caller expects bool. Correct to false. 0027feb staged retained COM/HWND authenticated pipe and independent SQLite fixture, no production Runtime claim; now trigger cumulative checkpoint including both fixes and retained bridge. Baseline remains 0c6e4ee. No activation/model change/registration.
+
+2027-01-01: 53147280352 / 164578281475 exact f12eb8b stopped at strict rustfmt in bridge_fixture.rs (one format! wrap); apply exact logged correction. Baseline remains 0c6e4ee. Retry cumulative checkpoint; no activation.
