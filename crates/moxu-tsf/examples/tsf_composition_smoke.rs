@@ -988,9 +988,19 @@ mod probe {
         if denied.is_ok()
             || state.borrow().snapshot() != initial
             || String::from_utf16_lossy(&data.borrow().text) != before
+            || focus.get()
+            || test(0x41)?.as_bool()
+            || down(0x41)?.as_bool()
         {
             return Err(fail(E_UNEXPECTED));
         }
+        // The shared COM sink revokes on every failed dispatch. The
+        // private fixture can establish a fresh epoch only because no
+        // composition was created and it owns the synthetic store.
+        assert!(slot.borrow().is_none());
+        sink.OnSetFocus(true)?;
+        assert!(test(0x41)?.as_bool());
+        println!("Shared COM denied lock revokes old input; explicit fixture focus renewal: PASS");
         for vk in [0x41, 0x55, 0xbf, 8, 0xbf] {
             if !test(vk)?.as_bool() || !down(vk)?.as_bool() {
                 return Err(fail(E_UNEXPECTED));

@@ -154,6 +154,41 @@ impl ITfKeyEventSink_Impl for KeySink_Impl {
 mod tests {
     use super::*;
 
+    #[derive(Default)]
+    struct FaultDriver {
+        revoked: Cell<u32>,
+    }
+
+    impl KeyDriver for FaultDriver {
+        fn revoke(&self) {
+            self.revoked.set(self.revoked.get() + 1);
+        }
+
+        fn focus_changed(&self, _: bool) -> Result<()> {
+            Ok(())
+        }
+
+        fn test_down(&self, _: &ITfContext, _: WPARAM, _: LPARAM) -> Result<bool> {
+            Ok(false)
+        }
+
+        fn down(&self, _: &ITfContext, _: WPARAM, _: LPARAM) -> Result<bool> {
+            Err(Error::from_hresult(E_UNEXPECTED))
+        }
+    }
+
+    #[test]
+    fn callback_error_and_panic_revoke_but_success_does_not() {
+        let driver = FaultDriver::default();
+        assert!(!invoke(&driver, || Ok(false)).unwrap());
+        assert_eq!(driver.revoked.get(), 0);
+        let error = invoke::<bool>(&driver, || Err(Error::from_hresult(E_UNEXPECTED)));
+        assert!(error.is_err());
+        assert_eq!(driver.revoked.get(), 1);
+        assert!(invoke::<bool>(&driver, || panic!("synthetic callback fault")).is_err());
+        assert_eq!(driver.revoked.get(), 2);
+    }
+
     #[test]
     fn nested_dispatch_never_releases_outer_guard() {
         let busy = Cell::new(false);

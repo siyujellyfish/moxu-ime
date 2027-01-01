@@ -213,6 +213,7 @@ fn runtime_bridge(
             id: id.row.get(),
         }
     };
+    assert!(runtime.connect_bound(probe, &binding, &layout).is_err());
     let lease = Lease::from_settings(&binding, 2, Eligibility::Allowed, true)?;
     assert!(lease.learning);
     let endpoint = format!(
@@ -246,6 +247,7 @@ fn runtime_bridge(
         )
     }));
     assert!(child.0.wait()?.success());
+    assert!(runtime.connect_bound(lease, &binding, &layout).is_err());
     drop(runtime);
     let db = Learning::open(&database).map_err(|_| "runtime fixture reopen")?;
     assert_eq!(
