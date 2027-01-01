@@ -16,3 +16,6 @@
 - P3.1 剩餘架構/品質與資源風險：owned FST 保留，persistent zero-copy mmap 仍未交付；先安全 backing、不可變資源及故障隔離、獨立比較，再決定採用。實際四模組合併資源、天雨路滑缺失、今 rank41、語料授權與保存仍須在相應可執行工作中處理；原 K 和發布 hold 保留。原 V1.0 ZIP 全量追溯仍未完成。
 - P4 可先完成安裝交易、安全路徑、更新失敗注入、回滾、備份、包裝與合成端對端；僅外部實際執行移交。
 仍使用兩個既有分支與原 PR 預算。此文件不改 CI 或 branch protection，不推進驗證基準，不開 PR 或發布。
+
+## Shared key callback adapter (staged 2027-01-01)
+Move the COM ITfKeyEventSink implementation into the TSF library's shared KeySink; installed Processor still constructs driver=None with the original revocation-only FocusInvalidator. Detached KeyDriver adapter does not advise or authorize a TIP. It rejects null context and nested key dispatch, invalidates focus before nested focus notifications, and catches driver panics at COM boundary. Explicit independent host policy and physical key ownership remain driver obligations; actual commit errors require reconciliation, no replay. Existing real TSF synthetic document uses the shared detached COM adapter with its fixture-only driver; original preview, denial, commit/cancel, caret/focus, async selection and learning regressions retained. Add pure nested guard test. This staging commit does not touch the existing checkpoint while eafeabd's cumulative format retry runs. No active sink, production IPC hookup, real Win11 authority, merge or baseline advance. New code not yet compiled.

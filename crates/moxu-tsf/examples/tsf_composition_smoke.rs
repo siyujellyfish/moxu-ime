@@ -17,6 +17,7 @@ mod probe {
         async_edit::{EditStatus, EditTicket},
         composition::{apply_owned, caret_range, Composition, EditIntent},
         host_edit::{HostEdit, HostOutcome, HostReceipt},
+        key_sink::{detached_sink, KeyDriver},
         layout::caret_screen_rect,
         privacy::{inspect, ScopeHint},
         session_gate::{Lease, SessionGate, SessionStamp},
@@ -673,15 +674,14 @@ mod probe {
         Ok(())
     }
 
-    // Deliberately example-only. This COM object is never advised by the
-    // installed service. Its allow decision is bound to this owned text store.
+    // The driver is deliberately example-only. Its allow decision is bound
+    // to this owned text store; the COM adapter is the shared library sink.
     #[derive(Clone, Copy)]
     enum FixtureAction {
         Edit(Key),
         Commit,
     }
 
-    #[implement(ITfKeyEventSink)]
     struct FixtureKeys {
         context: ITfContext,
         tid: u32,
@@ -689,23 +689,18 @@ mod probe {
         session: Rc<RefCell<InputSession>>,
         slot: Rc<RefCell<Option<Composition>>>,
         focused: Rc<Cell<bool>>,
-        busy: Cell<bool>,
     }
 
-    impl FixtureKeys_Impl {
+    impl FixtureKeys {
         fn action(
             &self,
-            context: Ref<'_, ITfContext>,
+            context: &ITfContext,
             w: WPARAM,
             l: LPARAM,
         ) -> Option<FixtureAction> {
             // lParam=1 is the harness's deliberately restricted event format.
             // This is not a Windows keyboard layout/modifier decoder.
-            if !self.focused.get()
-                || self.busy.get()
-                || context.as_ref() != Some(&self.context)
-                || l.0 != 1
-            {
+            if !self.focused.get() || context != &self.context || l.0 != 1 {
                 return None;
             }
             let session = self.session.try_borrow().ok()?;
@@ -723,18 +718,19 @@ mod probe {
         }
     }
 
-    impl ITfKeyEventSink_Impl for FixtureKeys_Impl {
-        fn OnSetFocus(&self, foreground: BOOL) -> Result<()> {
-            if self.busy.get() {
-                return Err(fail(E_UNEXPECTED));
-            }
+    impl KeyDriver for FixtureKeys {
+        fn revoke(&self) {
+            self.focused.set(false);
+        }
+
+        fn focus_changed(&self, foreground: bool) -> Result<()> {
             // A focus loss invalidates the selection immediately; the fixture
             // owner, not this callback, must settle any outstanding composition.
             self.focused.set(false);
             self.session
                 .borrow_mut()
                 .reset(Eligibility::Unknown, InputMode::Auto);
-            if foreground.as_bool() {
+            if foreground {
                 if self.slot.borrow().is_some() {
                     return Err(fail(E_UNEXPECTED));
                 }
@@ -746,28 +742,15 @@ mod probe {
             Ok(())
         }
 
-        fn OnTestKeyDown(
-            &self,
-            context: Ref<'_, ITfContext>,
-            w: WPARAM,
-            l: LPARAM,
-        ) -> Result<BOOL> {
+        fn test_down(&self, context: &ITfContext, w: WPARAM, l: LPARAM) -> Result<bool> {
             // Query only; do not create composition, advance generation or mutate text.
-            Ok(BOOL(i32::from(self.action(context, w, l).is_some())))
+            Ok(self.action(context, w, l).is_some())
         }
 
-        fn OnKeyDown(&self, context: Ref<'_, ITfContext>, w: WPARAM, l: LPARAM) -> Result<BOOL> {
+        fn down(&self, context: &ITfContext, w: WPARAM, l: LPARAM) -> Result<bool> {
             let Some(action) = self.action(context, w, l) else {
-                return Ok(BOOL(0));
+                return Ok(false);
             };
-            struct Busy<'a>(&'a Cell<bool>);
-            impl Drop for Busy<'_> {
-                fn drop(&mut self) {
-                    self.0.set(false);
-                }
-            }
-            self.busy.set(true);
-            let _busy = Busy(&self.busy);
             let ctx = self.context.clone();
             let state = self.session.clone();
             let slot = self.slot.clone();
@@ -837,17 +820,7 @@ mod probe {
                 result.set(applied?);
                 Ok(())
             })?;
-            Ok(BOOL(i32::from(handled.get())))
-        }
-
-        fn OnTestKeyUp(&self, _: Ref<'_, ITfContext>, _: WPARAM, _: LPARAM) -> Result<BOOL> {
-            Ok(BOOL(0))
-        }
-        fn OnKeyUp(&self, _: Ref<'_, ITfContext>, _: WPARAM, _: LPARAM) -> Result<BOOL> {
-            Ok(BOOL(0))
-        }
-        fn OnPreservedKey(&self, _: Ref<'_, ITfContext>, _: *const GUID) -> Result<BOOL> {
-            Ok(BOOL(0))
+            Ok(handled.get())
         }
     }
 
@@ -962,16 +935,14 @@ mod probe {
         let state = Rc::new(RefCell::new(InputSession::default()));
         let slot = Rc::new(RefCell::new(None));
         let focus = Rc::new(Cell::new(false));
-        let sink: ITfKeyEventSink = FixtureKeys {
+        let sink = detached_sink(FixtureKeys {
             context: context.clone(),
             tid,
             engine,
             session: state.clone(),
             slot: slot.clone(),
             focused: focus.clone(),
-            busy: Cell::new(false),
-        }
-        .into();
+        });
         let before = String::from_utf16_lossy(&data.borrow().text);
         let down = |vk| sink.OnKeyDown(context, WPARAM(vk), LPARAM(1));
         let test = |vk| sink.OnTestKeyDown(context, WPARAM(vk), LPARAM(1));

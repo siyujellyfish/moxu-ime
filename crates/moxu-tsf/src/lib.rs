@@ -8,7 +8,7 @@ pub mod edit_session;
 #[cfg(windows)]
 pub mod host_edit;
 #[cfg(windows)]
-mod key_sink;
+pub mod key_sink;
 #[cfg(windows)]
 pub mod layout;
 pub mod preedit;
