@@ -1,5 +1,7 @@
 # Explicit development milestone; exact hashes observed in 52736985096, not distribution approval.
+param([string]$ExportRoot)
 $ErrorActionPreference = 'Stop'
+if ($ExportRoot -and ($env:CI -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or !(Test-Path -LiteralPath $ExportRoot -PathType Container))) { throw 'Resident symbol export requires disposable CI staging' }
 $limit = 64MB
 $root = Join-Path $env:RUNNER_TEMP ('moxu-symbols-' + [guid]::NewGuid().ToString('N'))
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
@@ -168,6 +170,12 @@ try {
     cargo run --locked --release -p moxu-resources --example symbol_pack_smoke -- $pack $hash
     if ($LASTEXITCODE -ne 0) { throw 'Symbol lookup failed' }
     Write-Output "SYMBOL_PACK manifest_sha256=$hash (development staging only)"
+    if ($ExportRoot) {
+        $destination = Join-Path $ExportRoot 'symbols'
+        if (Test-Path -LiteralPath $destination) { throw 'Resident symbol export destination already exists' }
+        Copy-Item -LiteralPath $pack -Destination $destination -Recurse
+        'NATIVE_RESIDENT_EXPORT symbols=true'
+    }
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
 }

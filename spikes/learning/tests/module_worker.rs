@@ -180,7 +180,6 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-
 // Separate resource residency checkpoint: actual verified loader and SQLite
 // with original tiny fixture packs, not the full production resource corpus.
 // Ordinary tests never load or download a translation model.
@@ -209,10 +208,7 @@ fn resident_modules_and_isolated_nmt() {
     assert_eq!(required("CI"), "true");
     assert_eq!(required("RUNNER_OS"), "Windows");
     assert_eq!(required("RUNNER_ARCH"), "X64");
-    let root = env::temp_dir().join(format!(
-        "moxu-native-resident-{}",
-        std::process::id()
-    ));
+    let root = env::temp_dir().join(format!("moxu-native-resident-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
     // Only remove our newly created fixture directory after locals drop.
     struct Cleanup(std::path::PathBuf);
@@ -222,30 +218,66 @@ fn resident_modules_and_isolated_nmt() {
         }
     }
     let _cleanup = Cleanup(root.clone());
-    let pinyin = stage(&root.join("pinyin-0000"), "pinyin\ti\t一\t20\n");
-    let zhuyin = stage(&root.join("zhuyin-0001"), "zhuyin\ti\t喔\t19\n");
-    let symbols = stage(&root.join("symbols"), "symbol\t喔\t★\t10\n");
-    let (word_rows, _) =
-        moxu_resources::words::import("安安\tan1 an1\n", "安安\t128\n").unwrap();
-    let words = stage(&root.join("words"), &word_rows);
-    let text = format!(
-        "MXU1\nsource_sha256={}\nshards=2\npinyin-0000\tpinyin\ti\ti\t1\t{}\nzhuyin-0001\tzhuyin\ti\ti\t1\t{}\n",
-        hex(&[8; 32]),
-        hex(&pinyin),
-        hex(&zhuyin)
-    );
-    std::fs::write(root.join("catalog.mxu"), &text).unwrap();
-    let catalog = sha256(text.as_bytes()).unwrap();
-    let (table, _) = moxu_resources::context::compile("一\t喔\n一\t喔\n").unwrap();
-    let context_path = root.join("context.tsv");
-    std::fs::write(&context_path, &table).unwrap();
-    let context_digest = sha256(table.as_bytes()).unwrap();
-    let words_path = root.join("words");
-    let symbols_path = root.join("symbols");
+    let pinned = match env::var("MOXU_NATIVE_RESIDENT_ROOT") {
+        Ok(path) => {
+            let path = std::path::PathBuf::from(path);
+            assert!(path.is_absolute() && path.is_dir());
+            Some(path)
+        }
+        Err(env::VarError::NotPresent) => None,
+        Err(_) => panic!("invalid resident bundle path"),
+    };
+    let scope = if pinned.is_some() {
+        "pinned_modules"
+    } else {
+        "fixture_modules"
+    };
+    let (catalog_path, catalog, words, symbols, context_digest) =
+        if let Some(path) = &pinned {
+            (
+                path.join("catalog"),
+                parse_digest("eebfdeabaaf2d6020a2045cd74038ab1e08b0cb5e8a1a79cbeea43b0764255ff")
+                    .unwrap(),
+                parse_digest("58a73369bcd86c5144c94c655e30da2ea45bcfee3c415c977ba36acccde4e6eb")
+                    .unwrap(),
+                parse_digest("d9ad79806737142a032c084450019f0e6432a00a3820e23451ca87f5b99cb539")
+                    .unwrap(),
+                parse_digest("726d15e9bc1bab5db39d1c1b8b609fb73346a0c95d407761f3ac6d795af0cd10")
+                    .unwrap(),
+            )
+        } else {
+            let pinyin = stage(&root.join("pinyin-0000"), "pinyin\ti\t一\t20\n");
+            let zhuyin = stage(&root.join("zhuyin-0001"), "zhuyin\ti\t喔\t19\n");
+            let symbols = stage(&root.join("symbols"), "symbol\t喔\t★\t10\n");
+            let (word_rows, _) = moxu_resources::words::import("安安\tan1 an1\n", "安安\t128\n").unwrap();
+            let words = stage(&root.join("words"), &word_rows);
+            let text = format!(
+                "MXU1\nsource_sha256={}\nshards=2\npinyin-0000\tpinyin\ti\ti\t1\t{}\nzhuyin-0001\tzhuyin\ti\ti\t1\t{}\n",
+                hex(&[8; 32]),
+                hex(&pinyin),
+                hex(&zhuyin)
+            );
+            std::fs::write(root.join("catalog.mxu"), &text).unwrap();
+            let catalog = sha256(text.as_bytes()).unwrap();
+            let (table, _) = moxu_resources::context::compile("一\t喔\n一\t喔\n").unwrap();
+            let context_path = root.join("context.tsv");
+            std::fs::write(&context_path, &table).unwrap();
+            let context_digest = sha256(table.as_bytes()).unwrap();
+            (root.clone(), catalog, words, symbols, context_digest)
+        };
+    let resource_root = pinned.as_ref().unwrap_or(&root);
+    let words_path = resource_root.join("words");
+    let symbols_path = resource_root.join("symbols");
+    let context_path = resource_root.join("context.tsv");
+    let (key, mode, wanted, shards, word_cost) = if pinned.is_some() {
+        ("ming4", InputMode::Pinyin, "命", 4, 1028)
+    } else {
+        ("i", InputMode::Auto, "喔", 2, 0)
+    };
     let mut worker = ShardWorker::open_bundle(
         WorkerBundle {
             catalog: PinnedResource {
-                path: &root,
+                path: &catalog_path,
                 digest: catalog,
             },
             words: PinnedResource {
@@ -260,27 +292,40 @@ fn resident_modules_and_isolated_nmt() {
                 path: &context_path,
                 digest: context_digest,
             },
-            word_cost: 0,
+            word_cost,
             preload: Some(InputMode::Auto),
         },
         Registry::provision(&root.join("registry")).unwrap(),
     )
     .unwrap();
-    assert_eq!(worker.cached_shards(), 2);
+    assert_eq!(worker.cached_shards(), shards);
     let layout = ZhuyinLayout::default();
     let mut db = Learning::open(&root.join("learn.sqlite")).unwrap();
     let revision = |value| NonZeroU64::new(value).unwrap();
     let candidates = worker
-        .query(revision(1), "i", InputMode::Auto, &layout, Eligibility::Allowed)
+        .query(
+            revision(1),
+            key,
+            mode,
+            &layout,
+            Eligibility::Allowed,
+        )
         .unwrap();
     let stamp = candidates.stamp();
-    let page = candidates.page(stamp, 0, 9).unwrap();
-    let index = page
-        .items
-        .iter()
-        .position(|item| item.candidate().surface == "喔")
-        .unwrap();
-    let row = page.items[index].dictionary_id().unwrap();
+    // Locate the known candidate across bounded pages, not just the top 9.
+    let mut offset = 0;
+    let (index, row) = loop {
+        let page = candidates.page(stamp, offset, 64).unwrap();
+        if let Some((index, row)) = page.items.iter().enumerate().find_map(|(index, item)| {
+            (item.candidate().surface == wanted)
+                .then(|| item.dictionary_id().map(|row| (offset + index, row)))
+                .flatten()
+        }) {
+            break (index, row);
+        }
+        offset += page.items.len();
+        assert!(offset < page.total && !page.items.is_empty());
+    };
     let policy = CommitPolicy {
         stamp,
         enabled: true,
@@ -373,19 +418,22 @@ fn resident_modules_and_isolated_nmt() {
             let set = worker
                 .query_personalized(
                     revision(query_revision),
-                    "i",
-                    InputMode::Auto,
+                    key,
+                    mode,
                     &layout,
                     Eligibility::Allowed,
                     &mut provider,
                 )
                 .unwrap();
-            assert!(set
-                .page(set.stamp(), 0, 9)
-                .unwrap()
-                .items
-                .iter()
-                .any(|item| item.dictionary_id() == Some(row)));
+            let mut offset = 0;
+            loop {
+                let page = set.page(set.stamp(), offset, 64).unwrap();
+                if page.items.iter().any(|item| item.dictionary_id() == Some(row)) {
+                    break;
+                }
+                offset += page.items.len();
+                assert!(offset < page.total && !page.items.is_empty());
+            }
             let sample = service.memory_sample().unwrap().unwrap();
             samples += 1;
             let ws = sample.parent_ws + sample.worker_ws;
@@ -420,10 +468,15 @@ fn resident_modules_and_isolated_nmt() {
     }
     assert_eq!(service.state(), State::Empty);
     println!(
-        "NATIVE_RESIDENT_MEMORY {direction_name} samples={samples} paired_ws_bytes={max_ws} paired_private_bytes={max_private} service_at_ws_peak={} worker_at_ws_peak={} scope=fixture_modules",
+        "NATIVE_RESIDENT_MEMORY {direction_name} samples={samples} paired_ws_bytes={max_ws} paired_private_bytes={max_private} service_at_ws_peak={} worker_at_ws_peak={} scope={scope}",
         peak.0, peak.1
     );
     println!(
-        "NATIVE_RESIDENT_PASS {direction_name} requests=2 modules=4 learning_unchanged=true reaped=true"
+        "NATIVE_RESIDENT_PASS {direction_name} requests=2 modules=4 learning_unchanged=true reaped=true scope={scope}"
     );
+    // A two-process excess already fails the engineering screen. A pass
+    // cannot establish the full three-process product gate.
+    if pinned.is_some() {
+        assert!(max_ws <= 400_000_000, "resident pair exceeds product WS budget");
+    }
 }

@@ -58,6 +58,25 @@ $env:MKL_NUM_THREADS = '2'
 . (Join-Path $PSScriptRoot 'measure.ps1')
 $failures = @()
 if ($TuneAllocator) {
+    # Reuse exact source pipelines; stage once for both directions. A changed
+    # weekly archive is a real blocker, never use a substitute or fixture
+    # under the pinned label. Still execute independent native fixtures.
+    $residentRoot = Join-Path $Root 'resident-pinned'
+    $residentReady = $false
+    $priorContext = $env:CONTEXT_SOURCE
+    try {
+        New-Item -ItemType Directory -Path $residentRoot | Out-Null
+        $env:CONTEXT_SOURCE = 'true'
+        & (Join-Path $PSScriptRoot '../../tools/ci/inspect-naer.ps1') -ExportRoot $residentRoot
+        & (Join-Path $PSScriptRoot '../../tools/ci/inspect-symbols.ps1') -ExportRoot $residentRoot
+        $residentReady = $true
+        'NATIVE_PINNED_RESIDENT_STAGE_PASS'
+    } catch {
+        $failures += "Pinned resident resource staging : $_"
+        Write-Warning "Pinned resident resource staging : $_"
+    } finally {
+        $env:CONTEXT_SOURCE = $priorContext
+    }
     $ref = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'evidence/52956538976.json') -Raw | ConvertFrom-Json
     $h1 = (Resolve-Path (Join-Path $PSScriptRoot '../../docs/phase3/nmt-holdout-h1.tsv')).Path
     "HOLDOUT_SHA256 $((Get-FileHash -LiteralPath $h1).Hash.ToLowerInvariant())"
@@ -112,7 +131,9 @@ if ($TuneAllocator) {
                 try {
                     if (Test-Path Env:MOXU_NATIVE_APPCONTAINER_SID) { throw 'Unexpected native isolation setting' }
                     Checked cargo @('test','--manifest-path','spikes/ipc/Cargo.toml','--locked','--test','nmt_native','--','--ignored','--nocapture')
-                    & (Join-Path $PSScriptRoot '../../tools/nmt-research/run-native-appcontainer.ps1') -Root $Root
+                    $nativeArgs = @{ Root = $Root }
+                    if ($residentReady) { $nativeArgs.ResidentRoot = $residentRoot }
+                    & (Join-Path $PSScriptRoot '../../tools/nmt-research/run-native-appcontainer.ps1') @nativeArgs
                 } finally {
                     foreach ($key in @('MOXU_NATIVE_EXE','MOXU_NATIVE_MODELS','MOXU_NATIVE_EXE_BYTES','MOXU_NATIVE_DLL_BYTES','MOXU_NATIVE_EXE_SHA256','MOXU_NATIVE_DLL_SHA256','MOXU_NATIVE_DIRECTION','MOXU_NATIVE_REFERENCE')) {
                         Remove-Item "Env:$key" -ErrorAction SilentlyContinue

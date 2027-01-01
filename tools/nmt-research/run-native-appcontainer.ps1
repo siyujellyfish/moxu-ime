@@ -1,7 +1,7 @@
 # Same-build native AppContainer research only. Fresh profile and private
 # copies of exactly one model direction and the verified runtime. No global
 # firewall changes, inherited credentials, network exemption or fallback.
-param([Parameter(Mandatory)][string]$Root)
+param([Parameter(Mandatory)][string]$Root, [string]$ResidentRoot)
 $ErrorActionPreference = 'Stop'
 if ($env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or $env:CI -ne 'true') {
     throw 'Disposable Windows x64 CI runner required'
@@ -101,10 +101,23 @@ try {
     if (@($pipeObservations | Where-Object { $_ -cmatch $memoryPattern }).Count -ne 1) { throw 'Missing native triplet memory observation' }
     & cargo test --manifest-path spikes/learning/Cargo.toml --locked --test module_worker -- --ignored --nocapture | Tee-Object -Variable resident
     if ($LASTEXITCODE -ne 0) { throw 'Native resident resource fixture failed' }
-    if (@($resident | Where-Object { $_ -ceq "NATIVE_RESIDENT_PASS $direction requests=2 modules=4 learning_unchanged=true reaped=true" }).Count -ne 1) { throw 'Missing resident resource completion marker' }
+    if (@($resident | Where-Object { $_ -ceq "NATIVE_RESIDENT_PASS $direction requests=2 modules=4 learning_unchanged=true reaped=true scope=fixture_modules" }).Count -ne 1) { throw 'Missing resident resource completion marker' }
     $residentPattern = "^NATIVE_RESIDENT_MEMORY $direction samples=\d+ paired_ws_bytes=\d+ paired_private_bytes=\d+ service_at_ws_peak=\d+ worker_at_ws_peak=\d+ scope=fixture_modules$"
     if (@($resident | Where-Object { $_ -cmatch $residentPattern }).Count -ne 1) { throw 'Missing resident memory observation' }
     "NATIVE_ISOLATION_PASS $direction requests=40 service_requests=2 pipe_requests=2 pending_discarded=1 resident_requests=2"
+    if ($ResidentRoot) {
+        if (Test-Path Env:MOXU_NATIVE_RESIDENT_ROOT) { throw 'Unexpected resident override' }
+        try {
+            $env:MOXU_NATIVE_RESIDENT_ROOT = $ResidentRoot
+            & cargo test --manifest-path spikes/learning/Cargo.toml --release --locked --test module_worker -- --ignored --nocapture | Tee-Object -Variable pinned
+            if ($LASTEXITCODE -ne 0) { throw 'Pinned resident resource inference or memory screen failed' }
+            if (@($pinned | Where-Object { $_ -ceq "NATIVE_RESIDENT_PASS $direction requests=2 modules=4 learning_unchanged=true reaped=true scope=pinned_modules" }).Count -ne 1) { throw 'Missing pinned resident completion marker' }
+            if (@($pinned | Where-Object { $_ -cmatch $residentPattern.Replace('scope=fixture_modules','scope=pinned_modules') }).Count -ne 1) { throw 'Missing pinned resident memory observation' }
+            "NATIVE_PINNED_RESIDENT_PASS $direction requests=2 pair_budget=400000000"
+        } finally {
+            Remove-Item Env:MOXU_NATIVE_RESIDENT_ROOT -ErrorAction SilentlyContinue
+        }
+    }
 } finally {
     $env:MOXU_NATIVE_EXE = $originalExe
     $env:MOXU_NATIVE_MODELS = $originalModels

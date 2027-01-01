@@ -1,6 +1,8 @@
 # Explicit pinned source normalization; no distribution approval.
 # Uses Windows PowerShell/.NET only; never opens Excel or executes workbook content.
+param([string]$ExportRoot)
 $ErrorActionPreference = 'Stop'
+if ($ExportRoot -and ($env:CI -ne 'true' -or $env:RUNNER_OS -ne 'Windows' -or $env:RUNNER_ARCH -ne 'X64' -or $env:CONTEXT_SOURCE -ne 'true' -or !(Test-Path -LiteralPath $ExportRoot -PathType Container))) { throw 'Resident export requires explicit disposable pinned context staging' }
 $limit = 64MB
 $xmlLimit = 128MB
 $root = Join-Path $env:RUNNER_TEMP ('moxu-naer-' + [guid]::NewGuid().ToString('N'))
@@ -317,6 +319,15 @@ try {
         cargo run --locked --release -p moxu-resources --example context_holdout -- $catalog $catalogHash $pack $manifestHash $tsv $held $heldHash $contextTable $modelHash $evaluationRegistry
         if ($LASTEXITCODE -ne 0) { throw 'Context holdout evaluation failed' }
         Write-Output 'CONTEXT_MILESTONE: PASS (measurement only; source preservation, attribution and language-quality review remain open)'
+        if ($ExportRoot) {
+            foreach ($name in @('catalog','words','context.tsv')) {
+                if (Test-Path -LiteralPath (Join-Path $ExportRoot $name)) { throw 'Resident export destination already exists' }
+            }
+            Copy-Item -LiteralPath $catalog -Destination (Join-Path $ExportRoot 'catalog') -Recurse
+            Copy-Item -LiteralPath $pack -Destination (Join-Path $ExportRoot 'words') -Recurse
+            Copy-Item -LiteralPath $contextTable -Destination (Join-Path $ExportRoot 'context.tsv')
+            'NATIVE_RESIDENT_EXPORT catalog=true words=true context=true'
+        }
     }
 
 
