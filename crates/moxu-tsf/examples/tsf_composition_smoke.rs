@@ -692,12 +692,7 @@ mod probe {
     }
 
     impl FixtureKeys {
-        fn action(
-            &self,
-            context: &ITfContext,
-            w: WPARAM,
-            l: LPARAM,
-        ) -> Option<FixtureAction> {
+        fn action(&self, context: &ITfContext, w: WPARAM, l: LPARAM) -> Option<FixtureAction> {
             // lParam=1 is the harness's deliberately restricted event format.
             // This is not a Windows keyboard layout/modifier decoder.
             if !self.focused.get() || context != &self.context || l.0 != 1 {

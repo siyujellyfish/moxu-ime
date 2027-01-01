@@ -122,8 +122,7 @@ impl ITfKeyEventSink_Impl for KeySink_Impl {
         // focus notification cannot grant a new epoch on the old stack.
         invoke(driver, || {
             driver.revoke();
-            let _busy =
-                Busy::enter(&self.busy).ok_or_else(|| Error::from_hresult(E_UNEXPECTED))?;
+            let _busy = Busy::enter(&self.busy).ok_or_else(|| Error::from_hresult(E_UNEXPECTED))?;
             driver.focus_changed(foreground.as_bool())
         })
     }

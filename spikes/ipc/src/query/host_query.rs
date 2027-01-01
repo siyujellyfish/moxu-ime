@@ -177,7 +177,10 @@ impl HostQuery {
 
     fn poll_inner(&mut self, live: Live) -> io::Result<bool> {
         self.current(live)?;
-        if self.deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        if self
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
             return Err(invalid());
         }
         if let Some(flight) = &self.flight {
