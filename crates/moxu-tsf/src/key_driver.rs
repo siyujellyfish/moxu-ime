@@ -3,7 +3,9 @@
 use crate::{
     edit_session::request_sync_write,
     host_controller::{HostController, PhysicalDispatch, PhysicalEvent, PreeditResult, Revoker},
+    host_edit::HostOutcome,
     key_sink::KeyDriver,
+    reserved_edit::SelectionProgress,
 };
 use moxu_core::{input::Eligibility, phonetic::ZhuyinLayout};
 use moxu_ipc_spike::query::{
@@ -12,6 +14,7 @@ use moxu_ipc_spike::query::{
     key_policy::{Context, Phase, PhysicalKey, Press, Route},
     keyboard::current_key_down,
 };
+use moxu_ui_spike::navigation::{Presentation, View};
 use std::{
     cell::Cell,
     num::NonZeroU64,
@@ -35,6 +38,7 @@ struct State {
     live: Live,
     raw: String,
     phase: Phase,
+    initialized: bool,
 }
 
 struct Shared {
@@ -100,6 +104,7 @@ impl HostKeyDriver {
                 live: initial,
                 raw: String::new(),
                 phase: Phase::Composing,
+                initialized: false,
             })),
             revoker,
             context,
@@ -187,6 +192,129 @@ impl HostKeyDriver {
                 .is_some(),
             _ => true,
         }
+    }
+
+    /// Advance one bounded event-loop step, never from a key or edit
+    /// callback. The controller remains owned by the same COM driver.
+    ///
+    /// # Safety
+    /// Caller owns the original apartment and active client ID; must
+    /// serialize event-loop calls and deliver TSF messages separately.
+    /// No nested message pump or synchronous service wait.
+    pub unsafe fn tick(&self) -> Result<SelectionProgress> {
+        let Some(mut taken) = self.take() else {
+            return Ok(SelectionProgress::Waiting);
+        };
+        let state = taken.state.as_mut().ok_or_else(failed)?;
+        let result = (|| {
+            if self.live(&self.0.context, state)?.is_none() {
+                state.host.revoke();
+                return state.host.poll(state.live);
+            }
+            // No service revision exists before the first completed edit.
+            if !state.initialized {
+                return Ok(SelectionProgress::Waiting);
+            }
+            let progress = state.host.poll(state.live)?;
+            match progress {
+                SelectionProgress::Recorded(HostOutcome::Applied) => {
+                    state.raw.clear();
+                    state.phase = Phase::Composing;
+                }
+                SelectionProgress::Recorded(_) | SelectionProgress::Retired => {
+                    state.host.revoke();
+                }
+                SelectionProgress::Waiting if state.host.blocks_input() => {
+                    let authority = self.0.authority.clone();
+                    let revision = state.live.revision;
+                    state.host.start_selection(state.live, move |cookie| {
+                        authority(revision, Some(cookie))
+                    })?;
+                }
+                SelectionProgress::Waiting => {}
+            }
+            Ok(progress)
+        })();
+        if result.is_err() {
+            state.host.revoke();
+        }
+        result
+    }
+
+    /// Owned display-only snapshot; never hold a controller borrow over
+    /// rendering, hit testing or a COM call. Validate the token again on
+    /// every UI event. The actual candidate is still reserved by C2.
+    pub fn visible(&self) -> Result<Option<(View, Vec<String>)>> {
+        let Some(mut taken) = self.take() else {
+            return Ok(None);
+        };
+        let state = taken.state.as_mut().ok_or_else(failed)?;
+        let result = (|| {
+            let Some(live) = self.live(&self.0.context, state)? else {
+                return Ok(None);
+            };
+            if !state.initialized {
+                return Ok(None);
+            }
+            Ok(state.host.visible(live)?.map(|(view, rows)| {
+                (
+                    view,
+                    rows.iter()
+                        .map(|row| row.candidate.surface.clone())
+                        .collect(),
+                )
+            }))
+        })();
+        if result.is_err() {
+            state.host.revoke();
+        }
+        result
+    }
+
+    pub fn mouse_down(&self, token: Presentation, index: u32) -> Result<bool> {
+        let Some(mut taken) = self.take() else {
+            return Ok(false);
+        };
+        let state = taken.state.as_mut().ok_or_else(failed)?;
+        let result = (|| {
+            let Some(live) = self.live(&self.0.context, state)? else {
+                state.host.revoke();
+                return Ok(false);
+            };
+            if !state.initialized {
+                return Ok(false);
+            }
+            state.host.mouse_down(live, token, index)
+        })();
+        if result.is_err() {
+            state.host.revoke();
+        }
+        result
+    }
+
+    pub fn mouse_up(&self, token: Presentation, index: u32) -> Result<Navigation> {
+        let Some(mut taken) = self.take() else {
+            return Ok(Navigation::Ignored);
+        };
+        let state = taken.state.as_mut().ok_or_else(failed)?;
+        let result = (|| {
+            let Some(live) = self.live(&self.0.context, state)? else {
+                state.host.revoke();
+                return Ok(Navigation::Ignored);
+            };
+            if !state.initialized {
+                return Ok(Navigation::Ignored);
+            }
+            let navigation = state.host.mouse_up(live, token, index)?;
+            if navigation == Navigation::Reserving {
+                state.phase = Phase::Selecting;
+            }
+            Ok(navigation)
+        })();
+        if result.is_err() {
+            state.host.revoke();
+        }
+        result
     }
 
     /// Transfer back to the detached fixture/event-loop owner only once
@@ -289,6 +417,7 @@ impl KeyDriver for HostKeyDriver {
                             state.live = proposed;
                             state.raw = raw;
                             state.phase = Phase::Composing;
+                            state.initialized = true;
                         }
                         Ok(())
                     })

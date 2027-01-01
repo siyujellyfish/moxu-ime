@@ -84,7 +84,13 @@ pub fn detached_sink(driver: impl KeyDriver + 'static) -> ITfKeyEventSink {
 
 fn invoke<T>(driver: &dyn KeyDriver, action: impl FnOnce() -> Result<T>) -> Result<T> {
     match catch_unwind(AssertUnwindSafe(action)) {
-        Ok(result) => result,
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => {
+            // A failed authority/dispatch callback cannot leave a queued
+            // edit authorized. Revoke without borrowing the controller.
+            let _ = catch_unwind(AssertUnwindSafe(|| driver.revoke()));
+            Err(error)
+        }
         Err(_) => {
             // Do not unwind through the COM boundary. Even a buggy driver
             // must not be invoked again on a reentrant stack.

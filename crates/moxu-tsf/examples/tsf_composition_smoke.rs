@@ -1730,7 +1730,7 @@ mod probe {
             sync::{mpsc, Arc},
             time::{Duration, Instant},
         };
-        for scenario in 0..3 {
+        for scenario in 0..4 {
             let generation = NonZeroU32::new(7).unwrap();
             let binding = wire(Binding::capture(Arc::new(Store::default())))?;
             let policy = wire(Policy::from_settings(&binding, 1, 2, 7))?;
@@ -1801,6 +1801,8 @@ mod probe {
                 },
             );
             let sink = detached_sink(driver.clone());
+            assert_eq!(driver.tick()?, SelectionProgress::Waiting);
+            assert!(driver.visible()?.is_none());
             // Actual current Windows layout decoding, no keyboard injection
             // or layout switching. Require the known CI fixture input.
             for (vk, scan) in [(0x4d, 0x32), (0x49, 0x17), (0x4e, 0x31), (0x47, 0x22)] {
@@ -1820,6 +1822,94 @@ mod probe {
             let mut expected_preedit = before.clone();
             expected_preedit.extend("ming".encode_utf16());
             assert_eq!(data.borrow().text, expected_preedit);
+            if scenario == 3 {
+                // New integrated path keeps the same COM sink and driver
+                // throughout query, reservation, deferred edit and A1.
+                let (view, surfaces) = loop {
+                    assert_eq!(driver.tick()?, SelectionProgress::Waiting);
+                    if let Some(visible) = driver.visible()? {
+                        break visible;
+                    }
+                    assert!(Instant::now() < deadline);
+                    std::thread::yield_now();
+                };
+                let index = view.offset
+                    + surfaces
+                        .iter()
+                        .position(|surface| surface == "命")
+                        .ok_or_else(|| fail(E_UNEXPECTED))? as u32;
+                assert!(driver.mouse_down(view.token, index)?);
+                assert_eq!(
+                    driver.mouse_up(view.token, index)?,
+                    Navigation::Reserving
+                );
+                assert!(driver.visible()?.is_none());
+                let pump: ITfMessagePump = manager.cast()?;
+                loop {
+                    match driver.tick()? {
+                        SelectionProgress::Recorded(HostOutcome::Applied) => break,
+                        SelectionProgress::Waiting => {}
+                        _ => return Err(fail(E_UNEXPECTED)),
+                    }
+                    assert!(Instant::now() < deadline);
+                    let mut msg = MSG::default();
+                    let mut available = BOOL(0);
+                    pump.PeekMessageW(
+                        &mut msg,
+                        HWND::default(),
+                        0,
+                        0,
+                        PM_REMOVE.0,
+                        &mut available,
+                    )?;
+                    if available.as_bool() {
+                        if msg.message == WM_QUIT {
+                            return Err(fail(E_UNEXPECTED));
+                        }
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    } else {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+                assert_eq!(reports.try_recv().unwrap(), selection::Outcome::Applied);
+                assert!(reports.try_recv().is_err());
+                let mut committed = before.clone();
+                committed.extend("命".encode_utf16());
+                assert_eq!(data.borrow().text, committed);
+                assert!(driver.visible()?.is_none());
+                // Start another composition in the same epoch; the prior
+                // raw must not leak into the new preedit. Then cancel it.
+                for (vk, scan) in [(0x4d, 0x32), (0x1b, 0x01)] {
+                    let w = WPARAM(vk);
+                    let flags = (scan << 16) | 1;
+                    let l = LPARAM(flags);
+                    assert!(sink.OnTestKeyDown(context, w, l)?.as_bool());
+                    assert!(sink.OnKeyDown(context, w, l)?.as_bool());
+                    let up = LPARAM((flags as u32 | 0xc000_0000) as isize);
+                    assert!(sink.OnKeyUp(context, w, up)?.as_bool());
+                    if vk == 0x4d {
+                        let mut next = committed.clone();
+                        next.extend("m".encode_utf16());
+                        assert_eq!(data.borrow().text, next);
+                    }
+                }
+                assert_eq!(data.borrow().text, committed);
+                assert!(reports.try_recv().is_err());
+                gate.invalidate();
+                sink.OnSetFocus(BOOL(0))?;
+                drop(sink);
+                let (mut controller, live) = driver.into_controller()?;
+                assert_eq!(live.revision.get(), 7);
+                let retire_deadline = Instant::now() + Duration::from_secs(2);
+                while !controller.try_reap() {
+                    assert!(Instant::now() < retire_deadline);
+                    std::thread::yield_now();
+                }
+                assert!(controller.take_retired_composition().is_none());
+                println!("HostKeyDriver retained COM sink -> query/mouse/C2/async edit/A1 -> fresh preedit/cancel: PASS");
+                continue;
+            }
             drop(sink);
             let (mut controller, live) = driver.into_controller()?;
             assert_eq!(live.revision.get(), 5);
