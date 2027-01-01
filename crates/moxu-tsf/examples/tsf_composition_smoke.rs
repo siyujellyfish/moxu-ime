@@ -824,8 +824,7 @@ mod probe {
                 let mut current = slot.borrow_mut().take();
                 let applied = unsafe {
                     apply_owned(&mut current, &ctx, cookie, intent, || {
-                        Ok(focused.get()
-                            && inspect(&ctx, &at, cookie) != ScopeHint::Restricted)
+                        Ok(focused.get() && inspect(&ctx, &at, cookie) != ScopeHint::Restricted)
                     })
                 };
                 *slot.borrow_mut() = current;
