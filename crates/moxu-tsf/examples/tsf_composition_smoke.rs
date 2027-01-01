@@ -102,10 +102,12 @@ mod probe {
             return Err(fail(E_INVALIDARG));
         }
         // Open during fixture setup, never from a TSF key/edit callback.
-        let mut client = wire(Client::open(&endpoint, pid))?;
-        let worker = wire(Worker::spawn_cancellable(
+        let client = wire(Client::open(&endpoint, pid))?;
+        let worker = wire(Worker::spawn_monitored(
             if retained { 2 } else { 1 },
-            move |request, deadline, cancel| client.exchange(request, deadline, cancel),
+            client,
+            Client::exchange,
+            Client::check_idle,
         ))?;
         Ok(Bridge {
             worker: Some(worker),

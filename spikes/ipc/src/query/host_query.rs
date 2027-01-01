@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     selection::{Ack, Outcome, Receipt},
-    worker::{Stamp as WorkerStamp, Worker},
+    worker::{Health, Stamp as WorkerStamp, Worker},
 };
 use moxu_core::{input::Eligibility, snapshot::Stamp};
 use moxu_ui_spike::navigation::{Hints, Key, Presentation, View};
@@ -90,6 +90,7 @@ pub struct EditGrant {
 #[derive(Clone)]
 pub struct EditPermit {
     alive: Rc<Cell<bool>>,
+    health: Health,
     binding: Binding,
     policy: Policy,
     revision: NonZeroU64,
@@ -99,6 +100,7 @@ pub struct EditPermit {
 impl EditPermit {
     pub fn permits(&self, live: Live) -> bool {
         let allowed = self.alive.get()
+            && self.health.current()
             && live.policy == self.policy
             && live.revision == self.revision
             && live.focused
@@ -163,6 +165,7 @@ impl Drop for PendingSelection {
 /// connection. All revisions are monotonically increasing within it.
 pub struct HostQuery {
     worker: Worker,
+    health: Health,
     binding: Binding,
     policy: Policy,
     generation: NonZeroU32,
@@ -187,8 +190,13 @@ impl HostQuery {
         {
             return Err(invalid());
         }
+        let health = worker.health();
+        if !health.current() {
+            return Err(invalid());
+        }
         Ok(Self {
             worker,
+            health,
             binding,
             policy,
             generation,
@@ -223,6 +231,7 @@ impl HostQuery {
 
     fn policy_current(&self, live: Live) -> bool {
         !self.closed
+            && self.health.current()
             && live.policy == self.policy
             && live.focused
             && live.eligibility == Eligibility::Allowed
@@ -618,6 +627,7 @@ impl HostQuery {
             row,
             permit: EditPermit {
                 alive: pending.alive.clone(),
+                health: self.health.clone(),
                 binding: self.binding.clone(),
                 policy: self.policy,
                 revision: pending.revision,
@@ -749,6 +759,17 @@ mod tests {
     };
 
     fn setup() -> (HostQuery, Live, mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (host, live, observed, release, _) = setup_monitored();
+        (host, live, observed, release)
+    }
+
+    fn setup_monitored() -> (
+        HostQuery,
+        Live,
+        mpsc::Receiver<()>,
+        mpsc::Sender<()>,
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
         let binding = Binding::capture(Arc::new(Store::default())).unwrap();
         let policy = Policy::from_settings(&binding, 1, 2, 3).unwrap();
         let live = Live {
@@ -767,7 +788,8 @@ mod tests {
         let (entered, observed) = mpsc::channel();
         let (release, gate) = mpsc::channel();
         let mut first = true;
-        let worker = Worker::spawn(2, move |frame, _| {
+        let connected = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let worker = Worker::spawn_monitored(2, connected.clone(), move |_, frame, _, _| {
             if first {
                 first = false;
                 entered.send(()).map_err(|_| invalid())?;
@@ -783,6 +805,12 @@ mod tests {
                     Ok(engine.query(begin.scope.stamp.revision, &begin.raw, begin.mode))
                 })
             }
+        }, |connected| {
+            if connected.load(std::sync::atomic::Ordering::Acquire) {
+                Ok(())
+            } else {
+                Err(invalid())
+            }
         })
         .unwrap();
         (
@@ -790,6 +818,7 @@ mod tests {
             live,
             observed,
             release,
+            connected,
         )
     }
 
@@ -837,6 +866,43 @@ mod tests {
             assert!(Instant::now() < deadline);
             thread::yield_now();
         }
+    }
+
+    #[test]
+    fn idle_disconnect_retires_outstanding_edit_before_host_poll() {
+        let (mut host, live, entered, release, connected) = setup_monitored();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        host.update(live, "ming", deadline).unwrap();
+        host.poll(live).unwrap();
+        entered.recv_timeout(Duration::from_secs(1)).unwrap();
+        release.send(()).unwrap();
+        while !host.poll(live).unwrap() {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        let token = host.visible(live).unwrap().unwrap().0.token;
+        assert_eq!(host.key(live, token, Key::Confirm).unwrap(), Navigation::Reserving);
+        let grant = loop {
+            host.poll(live).unwrap();
+            if let Some(grant) = host.take_edit(live).unwrap() {
+                break grant;
+            }
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        };
+        let permit = grant.permit();
+        assert!(permit.permits(live));
+        connected.store(false, std::sync::atomic::Ordering::Release);
+        while host.health.current() {
+            assert!(Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert!(!permit.permits(live));
+        assert!(!host.key_authorized(live));
+        assert!(host.visible(live).is_err());
+        assert!(host.acknowledge(live, grant, Outcome::NotApplied).is_err());
+        connected.store(true, std::sync::atomic::Ordering::Release);
+        assert!(!host.key_authorized(live));
     }
 
     #[test]

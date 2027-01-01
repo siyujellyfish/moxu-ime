@@ -5,11 +5,11 @@ use std::{
     io,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, Receiver, SyncSender, TryRecvError},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError},
         Arc,
     },
     thread::{self, JoinHandle},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +34,26 @@ pub struct Cancellation(Arc<AtomicBool>);
 impl Cancellation {
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::Acquire)
+    }
+}
+
+/// Read-only connection health, shared with the host and queued edit grants.
+/// Once false, it cannot be restored; reconnect with a new worker.
+#[derive(Clone)]
+pub struct Health(Arc<AtomicBool>);
+
+impl Health {
+    pub fn current(&self) -> bool {
+        !self.0.load(Ordering::Acquire)
+    }
+}
+
+// Mark the worker retired even on unwinding or unexpected channel closure.
+struct ExitSignal(Arc<AtomicBool>);
+
+impl Drop for ExitSignal {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
     }
 }
 
@@ -74,7 +94,37 @@ impl Worker {
     /// signal is set or its absolute deadline expires. No host-side wait.
     pub fn spawn_cancellable(
         connection: u64,
-        mut exchange: impl FnMut(Frame, Instant, &Cancellation) -> io::Result<Frame> + Send + 'static,
+        exchange: impl FnMut(Frame, Instant, &Cancellation) -> io::Result<Frame> + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::spawn_inner(
+            connection,
+            exchange,
+            |exchange, frame, deadline, stop| exchange(frame, deadline, stop),
+            None,
+        )
+    }
+
+    /// Monitor the same transport that owns exchanges while idle. The probe
+    /// runs only on its worker thread and must be bounded and non-consuming.
+    /// No host callback performs I/O or waits for the monitor.
+    pub fn spawn_monitored<T: Send + 'static>(
+        connection: u64,
+        transport: T,
+        exchange: impl FnMut(&mut T, Frame, Instant, &Cancellation) -> io::Result<Frame>
+            + Send
+            + 'static,
+        probe: fn(&mut T) -> io::Result<()>,
+    ) -> io::Result<Self> {
+        Self::spawn_inner(connection, transport, exchange, Some(probe))
+    }
+
+    fn spawn_inner<T: Send + 'static>(
+        connection: u64,
+        mut transport: T,
+        mut exchange: impl FnMut(&mut T, Frame, Instant, &Cancellation) -> io::Result<Frame>
+            + Send
+            + 'static,
+        probe: Option<fn(&mut T) -> io::Result<()>>,
     ) -> io::Result<Self> {
         if connection == 0 {
             return Err(invalid());
@@ -86,7 +136,26 @@ impl Worker {
         let thread = thread::Builder::new()
             .name("moxu-ipc".into())
             .spawn(move || {
-                while let Ok(job) = jobs.recv() {
+                let _exit = ExitSignal(stop.0.clone());
+                loop {
+                    if stop.is_cancelled() {
+                        break;
+                    }
+                    let job = if let Some(probe) = probe {
+                        if probe(&mut transport).is_err() {
+                            break;
+                        }
+                        match jobs.recv_timeout(Duration::from_millis(25)) {
+                            Ok(job) => job,
+                            Err(RecvTimeoutError::Timeout) => continue,
+                            Err(RecvTimeoutError::Disconnected) => break,
+                        }
+                    } else {
+                        match jobs.recv() {
+                            Ok(job) => job,
+                            Err(_) => break,
+                        }
+                    };
                     if stop.is_cancelled() {
                         break;
                     }
@@ -94,7 +163,7 @@ impl Worker {
                     let result = if Instant::now() >= job.deadline {
                         Err(timeout())
                     } else {
-                        exchange(job.frame, job.deadline, &stop).and_then(|frame| {
+                        exchange(&mut transport, job.frame, job.deadline, &stop).and_then(|frame| {
                             if Instant::now() >= job.deadline {
                                 Err(timeout())
                             } else if frame.request_id != id
@@ -124,10 +193,15 @@ impl Worker {
         })
     }
 
+    pub fn health(&self) -> Health {
+        Health(self.stopped.clone())
+    }
+
     /// At most one outstanding request, with no blocking send. On Busy the
     /// caller may choose a local fallback; a reserved selection must not replay.
     pub fn submit(&mut self, stamp: Stamp, frame: Frame, deadline: Instant) -> io::Result<()> {
-        if self.tx.is_none() {
+        if self.tx.is_none() || !self.health().current() {
+            self.invalidate();
             return Err(closed());
         }
         if self.pending.is_some() {
@@ -172,9 +246,10 @@ impl Worker {
     /// and still validate the typed response and its host context.
     pub fn poll(&mut self, current: Stamp) -> io::Result<Option<Frame>> {
         let Some(pending) = self.pending.as_ref() else {
-            return if self.tx.is_some() {
+            return if self.tx.is_some() && self.health().current() {
                 Ok(None)
             } else {
+                self.invalidate();
                 Err(closed())
             };
         };
@@ -321,6 +396,41 @@ mod tests {
             finish(&mut worker).unwrap_err().kind(),
             io::ErrorKind::BrokenPipe
         );
+    }
+
+    #[test]
+    fn idle_probe_failure_retires_worker_without_another_request() {
+        let connected = Arc::new(AtomicBool::new(true));
+        let mut worker = Worker::spawn_monitored(
+            1,
+            connected.clone(),
+            |_, frame, _, _| Ok(echo(frame)),
+            |connected| {
+                if connected.load(Ordering::Acquire) {
+                    Ok(())
+                } else {
+                    Err(closed())
+                }
+            },
+        )
+        .unwrap();
+        let health = worker.health();
+        worker.submit(stamp(), frame(1), deadline()).unwrap();
+        assert_eq!(finish(&mut worker).unwrap(), echo(frame(1)));
+        connected.store(false, Ordering::Release);
+        let end = deadline();
+        while health.current() {
+            assert!(Instant::now() < end);
+            thread::yield_now();
+        }
+        connected.store(true, Ordering::Release);
+        assert!(!health.current());
+        assert_eq!(worker.poll(stamp()).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        assert!(worker.submit(stamp(), frame(2), deadline()).is_err());
+        while !worker.reap() {
+            assert!(Instant::now() < end);
+            thread::yield_now();
+        }
     }
 
     #[test]

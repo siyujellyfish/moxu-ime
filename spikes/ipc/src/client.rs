@@ -15,7 +15,7 @@ use windows::Win32::{
     },
     Storage::FileSystem::{ReadFile, WriteFile, FILE_FLAG_OVERLAPPED},
     System::{
-        Pipes::GetNamedPipeServerProcessId,
+        Pipes::{GetNamedPipeServerProcessId, PeekNamedPipe},
         Threading::{CreateEventW, WaitForSingleObject},
         IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
     },
@@ -181,6 +181,39 @@ impl Client {
             ));
         }
         Ok(Self { file: Some(file) })
+    }
+
+    /// Non-consuming idle check on the dedicated transport worker only.
+    /// A reply outside an outstanding exchange is a protocol violation.
+    /// The observed disconnect is sticky; this is not continuous peer proof.
+    pub fn check_idle(&mut self) -> io::Result<()> {
+        let file = self
+            .file
+            .as_ref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "client closed"))?;
+        let mut available = 0;
+        let result = unsafe {
+            PeekNamedPipe(
+                HANDLE(file.as_raw_handle()),
+                None,
+                0,
+                None,
+                Some(&mut available),
+                None,
+            )
+        }
+        .map_err(win_io)
+        .and_then(|()| {
+            if available == 0 {
+                Ok(())
+            } else {
+                Err(io::Error::new(io::ErrorKind::InvalidData, "unsolicited pipe data"))
+            }
+        });
+        if result.is_err() {
+            self.file = None;
+        }
+        result
     }
 
     pub fn exchange(
