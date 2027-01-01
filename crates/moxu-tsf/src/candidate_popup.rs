@@ -103,9 +103,7 @@ impl CandidatePopup {
         self.popup.present_at(stamp, model, anchor)?;
         // Rendering calls external window procedures. Never retain the
         // pre-render authorization if reentrancy revoked the driver.
-        if !self.appearance_valid()
-            || self.driver.visible()?.map(|(view, _)| view) != Some(view)
-        {
+        if !self.appearance_valid() || self.driver.visible()?.map(|(view, _)| view) != Some(view) {
             self.hide();
             return Ok(false);
         }
