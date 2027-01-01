@@ -5,11 +5,14 @@ use std::{
     cell::Cell,
     rc::{Rc, Weak},
 };
-use windows::Win32::UI::TextServices::{
-    ITfContext, ITfDocumentMgr, ITfSource, ITfThreadMgr, ITfThreadMgrEventSink,
-    ITfThreadMgrEventSink_Impl,
+use windows::Win32::{
+    Foundation::E_UNEXPECTED,
+    UI::TextServices::{
+        ITfContext, ITfDocumentMgr, ITfSource, ITfThreadMgr, ITfThreadMgrEventSink,
+        ITfThreadMgrEventSink_Impl,
+    },
 };
-use windows_core::{implement, IUnknown, Interface, Ref, Result};
+use windows_core::{implement, Error, IUnknown, Interface, Ref, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SessionStamp {
@@ -20,6 +23,7 @@ pub struct SessionStamp {
 
 struct Epoch {
     serial: Cell<u64>,
+    closed: Cell<bool>,
     active: Cell<Option<SessionStamp>>,
     host: Cell<Option<Revoker>>,
 }
@@ -60,6 +64,7 @@ impl Default for SessionGate {
     fn default() -> Self {
         Self(Rc::new(Epoch {
             serial: Cell::new(0),
+            closed: Cell::new(false),
             active: Cell::new(None),
             host: Cell::new(None),
         }))
@@ -88,6 +93,12 @@ impl SessionGate {
 
     fn publish_inner(&self, stamp: SessionStamp, host: Option<Revoker>) -> Option<Lease> {
         self.invalidate();
+        if self.0.closed.get() {
+            if let Some(host) = host {
+                host.revoke();
+            }
+            return None;
+        }
         if host.as_ref().is_some_and(|host| !host.current()) {
             return None;
         }
@@ -110,11 +121,18 @@ impl SessionGate {
     pub fn invalidate(&self) {
         self.0.invalidate();
     }
+
+    /// Retire this activation permanently before COM teardown. A later
+    /// activation requires a new gate, even if cleanup must be retried.
+    pub fn close(&self) {
+        self.0.closed.set(true);
+        self.invalidate();
+    }
 }
 
 impl Drop for SessionGate {
     fn drop(&mut self) {
-        self.invalidate();
+        self.close();
     }
 }
 
@@ -182,6 +200,9 @@ impl SessionGate {
     /// # Safety
     /// The manager must be activated on the owning TSF apartment.
     pub unsafe fn subscribe(&self, manager: &ITfThreadMgr) -> Result<FocusSubscription> {
+        if self.0.closed.get() {
+            return Err(Error::from_hresult(E_UNEXPECTED));
+        }
         self.invalidate();
         let source: ITfSource = manager.cast()?;
         let listener = Rc::new(Listener {
@@ -230,7 +251,9 @@ impl Lease {
 
     pub fn current(&self) -> bool {
         self.epoch.upgrade().is_some_and(|epoch| {
-            epoch.serial.get() == self.serial && epoch.active.get() == Some(self.stamp)
+            !epoch.closed.get()
+                && epoch.serial.get() == self.serial
+                && epoch.active.get() == Some(self.stamp)
         })
     }
 
@@ -373,6 +396,21 @@ mod tests {
             sink.OnPopContext(None::<&ITfContext>).unwrap();
         }
         assert!(fresh.current());
+    }
+
+    #[test]
+    fn closed_activation_never_publishes_again() {
+        let gate = SessionGate::default();
+        let invalidator = gate.focus_invalidator();
+        let lease = gate.publish(stamp()).unwrap();
+        gate.close();
+        assert!(!lease.current());
+        assert!(gate.publish(stamp()).is_none());
+        invalidator.invalidate();
+        gate.close();
+        assert!(gate.publish(stamp()).is_none());
+        let fresh = SessionGate::default();
+        assert!(fresh.publish(stamp()).unwrap().current());
     }
 
     #[test]

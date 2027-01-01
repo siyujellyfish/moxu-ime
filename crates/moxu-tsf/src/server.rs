@@ -54,12 +54,40 @@ impl Drop for Transition<'_> {
     }
 }
 
+// Track each COM subscription independently. A successful unadvise
+// must never be repeated just because the other subscription failed.
+struct DetachProgress {
+    focus_pending: bool,
+    key_pending: bool,
+}
+
+impl DetachProgress {
+    fn attempt(pending: &mut bool, detach: impl FnOnce() -> Result<()>) -> Result<()> {
+        if *pending {
+            detach()?;
+            *pending = false;
+        }
+        Ok(())
+    }
+
+    fn run(
+        &mut self,
+        focus: impl FnOnce() -> Result<()>,
+        key: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        let focus = Self::attempt(&mut self.focus_pending, focus);
+        let key = Self::attempt(&mut self.key_pending, key);
+        focus.and(key)
+    }
+}
+
 struct Active {
     keys: ITfKeystrokeMgr,
     tid: u32,
     _sink: ITfKeyEventSink,
     gate: SessionGate,
     focus: Option<FocusSubscription>,
+    detach: DetachProgress,
 }
 
 #[implement(ITfTextInputProcessorEx)]
@@ -110,6 +138,10 @@ impl Processor_Impl {
         } else {
             None
         };
+        let detach = DetachProgress {
+            focus_pending: focus.is_some(),
+            key_pending: true,
+        };
         *self
             .active
             .try_borrow_mut()
@@ -119,6 +151,7 @@ impl Processor_Impl {
             _sink: sink,
             gate,
             focus,
+            detach,
         });
         Ok(())
     }
@@ -137,14 +170,20 @@ impl ITfTextInputProcessor_Impl for Processor_Impl {
             .map_err(|_| Error::from_hresult(E_UNEXPECTED))?
             .take();
         if let Some(mut active) = old {
-            // Revoke before any external COM call, including failed detach.
-            active.gate.invalidate();
-            let detached = active
-                .focus
-                .as_mut()
-                .map_or(Ok(()), FocusSubscription::detach);
-            let result =
-                detached.and_then(|()| unsafe { active.keys.UnadviseKeyEventSink(active.tid) });
+            // Permanently close before any external COM call. A failed
+            // detach retains only a retired activation for cleanup retry.
+            active.gate.close();
+            let Active {
+                keys,
+                tid,
+                focus,
+                detach,
+                ..
+            } = &mut active;
+            let result = detach.run(
+                || focus.as_mut().map_or(Ok(()), FocusSubscription::detach),
+                || unsafe { keys.UnadviseKeyEventSink(*tid) },
+            );
             if let Err(error) = result {
                 *self
                     .active
@@ -253,6 +292,67 @@ mod tests {
         drop(guard);
         assert!(!flag.get());
         assert!(Transition::enter(&flag).is_ok());
+    }
+
+    #[test]
+    fn detach_attempts_both_and_retries_only_pending_subscriptions() {
+        use windows::Win32::Foundation::E_FAIL;
+
+        let focus_calls = Cell::new(0);
+        let key_calls = Cell::new(0);
+        for (focus_fails, key_fails) in [(true, false), (false, true), (true, true)] {
+            focus_calls.set(0);
+            key_calls.set(0);
+            let mut progress = DetachProgress {
+                focus_pending: true,
+                key_pending: true,
+            };
+            let first = progress.run(
+                || {
+                    focus_calls.set(focus_calls.get() + 1);
+                    if focus_fails {
+                        Err(Error::from_hresult(E_FAIL))
+                    } else {
+                        Ok(())
+                    }
+                },
+                || {
+                    key_calls.set(key_calls.get() + 1);
+                    if key_fails {
+                        Err(Error::from_hresult(E_UNEXPECTED))
+                    } else {
+                        Ok(())
+                    }
+                },
+            );
+            assert_eq!(
+                first.unwrap_err().code(),
+                if focus_fails { E_FAIL } else { E_UNEXPECTED }
+            );
+            assert_eq!((focus_calls.get(), key_calls.get()), (1, 1));
+            assert_eq!(progress.focus_pending, focus_fails);
+            assert_eq!(progress.key_pending, key_fails);
+            progress
+                .run(
+                    || {
+                        focus_calls.set(focus_calls.get() + 1);
+                        Ok(())
+                    },
+                    || {
+                        key_calls.set(key_calls.get() + 1);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            assert_eq!(focus_calls.get(), 1 + u32::from(focus_fails));
+            assert_eq!(key_calls.get(), 1 + u32::from(key_fails));
+            progress
+                .run(
+                    || panic!("focus already detached"),
+                    || panic!("key already detached"),
+                )
+                .unwrap();
+        }
     }
 
     #[test]
