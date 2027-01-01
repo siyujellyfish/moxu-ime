@@ -1961,7 +1961,7 @@ mod probe {
                 assert_eq!(data.borrow().text, committed);
                 assert!(reports.try_recv().is_err());
                 gate.invalidate();
-                sink.OnSetFocus(BOOL(0))?;
+                sink.OnSetFocus(false)?;
                 drop(sink);
                 let (mut controller, live) = driver.into_controller()?;
                 assert_eq!(live.revision.get(), 7);
