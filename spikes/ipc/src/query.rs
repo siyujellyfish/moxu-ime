@@ -6,6 +6,8 @@ use std::{collections::BTreeSet, io};
 #[cfg(windows)]
 pub mod host_keys;
 #[cfg(windows)]
+pub mod host_query;
+#[cfg(windows)]
 pub mod key_ownership;
 #[cfg(windows)]
 pub mod key_policy;
