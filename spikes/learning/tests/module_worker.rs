@@ -232,39 +232,39 @@ fn resident_modules_and_isolated_nmt() {
     } else {
         "fixture_modules"
     };
-    let (catalog_path, catalog, words, symbols, context_digest) =
-        if let Some(path) = &pinned {
-            (
-                path.join("catalog"),
-                parse_digest("eebfdeabaaf2d6020a2045cd74038ab1e08b0cb5e8a1a79cbeea43b0764255ff")
-                    .unwrap(),
-                parse_digest("58a73369bcd86c5144c94c655e30da2ea45bcfee3c415c977ba36acccde4e6eb")
-                    .unwrap(),
-                parse_digest("d9ad79806737142a032c084450019f0e6432a00a3820e23451ca87f5b99cb539")
-                    .unwrap(),
-                parse_digest("726d15e9bc1bab5db39d1c1b8b609fb73346a0c95d407761f3ac6d795af0cd10")
-                    .unwrap(),
-            )
-        } else {
-            let pinyin = stage(&root.join("pinyin-0000"), "pinyin\ti\t一\t20\n");
-            let zhuyin = stage(&root.join("zhuyin-0001"), "zhuyin\ti\t喔\t19\n");
-            let symbols = stage(&root.join("symbols"), "symbol\t喔\t★\t10\n");
-            let (word_rows, _) = moxu_resources::words::import("安安\tan1 an1\n", "安安\t128\n").unwrap();
-            let words = stage(&root.join("words"), &word_rows);
-            let text = format!(
+    let (catalog_path, catalog, words, symbols, context_digest) = if let Some(path) = &pinned {
+        (
+            path.join("catalog"),
+            parse_digest("eebfdeabaaf2d6020a2045cd74038ab1e08b0cb5e8a1a79cbeea43b0764255ff")
+                .unwrap(),
+            parse_digest("58a73369bcd86c5144c94c655e30da2ea45bcfee3c415c977ba36acccde4e6eb")
+                .unwrap(),
+            parse_digest("d9ad79806737142a032c084450019f0e6432a00a3820e23451ca87f5b99cb539")
+                .unwrap(),
+            parse_digest("726d15e9bc1bab5db39d1c1b8b609fb73346a0c95d407761f3ac6d795af0cd10")
+                .unwrap(),
+        )
+    } else {
+        let pinyin = stage(&root.join("pinyin-0000"), "pinyin\ti\t一\t20\n");
+        let zhuyin = stage(&root.join("zhuyin-0001"), "zhuyin\ti\t喔\t19\n");
+        let symbols = stage(&root.join("symbols"), "symbol\t喔\t★\t10\n");
+        let (word_rows, _) =
+            moxu_resources::words::import("安安\tan1 an1\n", "安安\t128\n").unwrap();
+        let words = stage(&root.join("words"), &word_rows);
+        let text = format!(
                 "MXU1\nsource_sha256={}\nshards=2\npinyin-0000\tpinyin\ti\ti\t1\t{}\nzhuyin-0001\tzhuyin\ti\ti\t1\t{}\n",
                 hex(&[8; 32]),
                 hex(&pinyin),
                 hex(&zhuyin)
             );
-            std::fs::write(root.join("catalog.mxu"), &text).unwrap();
-            let catalog = sha256(text.as_bytes()).unwrap();
-            let (table, _) = moxu_resources::context::compile("一\t喔\n一\t喔\n").unwrap();
-            let context_path = root.join("context.tsv");
-            std::fs::write(&context_path, &table).unwrap();
-            let context_digest = sha256(table.as_bytes()).unwrap();
-            (root.clone(), catalog, words, symbols, context_digest)
-        };
+        std::fs::write(root.join("catalog.mxu"), &text).unwrap();
+        let catalog = sha256(text.as_bytes()).unwrap();
+        let (table, _) = moxu_resources::context::compile("一\t喔\n一\t喔\n").unwrap();
+        let context_path = root.join("context.tsv");
+        std::fs::write(&context_path, &table).unwrap();
+        let context_digest = sha256(table.as_bytes()).unwrap();
+        (root.clone(), catalog, words, symbols, context_digest)
+    };
     let resource_root = pinned.as_ref().unwrap_or(&root);
     let words_path = resource_root.join("words");
     let symbols_path = resource_root.join("symbols");
@@ -303,13 +303,7 @@ fn resident_modules_and_isolated_nmt() {
     let mut db = Learning::open(&root.join("learn.sqlite")).unwrap();
     let revision = |value| NonZeroU64::new(value).unwrap();
     let candidates = worker
-        .query(
-            revision(1),
-            key,
-            mode,
-            &layout,
-            Eligibility::Allowed,
-        )
+        .query(revision(1), key, mode, &layout, Eligibility::Allowed)
         .unwrap();
     let stamp = candidates.stamp();
     // Locate the known candidate across bounded pages, not just the top 9.
@@ -428,7 +422,11 @@ fn resident_modules_and_isolated_nmt() {
             let mut offset = 0;
             loop {
                 let page = set.page(set.stamp(), offset, 64).unwrap();
-                if page.items.iter().any(|item| item.dictionary_id() == Some(row)) {
+                if page
+                    .items
+                    .iter()
+                    .any(|item| item.dictionary_id() == Some(row))
+                {
                     break;
                 }
                 offset += page.items.len();
@@ -477,6 +475,9 @@ fn resident_modules_and_isolated_nmt() {
     // A two-process excess already fails the engineering screen. A pass
     // cannot establish the full three-process product gate.
     if pinned.is_some() {
-        assert!(max_ws <= 400_000_000, "resident pair exceeds product WS budget");
+        assert!(
+            max_ws <= 400_000_000,
+            "resident pair exceeds product WS budget"
+        );
     }
 }
