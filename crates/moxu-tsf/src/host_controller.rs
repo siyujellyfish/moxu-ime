@@ -8,6 +8,8 @@ use crate::{
 };
 use moxu_ipc_spike::query::{
     host_query::{HostQuery, Live, Navigation},
+    key_ownership::{Down, Ownership},
+    key_policy::{Context as KeyContext, Press, Route},
     snapshot_page::Row,
 };
 use moxu_ui_spike::navigation::{Key, Presentation, View};
@@ -52,6 +54,29 @@ pub enum PreeditResult {
     AppliedRetired,
 }
 
+/// One independently translated physical Windows event. Do not supply a
+/// guessed US-layout character. Actual callbacks translate again.
+#[derive(Clone, Copy)]
+pub struct PhysicalEvent {
+    pub vk: u32,
+    pub flags: u32,
+    pub press: Option<Press>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PhysicalDispatch {
+    Host,
+    Suppressed,
+    Composition(Press),
+    Candidate(Navigation),
+}
+
+struct PreeditOffer {
+    live: Live,
+    event: PhysicalEvent,
+    press: Press,
+}
+
 /// Never put an outstanding owner back into service after revocation.
 /// Caller serializes apartment operations and retains the owner until
 /// both callback and worker retirement; cleanup uses the original context.
@@ -62,18 +87,24 @@ pub struct HostController {
     context: ITfContext,
     client_id: u32,
     revoker: Revoker,
+    ownership: Ownership,
+    offered: Option<PreeditOffer>,
 }
 
 impl HostController {
     /// Creates an inert owner; does not independently authorize any input.
     pub fn new(host: HostQuery, context: ITfContext, client_id: u32) -> Self {
+        let mut ownership = Ownership::default();
+        let admitted = ownership.begin(host.policy().epoch);
         Self {
             host,
             selection: SelectionOwner::default(),
             slot: Rc::new(Cell::new(None)),
             context,
             client_id,
-            revoker: Revoker(Rc::new(Cell::new(true))),
+            revoker: Revoker(Rc::new(Cell::new(admitted))),
+            ownership,
+            offered: None,
         }
     }
 
@@ -83,6 +114,141 @@ impl HostController {
 
     pub fn blocks_input(&self) -> bool {
         !self.revoker.current() || self.selection.blocks_input(&self.host)
+    }
+
+    fn physical_route(
+        &self,
+        live: Live,
+        context: KeyContext<'_>,
+        event: PhysicalEvent,
+    ) -> (Down, Option<Presentation>) {
+        if !self.revoker.current()
+            || !self.host.key_authorized(live)
+            || context.mode != live.policy.mode
+            || context.focused != live.focused
+            || context.eligibility != live.eligibility
+        {
+            return (Down::Host, None);
+        }
+        let (intent, token) = if self.blocks_input() {
+            (None, None)
+        } else if let Some(press) = event.press {
+            let (route, token) = self.host.route_key(live, context, press);
+            (Some((press, route)), token)
+        } else {
+            (None, None)
+        };
+        (
+            self.ownership
+                .down(live.policy.epoch, event.vk, event.flags, intent),
+            token,
+        )
+    }
+
+    /// OnTestKeyDown: observational, including physical ledger. The
+    /// caller must independently verify current focus and keyboard state.
+    pub fn test_down(&self, live: Live, context: KeyContext<'_>, event: PhysicalEvent) -> Down {
+        self.physical_route(live, context, event).0
+    }
+
+    /// OnKeyDown arbitration. Candidate actions acquire the physical key
+    /// only after the local action is accepted. Composition is an offer,
+    /// not an accepted edit; finish it with physical_preedit under a cookie.
+    pub fn physical_down(
+        &mut self,
+        live: Live,
+        context: KeyContext<'_>,
+        event: PhysicalEvent,
+    ) -> Result<PhysicalDispatch> {
+        self.offered = None;
+        let (decision, token) = self.physical_route(live, context, event);
+        match decision {
+            Down::Host | Down::Offer(Route::Host) => {
+                // A passed key may mutate the host or move its caret.
+                // Never leave an old pending reservation authorized.
+                self.revoke();
+                Ok(PhysicalDispatch::Host)
+            }
+            Down::Suppress => Ok(PhysicalDispatch::Suppressed),
+            Down::Offer(Route::Composition) => {
+                let press = event.press.ok_or_else(failed)?;
+                self.offered = Some(PreeditOffer { live, event, press });
+                Ok(PhysicalDispatch::Composition(press))
+            }
+            Down::Offer(route @ Route::Candidate(key)) => {
+                let token = token.ok_or_else(failed)?;
+                let press = event.press.ok_or_else(failed)?;
+                let navigation = self.key(live, token, key)?;
+                if navigation == Navigation::Ignored {
+                    self.revoke();
+                    return Ok(PhysicalDispatch::Host);
+                }
+                if !self.ownership.accept_down(
+                    live.policy.epoch,
+                    event.vk,
+                    event.flags,
+                    press,
+                    route,
+                ) {
+                    self.revoke();
+                    return Err(failed());
+                }
+                Ok(PhysicalDispatch::Candidate(navigation))
+            }
+        }
+    }
+
+    /// Complete the one outstanding composition offer. The caller resolves
+    /// raw from that exact press and supplies the strictly newer revision.
+    /// A completed edit remains consumed even if its authority was lost.
+    ///
+    /// # Safety
+    /// The preedit contract applies; no replay or replacement after an
+    /// uncertain mutation. Do not request an edit lock for preview.
+    pub unsafe fn physical_preedit(
+        &mut self,
+        live: Live,
+        cookie: u32,
+        raw: &str,
+        deadline: Instant,
+        authority: impl FnMut() -> Result<Live>,
+    ) -> Result<PreeditResult> {
+        let Some(offer) = self.offered.take() else {
+            return Ok(PreeditResult::Rejected);
+        };
+        if offer.live.policy != live.policy || offer.live.revision >= live.revision {
+            self.revoke();
+            return Ok(PreeditResult::Rejected);
+        }
+        let result = self.preedit(live, cookie, raw, deadline, authority)?;
+        if result == PreeditResult::Applied
+            && !self.ownership.accept_down(
+                live.policy.epoch,
+                offer.event.vk,
+                offer.event.flags,
+                offer.press,
+                Route::Composition,
+            )
+        {
+            self.revoke();
+            return Ok(PreeditResult::AppliedRetired);
+        }
+        Ok(result)
+    }
+
+    /// OnTestKeyUp: only the matching physical key in the same epoch.
+    pub fn test_up(&self, live: Live, vk: u32, flags: u32) -> bool {
+        self.revoker.current()
+            && self.host.key_authorized(live)
+            && self.ownership.test_up(live.policy.epoch, vk, flags)
+    }
+
+    pub fn physical_up(&mut self, live: Live, vk: u32, flags: u32) -> bool {
+        if !self.revoker.current() || !self.host.key_authorized(live) {
+            self.revoke();
+            return false;
+        }
+        self.ownership.up(live.policy.epoch, vk, flags)
     }
 
     /// Apply a host-resolved proposed raw preedit under an existing valid
@@ -247,6 +413,8 @@ impl HostController {
 
     pub fn revoke(&mut self) {
         self.revoker.revoke();
+        self.offered = None;
+        self.ownership.revoke();
         self.selection.revoke(&mut self.host);
     }
 

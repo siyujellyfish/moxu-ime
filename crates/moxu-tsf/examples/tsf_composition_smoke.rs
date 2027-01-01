@@ -16,7 +16,7 @@ mod probe {
     use moxu_tsf::{
         async_edit::{EditStatus, EditTicket},
         composition::{apply_owned, caret_range, Composition, EditIntent},
-        host_controller::{HostController, PreeditResult},
+        host_controller::{HostController, PhysicalDispatch, PhysicalEvent, PreeditResult},
         host_edit::{HostEdit, HostOutcome, HostReceipt},
         key_sink::{detached_sink, KeyDriver},
         layout::caret_screen_rect,
@@ -1719,6 +1719,8 @@ mod probe {
         use moxu_ipc_spike::query::{
             host_keys::Policy,
             host_query::{HostQuery, Live, Navigation},
+            key_ownership::Down,
+            key_policy::{Context as KeyContext, Modifiers, Phase, Press, Route},
             settings_binding::{Binding, Store},
             snapshot_service::Session,
         };
@@ -1808,11 +1810,67 @@ mod probe {
                 assert!(Instant::now() < deadline);
                 std::thread::yield_now();
             };
-            assert!(controller.mouse_down(live, view.token, index)?);
-            assert_eq!(
-                controller.mouse_up(live, view.token, index)?,
-                Navigation::Reserving
-            );
+            // Keep mouse coverage for two scenarios, and exercise the
+            // same physical ledger with a real Windows-style digit event.
+            if scenario == 0 {
+                let layout = moxu_core::phonetic::ZhuyinLayout::default();
+                let context = KeyContext {
+                    phase: Phase::Selecting,
+                    mode: live.policy.mode,
+                    layout: &layout,
+                    eligibility: live.eligibility,
+                    focused: live.focused,
+                };
+                let digit = index - view.offset + 1;
+                assert!((1..=9).contains(&digit));
+                let vk = u32::from(b'0') + digit;
+                let flags = ((digit + 1) << 16) | 1;
+                let translated = char::from_u32(vk);
+                let event = PhysicalEvent {
+                    vk,
+                    flags,
+                    press: Press::from_windows_key_down(
+                        vk,
+                        flags,
+                        Modifiers::default(),
+                        translated,
+                    ),
+                };
+                let route = Route::Candidate(moxu_ui_spike::navigation::Key::Digit(digit as u8));
+                assert_eq!(controller.test_down(live, context, event), Down::Offer(route));
+                assert_eq!(controller.test_down(live, context, event), Down::Offer(route));
+                assert_eq!(
+                    controller.physical_down(live, context, event)?,
+                    PhysicalDispatch::Candidate(Navigation::Reserving)
+                );
+                let repeat_flags = flags | 0x4000_0000;
+                let repeated = PhysicalEvent {
+                    vk,
+                    flags: repeat_flags,
+                    press: Press::from_windows_key_down(
+                        vk,
+                        repeat_flags,
+                        Modifiers::default(),
+                        translated,
+                    ),
+                };
+                assert_eq!(
+                    controller.physical_down(live, context, repeated)?,
+                    PhysicalDispatch::Suppressed
+                );
+                let up = flags | 0xc000_0000;
+                assert!(controller.test_up(live, vk, up));
+                assert!(controller.test_up(live, vk, up));
+                assert!(controller.physical_up(live, vk, up));
+                assert!(!controller.physical_up(live, vk, up));
+                println!("Unified physical digit ledger: pure preview, one reservation, repeat suppression, one release: PASS");
+            } else {
+                assert!(controller.mouse_down(live, view.token, index)?);
+                assert_eq!(
+                    controller.mouse_up(live, view.token, index)?,
+                    Navigation::Reserving
+                );
+            }
             assert!(controller.blocks_input());
             loop {
                 controller.poll(live)?;

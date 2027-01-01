@@ -3,6 +3,7 @@
 //! must supply independently established live policy on every entry.
 use super::{
     host_keys::Policy,
+    key_policy::{self, Context as KeyContext, Press, Route},
     invalid,
     presentation::{Event, Presenter},
     settings_binding::Binding,
@@ -14,7 +15,7 @@ use crate::{
     worker::{Stamp as WorkerStamp, Worker},
 };
 use moxu_core::{input::Eligibility, snapshot::Stamp};
-use moxu_ui_spike::navigation::{Key, Presentation, View};
+use moxu_ui_spike::navigation::{Hints, Key, Presentation, View};
 use std::{
     cell::Cell,
     io,
@@ -204,20 +205,72 @@ impl HostQuery {
         })
     }
 
-    fn check(&mut self, live: Live) -> io::Result<()> {
-        if self.closed
-            || live.policy != self.policy
-            || !live.focused
-            || live.eligibility != Eligibility::Allowed
-            || Policy::from_settings(
+    pub fn policy(&self) -> Policy {
+        self.policy
+    }
+
+    /// Observational check used by key previews. Unlike current(), this
+    /// allows the first input before a query revision has been published.
+    pub fn key_authorized(&self, live: Live) -> bool {
+        self.policy_current(live)
+            && self.revision.is_none_or(|revision| revision == live.revision)
+            && self.deadline.is_none_or(|deadline| Instant::now() < deadline)
+    }
+
+    fn policy_current(&self, live: Live) -> bool {
+        !self.closed
+            && live.policy == self.policy
+            && live.focused
+            && live.eligibility == Eligibility::Allowed
+            && Policy::from_settings(
                 &self.binding,
                 self.policy.epoch,
                 self.policy.session,
                 self.policy.generation,
             )
-            .ok()
-                != Some(self.policy)
+            .ok() == Some(self.policy)
+    }
+
+    /// Pure arbitration for the exact current presentation. A pending
+    /// page has no actionable rows; initial preedit still has a route.
+    pub fn route_key(
+        &self,
+        live: Live,
+        context: KeyContext<'_>,
+        press: Press,
+    ) -> (Route, Option<Presentation>) {
+        if !self.key_authorized(live)
+            || context.mode != live.policy.mode
+            || context.eligibility != live.eligibility
+            || context.focused != live.focused
+            || self.selection_pending()
         {
+            return (Route::Host, None);
+        }
+        if let Some(presenter) = &self.presenter {
+            if let Some((view, _)) = presenter.visible() {
+                return (
+                    presenter.route_key(view.token, context, press),
+                    Some(view.token),
+                );
+            }
+        }
+        let hints = Hints {
+            left: false,
+            right: false,
+            up: false,
+            down: false,
+            digits: 0,
+            confirm: false,
+            previous_page: false,
+            next_page: false,
+            collapse: false,
+        };
+        (key_policy::route(context, hints, press), None)
+    }
+
+    fn check(&mut self, live: Live) -> io::Result<()> {
+        if !self.policy_current(live) {
             self.revoke();
             return Err(invalid());
         }
