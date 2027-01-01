@@ -10,6 +10,7 @@ use moxu_ipc_spike::query::{
     host_query::{HostQuery, Live, Navigation},
     key_ownership::{Down, Ownership},
     key_policy::{Context as KeyContext, Press, Route},
+    presentation::SystemAppearance,
     snapshot_page::Row,
 };
 use moxu_ui_spike::navigation::{Key, Presentation, View};
@@ -327,6 +328,23 @@ impl HostController {
             return Ok(None);
         }
         checked(self.host.visible(live))
+    }
+
+    pub fn model(
+        &mut self,
+        live: Live,
+        context: KeyContext<'_>,
+        request_id: u64,
+        system: SystemAppearance,
+    ) -> Result<Option<moxu_ui_spike::Model>> {
+        if self.blocks_input() {
+            return Ok(None);
+        }
+        let result = checked(self.host.model(live, context, request_id, system));
+        if result.is_err() {
+            self.revoke();
+        }
+        result
     }
 
     pub fn key(&mut self, live: Live, token: Presentation, key: Key) -> Result<Navigation> {

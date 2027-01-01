@@ -15,6 +15,7 @@ mod probe {
     };
     use moxu_tsf::{
         async_edit::{EditStatus, EditTicket},
+        candidate_popup::CandidatePopup,
         composition::{apply_owned, caret_range, Composition, EditIntent},
         host_controller::{HostController, PhysicalDispatch, PhysicalEvent},
         host_edit::{HostEdit, HostOutcome, HostReceipt},
@@ -1838,13 +1839,67 @@ mod probe {
                         .iter()
                         .position(|surface| surface == "命")
                         .ok_or_else(|| fail(E_UNEXPECTED))? as u32;
-                assert!(driver.mouse_down(view.token, index)?);
-                assert_eq!(
-                    driver.mouse_up(view.token, index)?,
-                    Navigation::Reserving
-                );
-                assert!(driver.visible()?.is_none());
+                let mut popup = CandidatePopup::new(driver.clone())?;
+                let work = popup.fixture_work_area()?;
+                let anchor = RECT {
+                    left: work.right - 1,
+                    top: work.bottom - 24,
+                    right: work.right,
+                    bottom: work.bottom,
+                };
+                {
+                    let mut store = data.borrow_mut();
+                    store.layout_rect = Some(anchor);
+                    store.layout_clipped = false;
+                }
+                let rect = Rc::new(Cell::new(None));
+                let out = rect.clone();
+                let ctx = context.clone();
+                edit_read(context, tid, move |cookie| {
+                    out.set(caret_screen_rect(&ctx, cookie)?);
+                    Ok(())
+                })?;
+                assert_eq!(rect.get(), Some(anchor));
+                assert!(popup.refresh(rect.get())?);
+                assert!(popup.visible());
+                let local = index - view.offset;
+                // Queue a click on the old geometry, then lose layout.
+                // Republishing must discard that queued mouse input.
+                assert!(popup.fixture_queue_click(local));
+                assert!(!popup.refresh(None)?);
+                assert!(!popup.visible());
+                assert!(popup.refresh(rect.get())?);
+                assert_eq!(popup.take_click()?, Navigation::Ignored);
+                assert!(popup.fixture_queue_click(local));
                 let pump: ITfMessagePump = manager.cast()?;
+                loop {
+                    let mut msg = MSG::default();
+                    let mut available = BOOL(0);
+                    pump.PeekMessageW(
+                        &mut msg,
+                        HWND::default(),
+                        0,
+                        0,
+                        PM_REMOVE.0,
+                        &mut available,
+                    )?;
+                    if available.as_bool() {
+                        assert_ne!(msg.message, WM_QUIT);
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    match popup.take_click()? {
+                        Navigation::Reserving => break,
+                        Navigation::Ignored => {}
+                        _ => return Err(fail(E_UNEXPECTED)),
+                    }
+                    assert!(Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+                assert!(!popup.visible());
+                assert!(driver.visible()?.is_none());
+                drop(popup);
+                data.borrow_mut().layout_rect = None;
                 loop {
                     match driver.tick()? {
                         SelectionProgress::Recorded(HostOutcome::Applied) => break,
@@ -1907,7 +1962,7 @@ mod probe {
                     std::thread::yield_now();
                 }
                 assert!(controller.take_retired_composition().is_none());
-                println!("HostKeyDriver retained COM sink -> query/mouse/C2/async edit/A1 -> fresh preedit/cancel: PASS");
+                println!("HostKeyDriver retained COM sink -> TSF caret/HWND click/C2/async edit/A1 -> fresh preedit/cancel: PASS");
                 continue;
             }
             drop(sink);

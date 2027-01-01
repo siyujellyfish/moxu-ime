@@ -13,6 +13,7 @@ use moxu_ipc_spike::query::{
     key_ownership::Down,
     key_policy::{Context, Phase, PhysicalKey, Press, Route},
     keyboard::current_key_down,
+    presentation::SystemAppearance,
 };
 use moxu_ui_spike::navigation::{Presentation, View};
 use std::{
@@ -264,6 +265,33 @@ impl HostKeyDriver {
                         .collect(),
                 )
             }))
+        })();
+        if result.is_err() {
+            state.host.revoke();
+        }
+        result
+    }
+
+    /// Resolve actual settings, layout, hints and system appearance in
+    /// the existing presenter. No rendering or COM call while borrowed.
+    pub fn model(
+        &self,
+        request_id: u64,
+        system: SystemAppearance,
+    ) -> Result<Option<moxu_ui_spike::Model>> {
+        let Some(mut taken) = self.take() else {
+            return Ok(None);
+        };
+        let state = taken.state.as_mut().ok_or_else(failed)?;
+        let result = (|| {
+            let Some(live) = self.live(&self.0.context, state)? else {
+                return Ok(None);
+            };
+            if !state.initialized {
+                return Ok(None);
+            }
+            let context = self.key_context(state, None);
+            state.host.model(live, context, request_id, system)
         })();
         if result.is_err() {
             state.host.revoke();

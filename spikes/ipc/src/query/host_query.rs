@@ -5,7 +5,7 @@ use super::{
     host_keys::Policy,
     invalid,
     key_policy::{self, Context as KeyContext, Press, Route},
-    presentation::{Event, Presenter},
+    presentation::{Event, Presenter, SystemAppearance},
     settings_binding::Binding,
     snapshot_page::{Row, Scope},
     snapshot_service::{Begin, Choice},
@@ -687,6 +687,31 @@ impl HostQuery {
     pub fn visible(&mut self, live: Live) -> io::Result<Option<(View, &[Row])>> {
         self.current(live)?;
         Ok(self.presenter.as_ref().and_then(Presenter::visible))
+    }
+
+    /// Build a renderer model only from the exact verified complete P2
+    /// window and the same bound settings snapshot used for arbitration.
+    pub fn model(
+        &mut self,
+        live: Live,
+        context: KeyContext<'_>,
+        request_id: u64,
+        system: SystemAppearance,
+    ) -> io::Result<Option<moxu_ui_spike::Model>> {
+        self.current(live)?;
+        if self.selection_pending()
+            || context.mode != live.policy.mode
+            || context.focused != live.focused
+            || context.eligibility != live.eligibility
+        {
+            return Ok(None);
+        }
+        let Some(presenter) = self.presenter.as_mut() else {
+            return Ok(None);
+        };
+        let token = presenter.view().token;
+        let snapshot = self.binding.current()?;
+        presenter.model_from_settings(request_id, token, context, snapshot, system)
     }
 
     /// Conservative ownership indicator, not a permission check. Includes

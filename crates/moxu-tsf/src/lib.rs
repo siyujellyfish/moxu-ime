@@ -2,6 +2,8 @@
 #[cfg(windows)]
 pub mod async_edit;
 #[cfg(windows)]
+pub mod candidate_popup;
+#[cfg(windows)]
 pub mod composition;
 #[cfg(windows)]
 pub mod edit_session;
