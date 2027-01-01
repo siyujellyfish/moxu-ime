@@ -97,7 +97,14 @@ try {
     & cargo run --manifest-path spikes/ipc/Cargo.toml --locked --bin moxu-ipc-spike -- server-nmt-native | Tee-Object -Variable pipeObservations
     if ($LASTEXITCODE -ne 0) { throw 'Isolated native pipe fixture failed' }
     if (@($pipeObservations | Where-Object { $_ -ceq "NATIVE_PIPE_PASS $direction requests=2 parity=true revoked=true disconnected=true pending_discarded=true reaped=true" }).Count -ne 1) { throw 'Missing native pipe completion marker' }
-    "NATIVE_ISOLATION_PASS $direction requests=40 service_requests=2 pipe_requests=2 pending_discarded=1"
+    $memoryPattern = "^NATIVE_PIPE_MEMORY $direction samples=\d+ triplet_ws_bytes=\d+ triplet_private_bytes=\d+ service_at_ws_peak=\d+ host_at_ws_peak=\d+ worker_at_ws_peak=\d+ max_sample_us=\d+ scope=fixture$"
+    if (@($pipeObservations | Where-Object { $_ -cmatch $memoryPattern }).Count -ne 1) { throw 'Missing native triplet memory observation' }
+    & cargo test --manifest-path spikes/learning/Cargo.toml --locked --test module_worker -- --ignored --nocapture | Tee-Object -Variable resident
+    if ($LASTEXITCODE -ne 0) { throw 'Native resident resource fixture failed' }
+    if (@($resident | Where-Object { $_ -ceq "NATIVE_RESIDENT_PASS $direction requests=2 modules=4 learning_unchanged=true reaped=true" }).Count -ne 1) { throw 'Missing resident resource completion marker' }
+    $residentPattern = "^NATIVE_RESIDENT_MEMORY $direction samples=\d+ paired_ws_bytes=\d+ paired_private_bytes=\d+ service_at_ws_peak=\d+ worker_at_ws_peak=\d+ scope=fixture_modules$"
+    if (@($resident | Where-Object { $_ -cmatch $residentPattern }).Count -ne 1) { throw 'Missing resident memory observation' }
+    "NATIVE_ISOLATION_PASS $direction requests=40 service_requests=2 pipe_requests=2 pending_discarded=1 resident_requests=2"
 } finally {
     $env:MOXU_NATIVE_EXE = $originalExe
     $env:MOXU_NATIVE_MODELS = $originalModels

@@ -179,3 +179,251 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     drop(db);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+
+// Separate resource residency checkpoint: actual verified loader and SQLite
+// with original tiny fixture packs, not the full production resource corpus.
+// Ordinary tests never load or download a translation model.
+#[test]
+#[ignore = "requires the isolated native research profile and same-host reference"]
+fn resident_modules_and_isolated_nmt() {
+    use moxu_core::{
+        nmt::{Context as NmtContext, Outcome, Sensitivity},
+        translation::Direction,
+    };
+    use moxu_ipc_spike::{
+        nmt_service::{Installation, NmtService},
+        nmt_supervisor::State,
+    };
+    use moxu_resources::{
+        nmt::RuntimePin,
+        parse_digest,
+        unihan_catalog::{PinnedResource, WorkerBundle},
+    };
+    use std::{
+        env, thread,
+        time::{Duration, Instant},
+    };
+
+    let required = |name: &str| env::var(name).expect("missing native fixture setting");
+    assert_eq!(required("CI"), "true");
+    assert_eq!(required("RUNNER_OS"), "Windows");
+    assert_eq!(required("RUNNER_ARCH"), "X64");
+    let root = env::temp_dir().join(format!(
+        "moxu-native-resident-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&root).unwrap();
+    // Only remove our newly created fixture directory after locals drop.
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let pinyin = stage(&root.join("pinyin-0000"), "pinyin\ti\t一\t20\n");
+    let zhuyin = stage(&root.join("zhuyin-0001"), "zhuyin\ti\t喔\t19\n");
+    let symbols = stage(&root.join("symbols"), "symbol\t喔\t★\t10\n");
+    let (word_rows, _) =
+        moxu_resources::words::import("安安\tan1 an1\n", "安安\t128\n").unwrap();
+    let words = stage(&root.join("words"), &word_rows);
+    let text = format!(
+        "MXU1\nsource_sha256={}\nshards=2\npinyin-0000\tpinyin\ti\ti\t1\t{}\nzhuyin-0001\tzhuyin\ti\ti\t1\t{}\n",
+        hex(&[8; 32]),
+        hex(&pinyin),
+        hex(&zhuyin)
+    );
+    std::fs::write(root.join("catalog.mxu"), &text).unwrap();
+    let catalog = sha256(text.as_bytes()).unwrap();
+    let (table, _) = moxu_resources::context::compile("一\t喔\n一\t喔\n").unwrap();
+    let context_path = root.join("context.tsv");
+    std::fs::write(&context_path, &table).unwrap();
+    let context_digest = sha256(table.as_bytes()).unwrap();
+    let words_path = root.join("words");
+    let symbols_path = root.join("symbols");
+    let mut worker = ShardWorker::open_bundle(
+        WorkerBundle {
+            catalog: PinnedResource {
+                path: &root,
+                digest: catalog,
+            },
+            words: PinnedResource {
+                path: &words_path,
+                digest: words,
+            },
+            symbols: PinnedResource {
+                path: &symbols_path,
+                digest: symbols,
+            },
+            context: PinnedResource {
+                path: &context_path,
+                digest: context_digest,
+            },
+            word_cost: 0,
+            preload: Some(InputMode::Auto),
+        },
+        Registry::provision(&root.join("registry")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(worker.cached_shards(), 2);
+    let layout = ZhuyinLayout::default();
+    let mut db = Learning::open(&root.join("learn.sqlite")).unwrap();
+    let revision = |value| NonZeroU64::new(value).unwrap();
+    let candidates = worker
+        .query(revision(1), "i", InputMode::Auto, &layout, Eligibility::Allowed)
+        .unwrap();
+    let stamp = candidates.stamp();
+    let page = candidates.page(stamp, 0, 9).unwrap();
+    let index = page
+        .items
+        .iter()
+        .position(|item| item.candidate().surface == "喔")
+        .unwrap();
+    let row = page.items[index].dictionary_id().unwrap();
+    let policy = CommitPolicy {
+        stamp,
+        enabled: true,
+        eligibility: Eligibility::Allowed,
+        day: 100,
+    };
+    assert!(db
+        .confirm_reservation(
+            candidates.reserve(stamp, index).unwrap(),
+            policy,
+            policy,
+            CommitOutcome::Applied,
+        )
+        .unwrap());
+    let learned = moxu_learning_spike::CandidateId {
+        generation: row.generation.get(),
+        id: row.row.get(),
+    };
+    let score = db.score(true, Context::Allowed, learned, 100).unwrap();
+    assert_eq!(score, 1);
+    let direction_name = required("MOXU_NATIVE_DIRECTION");
+    let direction = match direction_name.as_str() {
+        "zh-Hant-en" => Direction::ZhEn,
+        "en-zh-Hant" => Direction::EnZh,
+        _ => panic!("unexpected native direction"),
+    };
+    let exe = required("MOXU_NATIVE_EXE");
+    let mut service = NmtService::new(Installation {
+        runtime: Path::new(&exe).parent().unwrap().to_owned(),
+        models: required("MOXU_NATIVE_MODELS").into(),
+        executable: RuntimePin {
+            bytes: required("MOXU_NATIVE_EXE_BYTES").parse().unwrap(),
+            hash: parse_digest(&required("MOXU_NATIVE_EXE_SHA256")).unwrap(),
+        },
+        library: RuntimePin {
+            bytes: required("MOXU_NATIVE_DLL_BYTES").parse().unwrap(),
+            hash: parse_digest(&required("MOXU_NATIVE_DLL_SHA256")).unwrap(),
+        },
+        appcontainer_sid: required("MOXU_NATIVE_APPCONTAINER_SID"),
+    });
+    let reference = std::fs::read_to_string(required("MOXU_NATIVE_REFERENCE")).unwrap();
+    let mut expected = reference
+        .lines()
+        .filter(|line| line.starts_with("OUTPUT\t"));
+    let host = NmtContext {
+        session: 1,
+        revision: 2,
+        generation: 3,
+        enabled: true,
+        focused: true,
+        sensitivity: Sensitivity::Normal,
+    };
+    let mut samples = 0_u64;
+    let mut max_ws = 0_u64;
+    let mut max_private = 0_u64;
+    let mut peak = (0_u64, 0_u64);
+    let mut query_revision = 1_u64;
+    let mut clock = 100;
+    for (index, line) in include_str!("../../nmt-benchmark/corpus.tsv")
+        .lines()
+        .take(2)
+        .enumerate()
+    {
+        let (zh, en) = line.split_once('\t').unwrap();
+        let source = match direction {
+            Direction::ZhEn => zh,
+            Direction::EnZh => en,
+        };
+        let fields: Vec<_> = expected.next().unwrap().split('\t').collect();
+        assert_eq!(fields.len(), 4);
+        assert_eq!(fields[1].parse::<usize>().unwrap(), index);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let id = service
+            .request(|| host, direction, source, deadline)
+            .unwrap();
+        loop {
+            // Exercise the same resident verified dictionary and learning DB
+            // while the real translation worker is alive. No NMT learning.
+            query_revision += 1;
+            let mut provider = |generation: std::num::NonZeroU32| {
+                db.scores(true, Context::Allowed, generation.get(), 100, &mut clock)
+                    .map_err(|_| io::Error::other("scores"))?
+                    .map(|scores| {
+                        scores
+                            .personalization(generation, clock)
+                            .map_err(|_| io::Error::other("weights"))
+                    })
+                    .transpose()
+            };
+            let set = worker
+                .query_personalized(
+                    revision(query_revision),
+                    "i",
+                    InputMode::Auto,
+                    &layout,
+                    Eligibility::Allowed,
+                    &mut provider,
+                )
+                .unwrap();
+            assert!(set
+                .page(set.stamp(), 0, 9)
+                .unwrap()
+                .items
+                .iter()
+                .any(|item| item.dictionary_id() == Some(row)));
+            let sample = service.memory_sample().unwrap().unwrap();
+            samples += 1;
+            let ws = sample.parent_ws + sample.worker_ws;
+            if ws > max_ws {
+                max_ws = ws;
+                peak = (sample.parent_ws, sample.worker_ws);
+            }
+            max_private = max_private.max(sample.parent_private + sample.worker_private);
+            if let Some(response) = service.poll(|| host).unwrap() {
+                assert_eq!(response.identity().id, id);
+                assert_eq!(response.outcome(), Outcome::Translated);
+                assert!(
+                    response.text() == fields[3],
+                    "resident model parity mismatch"
+                );
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+    assert!(samples >= 2 && peak.0 > 0 && peak.1 > 0);
+    assert_eq!(
+        db.score(true, Context::Allowed, learned, 100).unwrap(),
+        score
+    );
+    service.cancel().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !service.try_reap().unwrap() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(service.state(), State::Empty);
+    println!(
+        "NATIVE_RESIDENT_MEMORY {direction_name} samples={samples} paired_ws_bytes={max_ws} paired_private_bytes={max_private} service_at_ws_peak={} worker_at_ws_peak={} scope=fixture_modules",
+        peak.0, peak.1
+    );
+    println!(
+        "NATIVE_RESIDENT_PASS {direction_name} requests=2 modules=4 learning_unchanged=true reaped=true"
+    );
+}
