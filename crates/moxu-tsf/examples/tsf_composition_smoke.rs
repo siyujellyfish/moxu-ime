@@ -15,7 +15,7 @@ mod probe {
     };
     use moxu_tsf::{
         async_edit::{EditStatus, EditTicket},
-        composition::{caret_range, Composition},
+        composition::{apply_owned, caret_range, Composition, EditIntent},
         host_edit::{HostEdit, HostOutcome, HostReceipt},
         layout::caret_screen_rect,
         privacy::{inspect, ScopeHint},
@@ -795,49 +795,47 @@ mod probe {
                     return Ok(());
                 }
                 let at = at?;
-                // Missing metadata is accepted ONLY here, for the private fixture.
-                // No ordinary/unknown host scope authorizes the production sink.
-                match action {
+                // Missing metadata is accepted ONLY here, for the private
+                // fixture. The shared edit boundary has no bypass of its own.
+                let text;
+                let intent = match action {
                     FixtureAction::Edit(key) => {
                         if state.borrow_mut().key(key, &engine) != KeyResult::Changed {
                             return Ok(());
                         }
-                        let raw = state.borrow().snapshot().raw;
-                        let current = slot.borrow_mut().take();
-                        if raw.is_empty() {
-                            if let Some(mut comp) = current {
-                                unsafe {
-                                    comp.cancel(cookie)?;
-                                }
-                            }
+                        text = state.borrow().snapshot().raw;
+                        if text.is_empty() {
+                            EditIntent::Cancel
                         } else {
-                            let mut comp = match current {
-                                Some(comp) => comp,
-                                None => unsafe { Composition::start(&ctx, &at, cookie)? },
-                            };
-                            unsafe {
-                                comp.replace(cookie, &raw)?;
-                                comp.place_caret_at_end(&ctx, cookie)?;
-                            }
-                            *slot.borrow_mut() = Some(comp);
+                            EditIntent::Update(&text)
                         }
                     }
                     FixtureAction::Commit => {
                         let ready = state.borrow().snapshot();
-                        let mut comp =
-                            slot.borrow_mut().take().ok_or_else(|| fail(E_UNEXPECTED))?;
-                        let selected = state
+                        text = state
                             .borrow_mut()
                             .select(ready.revision, 0)
                             .ok_or_else(|| fail(E_UNEXPECTED))?;
-                        unsafe {
-                            comp.replace(cookie, &selected)?;
-                            comp.place_caret_at_end(&ctx, cookie)?;
-                            comp.commit(cookie)?;
-                        }
+                        EditIntent::Commit(&text)
                     }
+                };
+                // Move the owner out before COM; restore on every result.
+                // Reentrant callbacks may revoke focus, but cannot replay.
+                let mut current = slot.borrow_mut().take();
+                let applied = unsafe {
+                    apply_owned(&mut current, &ctx, cookie, intent, || {
+                        Ok(focused.get()
+                            && inspect(&ctx, &at, cookie) != ScopeHint::Restricted)
+                    })
+                };
+                *slot.borrow_mut() = current;
+                if !matches!(applied, Ok(true)) {
+                    focused.set(false);
+                    state
+                        .borrow_mut()
+                        .reset(Eligibility::Unknown, InputMode::Auto);
                 }
-                result.set(true);
+                result.set(applied?);
                 Ok(())
             })?;
             Ok(BOOL(i32::from(handled.get())))
@@ -1065,7 +1063,7 @@ mod probe {
         {
             return Err(fail(E_UNEXPECTED));
         }
-        println!("Fixture COM key callbacks -> TSF preedit/commit/cancel; test-only purity, denied lock, focus loss and disabled context: PASS");
+        println!("Shared owned edit boundary -> TSF preedit/commit/cancel; test-only purity, denied lock, focus loss and disabled context: PASS");
         // Start the next composition at a nonempty document's actual interior caret.
         set_fixture_selection(context, tid, 1, 0)?;
         sink.OnSetFocus(true)?;

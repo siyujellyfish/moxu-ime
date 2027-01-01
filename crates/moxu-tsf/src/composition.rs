@@ -1,4 +1,5 @@
-//! Prototype operations on an owned composition, never invoked by the passive key sink.
+//! Owned composition operations and the shared synchronous host edit boundary.
+//! No authorization, candidate lookup, IPC or learning is performed here.
 use std::{cell::Cell, mem::ManuallyDrop, rc::Rc};
 use windows::Win32::{
     Foundation::E_UNEXPECTED,
@@ -169,5 +170,133 @@ impl Composition {
         }
         self.replace(cookie, "")?;
         self.commit(cookie)
+    }
+}
+
+/// A host-owned intent, not a raw key or wire message. Commit text must be
+/// resolved from the current independently reserved candidate by the caller.
+#[derive(Clone, Copy)]
+pub enum EditIntent<'a> {
+    Update(&'a str),
+    Commit(&'a str),
+    Cancel,
+}
+
+impl EditIntent<'_> {
+    fn valid(&self) -> bool {
+        match self {
+            Self::Update(text) => {
+                !text.is_empty()
+                    && text.len() <= 64
+                    && text.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+            }
+            Self::Commit(text) => {
+                !text.is_empty() && text.len() <= 2048 && !text.chars().any(char::is_control)
+            }
+            Self::Cancel => true,
+        }
+    }
+}
+
+/// Apply exactly one already-resolved composition intent inside the granted
+/// synchronous edit session. False means no mutation was attempted. Errors
+/// after an attempted mutation are indeterminate and must never be replayed.
+/// Keep any still-owned composition for explicit cleanup on the original
+/// context; never silently replace an uncertain composition with a new one.
+///
+/// # Safety
+/// Caller owns the TSF apartment and current write cookie. The independent
+/// authorization callback must recheck the exact live focus, revision,
+/// privacy, settings and service lease; a hint alone is not authorization.
+/// It must not mutate the composition or re-enter this transaction. Caller
+/// must retire its input/session on error or false and must consume an
+/// already-applied edit even if focus changes before returning to TSF.
+/// Do not hold a RefCell borrow across the external COM calls.
+pub unsafe fn apply_owned(
+    slot: &mut Option<Composition>,
+    context: &ITfContext,
+    cookie: u32,
+    intent: EditIntent<'_>,
+    mut authorize: impl FnMut() -> Result<bool>,
+) -> Result<bool> {
+    if !intent.valid() || !authorize()? {
+        return Ok(false);
+    }
+    let at = caret_range(context, cookie)?;
+    if let Some(owner) = slot.as_ref() {
+        if !owner.caret_at_end(&at, cookie)? {
+            return Ok(false);
+        }
+    } else if !matches!(intent, EditIntent::Update(_)) {
+        return Ok(false);
+    }
+    if !authorize()? {
+        return Ok(false);
+    }
+    // From this point any error is conservatively indeterminate. Never
+    // drop an existing owner when a later host operation fails.
+    let result = (|| -> Result<()> {
+        if slot.is_none() {
+            *slot = Some(Composition::start(context, &at, cookie)?);
+        }
+        let owner = slot
+            .as_mut()
+            .ok_or_else(|| Error::from_hresult(E_UNEXPECTED))?;
+        let check = |authorize: &mut dyn FnMut() -> Result<bool>| {
+            if authorize()? {
+                Ok(())
+            } else {
+                Err(Error::from_hresult(E_UNEXPECTED))
+            }
+        };
+        check(&mut authorize)?;
+        match intent {
+            EditIntent::Update(text) => {
+                owner.replace(cookie, text)?;
+                check(&mut authorize)?;
+                owner.place_caret_at_end(context, cookie)?;
+            }
+            EditIntent::Commit(text) => {
+                owner.replace(cookie, text)?;
+                check(&mut authorize)?;
+                owner.place_caret_at_end(context, cookie)?;
+                check(&mut authorize)?;
+                owner.commit(cookie)?;
+            }
+            EditIntent::Cancel => {
+                owner.replace(cookie, "")?;
+                check(&mut authorize)?;
+                owner.commit(cookie)?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        if let Some(owner) = slot.as_mut() {
+            owner.poisoned = true;
+        }
+        return Err(error);
+    }
+    if !matches!(intent, EditIntent::Update(_)) {
+        *slot = None;
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intent_bounds_do_not_accept_arbitrary_control_text() {
+        assert!(EditIntent::Update("au/4").valid());
+        assert!(EditIntent::Update("ming ").valid());
+        assert!(!EditIntent::Update("").valid());
+        assert!(!EditIntent::Update("命").valid());
+        assert!(!EditIntent::Update(&"a".repeat(65)).valid());
+        assert!(EditIntent::Commit("命👩‍💻").valid());
+        assert!(!EditIntent::Commit("a\nb").valid());
+        assert!(!EditIntent::Commit(&"a".repeat(2049)).valid());
+        assert!(EditIntent::Cancel.valid());
     }
 }
