@@ -136,3 +136,161 @@ impl ReservedEdit {
         Ok(Some(receipt.outcome))
     }
 }
+
+/// A service receipt is distinct from a retired TSF callback. Neither
+/// phase may be skipped, and failure must not reopen the input gate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionProgress {
+    Waiting,
+    Recorded(HostOutcome),
+    Retired,
+}
+
+#[derive(Default)]
+enum SelectionState {
+    #[default]
+    Idle,
+    Editing(ReservedEdit),
+    Recording {
+        id: u64,
+        outcome: HostOutcome,
+    },
+    Retiring(ReservedEdit),
+    Closed,
+}
+
+/// Own the entire local edit/receipt lifetime for one HostQuery epoch.
+/// A revoked instance is terminal; the caller must reconcile the original
+/// composition and create an independently authorized new epoch.
+#[derive(Default)]
+pub struct SelectionOwner {
+    state: SelectionState,
+}
+
+impl SelectionOwner {
+    /// Input must not race either a service reservation or an edit callback.
+    /// This is a conservative gate only, not independent input authority.
+    pub fn blocks_input(&self, host: &HostQuery) -> bool {
+        !matches!(self.state, SelectionState::Idle) || host.selection_pending()
+    }
+
+    /// Attempt to schedule one reserved edit. The caller drives HostQuery
+    /// until C2 is accepted; no scheduling occurs before a grant exists.
+    ///
+    /// # Safety
+    /// Same apartment, composition ownership and independent live authority
+    /// contract as ReservedEdit::request. While blocks_input is true, do not
+    /// mutate the slot except through the scheduled action or after retirement
+    /// during explicit reconciliation.
+    pub unsafe fn start(
+        &mut self,
+        host: &mut HostQuery,
+        live: Live,
+        context: &ITfContext,
+        client_id: u32,
+        slot: Rc<Cell<Option<Composition>>>,
+        authority: impl FnMut(u32) -> Result<Live> + 'static,
+    ) -> Result<bool> {
+        if !matches!(self.state, SelectionState::Idle) {
+            return Ok(false);
+        }
+        match ReservedEdit::request(host, live, context, client_id, slot, authority) {
+            Ok(Some(edit)) => {
+                self.state = SelectionState::Editing(edit);
+                Ok(true)
+            }
+            Ok(None) => Ok(false),
+            Err(error) => {
+                self.revoke(host);
+                Err(error)
+            }
+        }
+    }
+
+    /// Diagnostic access to the still-owned callback; never a write permit.
+    pub fn ticket(&self) -> Option<&EditTicket> {
+        match &self.state {
+            SelectionState::Editing(edit) | SelectionState::Retiring(edit) => Some(edit.ticket()),
+            _ => None,
+        }
+    }
+
+    /// Immediately invalidate grants and cancel pending callbacks. Retain
+    /// the edit owner until actual callback retirement, even on error.
+    pub fn revoke(&mut self, host: &mut HostQuery) {
+        host.revoke();
+        self.state = match std::mem::replace(&mut self.state, SelectionState::Closed) {
+            SelectionState::Editing(edit) | SelectionState::Retiring(edit) => {
+                edit.cancel();
+                SelectionState::Retiring(edit)
+            }
+            _ => SelectionState::Closed,
+        };
+    }
+
+    /// Nonblocking retirement. Closed does not mean the composition was
+    /// reconciled; the owner must separately settle the original TSF range.
+    pub fn try_retire(&mut self) -> bool {
+        match &self.state {
+            SelectionState::Retiring(edit) if edit.ticket().retired() => {
+                self.state = SelectionState::Closed;
+                true
+            }
+            SelectionState::Closed => true,
+            _ => false,
+        }
+    }
+
+    /// Advance a single reserved edit or its recorded receipt. Never issue
+    /// another grant from this method and never replay an uncertain edit.
+    pub fn poll(&mut self, host: &mut HostQuery, live: Live) -> Result<SelectionProgress> {
+        if matches!(
+            self.state,
+            SelectionState::Retiring(_) | SelectionState::Closed
+        ) {
+            return Ok(if self.try_retire() {
+                SelectionProgress::Retired
+            } else {
+                SelectionProgress::Waiting
+            });
+        }
+        let result = self.poll_inner(host, live);
+        if result.is_err() {
+            self.revoke(host);
+        }
+        result
+    }
+
+    fn poll_inner(&mut self, host: &mut HostQuery, live: Live) -> Result<SelectionProgress> {
+        host.poll(live).map_err(|_| failed())?;
+        match &mut self.state {
+            SelectionState::Idle => Ok(SelectionProgress::Waiting),
+            SelectionState::Editing(edit) => {
+                let id = edit.grant.as_ref().ok_or_else(failed)?.id();
+                if let Some(outcome) = edit.poll(host, live)? {
+                    // ReservedEdit only reports after the callback retires.
+                    self.state = SelectionState::Recording { id, outcome };
+                }
+                Ok(SelectionProgress::Waiting)
+            }
+            SelectionState::Recording { id, outcome } => {
+                let Some(recorded) = host.take_recorded(live).map_err(|_| failed())? else {
+                    return Ok(SelectionProgress::Waiting);
+                };
+                if recorded != *id {
+                    return Err(failed());
+                }
+                let outcome = *outcome;
+                if outcome == HostOutcome::Applied {
+                    self.state = SelectionState::Idle;
+                } else {
+                    // No implicit retry or replacement after unsuccessful
+                    // or indeterminate document mutation.
+                    self.revoke(host);
+                }
+                Ok(SelectionProgress::Recorded(outcome))
+            }
+            _ => Err(failed()),
+        }
+    }
+}

@@ -20,7 +20,7 @@ mod probe {
         key_sink::{detached_sink, KeyDriver},
         layout::caret_screen_rect,
         privacy::{inspect, ScopeHint},
-        reserved_edit::ReservedEdit,
+        reserved_edit::{SelectionOwner, SelectionProgress},
         session_gate::{Lease, SessionGate, SessionStamp},
     };
     use moxu_ui_spike::{Intent, Model, Orientation, Popup, Stamp};
@@ -1726,7 +1726,7 @@ mod probe {
             sync::{mpsc, Arc},
             time::{Duration, Instant},
         };
-        for revoked in [false, true] {
+        for scenario in 0..3 {
             let generation = NonZeroU32::new(7).unwrap();
             let binding = wire(Binding::capture(Arc::new(Store::default())))?;
             let policy = wire(Policy::from_settings(&binding, 1, 2, 7))?;
@@ -1798,12 +1798,14 @@ mod probe {
                 wire(host.mouse_up(live, view.token, index))?,
                 Navigation::Reserving
             );
-            let mut pending = loop {
+            let mut selection = SelectionOwner::default();
+            assert!(selection.blocks_input(&host));
+            loop {
                 wire(host.poll(live))?;
                 let manager = manager.clone();
                 let ctx = context.clone();
                 let lease = lease.clone();
-                if let Some(edit) = ReservedEdit::request(
+                if selection.start(
                     &mut host,
                     live,
                     context,
@@ -1819,23 +1821,38 @@ mod probe {
                         Ok(current)
                     },
                 )? {
-                    break edit;
+                    break;
                 }
                 assert!(Instant::now() < deadline);
                 std::thread::yield_now();
-            };
-            assert_eq!(pending.ticket().status(), EditStatus::Pending);
-            assert!(pending.poll(&mut host, live)?.is_none());
+            }
+            let ticket = selection.ticket().ok_or_else(|| fail(E_UNEXPECTED))?;
+            assert_eq!(ticket.status(), EditStatus::Pending);
+            assert_eq!(selection.poll(&mut host, live)?, SelectionProgress::Waiting);
+            assert!(selection.blocks_input(&host));
             let preedit = data.borrow().text.clone();
-            if revoked {
-                // Live snapshot is deliberately unchanged: the independent
-                // connection revoke must itself invalidate the queued grant.
-                host.revoke();
-                assert_eq!(
-                    await_fixture_edit(manager, pending.ticket())?,
+            if scenario != 0 {
+                // Live snapshot deliberately unchanged. In one case only
+                // HostQuery revokes; in the other the owner also cancels.
+                if scenario == 1 {
+                    host.revoke();
+                } else {
+                    selection.revoke(&mut host);
+                    assert!(!selection.try_retire());
+                    assert!(selection.blocks_input(&host));
+                }
+                let ticket = selection.ticket().ok_or_else(|| fail(E_UNEXPECTED))?;
+                let expected = if scenario == 1 {
                     EditStatus::Skipped
-                );
-                assert!(pending.poll(&mut host, live).is_err());
+                } else {
+                    EditStatus::Cancelled
+                };
+                assert_eq!(await_fixture_edit(manager, ticket)?, expected);
+                if scenario == 1 {
+                    assert!(selection.poll(&mut host, live).is_err());
+                }
+                assert_eq!(selection.poll(&mut host, live)?, SelectionProgress::Retired);
+                assert!(selection.blocks_input(&host));
                 assert_eq!(data.borrow().text, preedit);
                 assert!(reports.try_recv().is_err());
                 let saved = slot.clone();
@@ -1845,20 +1862,21 @@ mod probe {
                 })?;
                 assert_eq!(data.borrow().text, before);
             } else {
-                assert_eq!(
-                    await_fixture_edit(manager, pending.ticket())?,
-                    EditStatus::Applied
-                );
-                assert_eq!(pending.poll(&mut host, live)?, Some(HostOutcome::Applied));
-                assert!(pending.poll(&mut host, live)?.is_none());
+                let ticket = selection.ticket().ok_or_else(|| fail(E_UNEXPECTED))?;
+                assert_eq!(await_fixture_edit(manager, ticket)?, EditStatus::Applied);
+                assert_eq!(selection.poll(&mut host, live)?, SelectionProgress::Waiting);
+                assert!(selection.blocks_input(&host));
                 loop {
-                    wire(host.poll(live))?;
-                    if wire(host.take_recorded(live))?.is_some() {
-                        break;
+                    match selection.poll(&mut host, live)? {
+                        SelectionProgress::Recorded(HostOutcome::Applied) => break,
+                        SelectionProgress::Waiting => {}
+                        _ => return Err(fail(E_UNEXPECTED)),
                     }
                     assert!(Instant::now() < deadline);
                     std::thread::yield_now();
                 }
+                assert!(!selection.blocks_input(&host));
+                assert_eq!(selection.poll(&mut host, live)?, SelectionProgress::Waiting);
                 assert_eq!(reports.try_recv().unwrap(), selection::Outcome::Applied);
                 assert!(reports.try_recv().is_err());
                 let mut expected = before;
@@ -1874,7 +1892,7 @@ mod probe {
                 std::thread::yield_now();
             }
         }
-        println!("HostQuery C2 -> ReservedEdit -> real TSF -> A1; revoked queued edit never writes or reports: PASS");
+        println!("HostQuery C2 -> SelectionOwner -> real TSF -> A1; revoke/cancel retain callback through retirement: PASS");
         Ok(())
     }
 

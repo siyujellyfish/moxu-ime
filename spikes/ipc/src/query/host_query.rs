@@ -622,6 +622,12 @@ impl HostQuery {
         Ok(self.presenter.as_ref().and_then(Presenter::visible))
     }
 
+    /// Conservative ownership indicator, not a permission check. Includes
+    /// the C2 exchange, handed-out edit grant and outstanding A1 receipt.
+    pub fn selection_pending(&self) -> bool {
+        self.selection.is_some()
+    }
+
     pub fn revoke(&mut self) {
         self.closed = true;
         self.queued = None;
