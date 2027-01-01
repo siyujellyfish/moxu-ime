@@ -16,8 +16,10 @@ use crate::{
 use moxu_core::{input::Eligibility, snapshot::Stamp};
 use moxu_ui_spike::navigation::{Key, Presentation, View};
 use std::{
+    cell::Cell,
     io,
     num::{NonZeroU32, NonZeroU64},
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -79,6 +81,40 @@ pub struct EditGrant {
     id: u64,
     deadline: Instant,
     row: Row,
+    permit: EditPermit,
+}
+
+/// Revocation-only proof shared with the queued TSF callback. No text,
+/// selection ID allocation or authority to create a grant. Apartment-local.
+#[derive(Clone)]
+pub struct EditPermit {
+    alive: Rc<Cell<bool>>,
+    binding: Binding,
+    policy: Policy,
+    revision: NonZeroU64,
+    deadline: Instant,
+}
+
+impl EditPermit {
+    pub fn permits(&self, live: Live) -> bool {
+        let allowed = self.alive.get()
+            && live.policy == self.policy
+            && live.revision == self.revision
+            && live.focused
+            && live.eligibility == Eligibility::Allowed
+            && Instant::now() < self.deadline
+            && Policy::from_settings(
+                &self.binding,
+                self.policy.epoch,
+                self.policy.session,
+                self.policy.generation,
+            )
+            .ok() == Some(self.policy);
+        if !allowed {
+            self.alive.set(false);
+        }
+        allowed
+    }
 }
 
 impl EditGrant {
@@ -93,6 +129,16 @@ impl EditGrant {
     pub fn deadline(&self) -> Instant {
         self.deadline
     }
+
+    pub fn permit(&self) -> EditPermit {
+        self.permit.clone()
+    }
+}
+
+impl Drop for EditGrant {
+    fn drop(&mut self) {
+        self.permit.alive.set(false);
+    }
 }
 
 struct PendingSelection {
@@ -101,6 +147,13 @@ struct PendingSelection {
     deadline: Instant,
     row: Option<Row>,
     reserved: bool,
+    alive: Rc<Cell<bool>>,
+}
+
+impl Drop for PendingSelection {
+    fn drop(&mut self) {
+        self.alive.set(false);
+    }
 }
 
 /// Own one worker and one focus epoch. Session is the transport connection
@@ -468,6 +521,7 @@ impl HostQuery {
                     deadline,
                     row: Some(row),
                     reserved: false,
+                    alive: Rc::new(Cell::new(true)),
                 });
                 self.flight = Some(Flight::Reserve {
                     revision: live.revision,
@@ -494,6 +548,13 @@ impl HostQuery {
             id: pending.id,
             deadline: pending.deadline,
             row,
+            permit: EditPermit {
+                alive: pending.alive.clone(),
+                binding: self.binding.clone(),
+                policy: self.policy,
+                revision: pending.revision,
+                deadline: pending.deadline,
+            },
         }))
     }
 
@@ -517,6 +578,8 @@ impl HostQuery {
                 || grant.revision != live.revision
                 || grant.id != pending.id
                 || grant.deadline != pending.deadline
+                || !Rc::ptr_eq(&grant.permit.alive, &pending.alive)
+                || !grant.permit.permits(live)
             {
                 return Err(invalid());
             }
@@ -722,7 +785,10 @@ mod tests {
         assert_eq!(grant.surface(), expected);
         assert!(host.take_edit(live).unwrap().is_none());
         let id = grant.id();
+        let permit = grant.permit();
+        assert!(permit.permits(live));
         host.acknowledge(live, grant, Outcome::NotApplied).unwrap();
+        assert!(!permit.permits(live));
         loop {
             host.poll(live).unwrap();
             if let Some(recorded) = host.take_recorded(live).unwrap() {

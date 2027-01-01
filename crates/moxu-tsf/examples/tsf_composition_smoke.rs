@@ -20,6 +20,7 @@ mod probe {
         key_sink::{detached_sink, KeyDriver},
         layout::caret_screen_rect,
         privacy::{inspect, ScopeHint},
+        reserved_edit::ReservedEdit,
         session_gate::{Lease, SessionGate, SessionStamp},
     };
     use moxu_ui_spike::{Intent, Model, Orientation, Popup, Stamp};
@@ -1705,6 +1706,172 @@ mod probe {
         Ok(())
     }
 
+    // The real TSF document and shared C2/A1 controller, with a disposable
+    // local service Session. The fixture alone grants absent scope metadata.
+    unsafe fn exercise_reserved_edit(
+        manager: &ITfThreadMgr,
+        context: &ITfContext,
+        tid: u32,
+        data: &Rc<RefCell<Data>>,
+    ) -> Result<()> {
+        use moxu_core::snapshot::VersionedEngine;
+        use moxu_ipc_spike::query::{
+            host_keys::Policy,
+            host_query::{HostQuery, Live, Navigation},
+            settings_binding::{Binding, Store},
+            snapshot_service::Session,
+        };
+        use std::{
+            num::{NonZeroU32, NonZeroU64},
+            sync::{mpsc, Arc},
+            time::{Duration, Instant},
+        };
+        for revoked in [false, true] {
+            let generation = NonZeroU32::new(7).unwrap();
+            let binding = wire(Binding::capture(Arc::new(Store::default())))?;
+            let policy = wire(Policy::from_settings(&binding, 1, 2, 7))?;
+            let live = Live {
+                policy,
+                revision: NonZeroU64::new(1).unwrap(),
+                focused: true,
+                eligibility: Eligibility::Allowed,
+            };
+            let mut service = wire(Session::new(2, generation))?;
+            let engine = VersionedEngine::from_lexicon(
+                generation,
+                Lexicon::from_tsv("pinyin\tming\t命\t100").map_err(|_| fail(E_UNEXPECTED))?,
+                &[],
+            );
+            let (sent, reports) = mpsc::channel();
+            let worker = wire(Worker::spawn(2, move |frame, _| {
+                if frame.payload.starts_with(b"C2") || frame.payload.starts_with(b"A1") {
+                    let (reply, confirmed) = service.control(&frame, Eligibility::Allowed)?;
+                    if let Some(event) = confirmed {
+                        sent.send(event.outcome)
+                            .map_err(|_| std::io::Error::other("fixture report"))?;
+                    }
+                    Ok(reply)
+                } else {
+                    service.dispatch(&frame, Eligibility::Allowed, |begin| {
+                        Ok(engine.query(begin.scope.stamp.revision, &begin.raw, begin.mode))
+                    })
+                }
+            }))?;
+            let mut host = wire(HostQuery::new(worker, binding, policy))?;
+            let before = data.borrow().text.clone();
+            set_fixture_selection(context, tid, before.len() as i32, 0)?;
+            let slot = Rc::new(Cell::new(None::<Composition>));
+            let saved = slot.clone();
+            let ctx = context.clone();
+            edit(context, tid, move |cookie| {
+                let mut owner = None;
+                if !apply_owned(&mut owner, &ctx, cookie, EditIntent::Update("ming"), || {
+                    Ok(true)
+                })? {
+                    return Err(fail(E_UNEXPECTED));
+                }
+                saved.set(owner);
+                Ok(())
+            })?;
+            let gate = SessionGate::default();
+            let lease = gate
+                .publish(SessionStamp {
+                    connection: 2,
+                    revision: 1,
+                    generation: 7,
+                })
+                .ok_or_else(|| fail(E_UNEXPECTED))?;
+            let deadline = Instant::now() + Duration::from_secs(2);
+            wire(host.update(live, "ming", deadline))?;
+            while !wire(host.poll(live))? {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            let (view, rows) = wire(host.visible(live))?.ok_or_else(|| fail(E_UNEXPECTED))?;
+            let index = rows
+                .iter()
+                .position(|row| row.candidate.surface == "命")
+                .ok_or_else(|| fail(E_UNEXPECTED))? as u32
+                + view.offset;
+            assert!(wire(host.mouse_down(live, view.token, index))?);
+            assert_eq!(
+                wire(host.mouse_up(live, view.token, index))?,
+                Navigation::Reserving
+            );
+            let mut pending = loop {
+                wire(host.poll(live))?;
+                let manager = manager.clone();
+                let ctx = context.clone();
+                let lease = lease.clone();
+                if let Some(edit) = ReservedEdit::request(
+                    &mut host,
+                    live,
+                    context,
+                    tid,
+                    slot.clone(),
+                    move |cookie| {
+                        let mut current = live;
+                        current.focused = lease.focused(&manager, &ctx)?;
+                        let at = caret_range(&ctx, cookie)?;
+                        if inspect(&ctx, &at, cookie) == ScopeHint::Restricted {
+                            current.eligibility = Eligibility::Sensitive;
+                        }
+                        Ok(current)
+                    },
+                )? {
+                    break edit;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            };
+            assert_eq!(pending.ticket().status(), EditStatus::Pending);
+            assert!(pending.poll(&mut host, live)?.is_none());
+            let preedit = data.borrow().text.clone();
+            if revoked {
+                // Live snapshot is deliberately unchanged: the independent
+                // connection revoke must itself invalidate the queued grant.
+                host.revoke();
+                assert_eq!(await_fixture_edit(manager, pending.ticket())?, EditStatus::Skipped);
+                assert!(pending.poll(&mut host, live).is_err());
+                assert_eq!(data.borrow().text, preedit);
+                assert!(reports.try_recv().is_err());
+                let saved = slot.clone();
+                edit(context, tid, move |cookie| {
+                    let mut owner = saved.take().ok_or_else(|| fail(E_UNEXPECTED))?;
+                    owner.cancel(cookie)
+                })?;
+                assert_eq!(data.borrow().text, before);
+            } else {
+                assert_eq!(await_fixture_edit(manager, pending.ticket())?, EditStatus::Applied);
+                assert_eq!(pending.poll(&mut host, live)?, Some(HostOutcome::Applied));
+                assert!(pending.poll(&mut host, live)?.is_none());
+                loop {
+                    wire(host.poll(live))?;
+                    if wire(host.take_recorded(live))?.is_some() {
+                        break;
+                    }
+                    assert!(Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+                assert_eq!(reports.try_recv().unwrap(), selection::Outcome::Applied);
+                assert!(reports.try_recv().is_err());
+                let mut expected = before;
+                expected.extend("命".encode_utf16());
+                assert_eq!(data.borrow().text, expected);
+                assert!(slot.take().is_none());
+            }
+            gate.invalidate();
+            host.revoke();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !host.reap() {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+        }
+        println!("HostQuery C2 -> ReservedEdit -> real TSF -> A1; revoked queued edit never writes or reports: PASS");
+        Ok(())
+    }
+
     unsafe fn exercise_focus_gate(
         manager: &ITfThreadMgr,
         doc: &ITfDocumentMgr,
@@ -1998,6 +2165,8 @@ mod probe {
                     &deny_lock,
                     bridge.as_mut(),
                 )?;
+                manager.SetFocus(&doc)?;
+                exercise_reserved_edit(&manager, &context, tid, &data)?;
                 exercise_focus_gate(&manager, &doc, &context, tid, &data)?;
                 Ok(())
             })();
