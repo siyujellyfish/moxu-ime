@@ -11,8 +11,11 @@ mod windows_service {
     use moxu_ipc_spike::{
         query::settings_binding::{Binding, Store},
         server::{current_sid, AnyResult, Pipe},
+        supervisor::{EXIT_SETTINGS_REVOKED, EXIT_TRANSPORT_RETIRED},
     };
-    use moxu_learning_spike::service::{Lease, Runtime, SettingsRevoked};
+    use moxu_learning_spike::service::{
+        AuthenticatedTransportEnded, Lease, Runtime, SettingsRevoked,
+    };
     use moxu_resources::{
         parse_digest,
         unihan_catalog::{PinnedResource, WorkerBundle},
@@ -148,6 +151,9 @@ mod windows_service {
                     &ZhuyinLayout::default(),
                     || Ok((lease, 100)),
                 );
+                // Capture before strict worker shutdown, which itself
+                // withdraws the source. A stale binding vetoes recovery.
+                let settings_current = binding.current().is_ok();
                 reload
                     .shutdown()
                     .map_err(|_| "fixture settings worker shutdown")?;
@@ -156,23 +162,25 @@ mod windows_service {
                         if error.downcast_ref::<io::Error>().is_some_and(|err| {
                             err.get_ref()
                                 .is_some_and(|source| source.is::<SettingsRevoked>())
-                        }) && binding.current().is_err() =>
+                        }) =>
                     {
                         // Dedicated disposable-fixture result: the transport
-                        // rejected its lease and the joined reload worker
-                        // left a different snapshot. Not a successful edit.
-                        Ok(2)
+                        // rejected its lease. Not a successful edit.
+                        Ok(EXIT_SETTINGS_REVOKED)
                     }
                     Err(error)
                         if error.downcast_ref::<io::Error>().is_some_and(|err| {
-                            matches!(
-                                err.kind(),
-                                io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
-                            )
+                            err.get_ref()
+                                .is_some_and(|source| source.is::<AuthenticatedTransportEnded>())
                         }) =>
                     {
-                        // Disposable connection is over, never resume or replay.
-                        Ok(0)
+                        // Never resume or replay. Only a fresh independently
+                        // authorized connection may follow a transport exit.
+                        Ok(if settings_current {
+                            EXIT_TRANSPORT_RETIRED
+                        } else {
+                            EXIT_SETTINGS_REVOKED
+                        })
                     }
                     result => result.map(|()| 0),
                 }

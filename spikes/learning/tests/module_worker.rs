@@ -939,6 +939,70 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     drop(runtime);
     drop(worker);
     drop(Registry::open(&path).unwrap());
+
+    // A malformed application frame closes the real authenticated
+    // service. Even if the host observes only BrokenPipe, exit code 1
+    // must veto automatic restart with otherwise continuing authority.
+    let endpoint = format!(r"\\.\pipe\MoXu-spike-runtime-{}-5", std::process::id());
+    let mut command = Command::new(image);
+    command
+        .arg("--disposable-fixture-pipe")
+        .arg(&root)
+        .args([
+            hex(&catalog),
+            hex(&words),
+            hex(&symbols),
+            hex(&bundle.context.digest),
+        ])
+        .arg(&endpoint)
+        .arg(std::process::id().to_string())
+        .arg("5");
+    let mut malformed =
+        Supervisor::start(&mut command, endpoint, 5, Duration::from_secs(5)).unwrap();
+    let end = Instant::now() + Duration::from_secs(7);
+    while !malformed.poll_ready().unwrap() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let stamp = WorkerStamp {
+        connection: 5,
+        ..stamp
+    };
+    let worker = malformed.worker_mut().unwrap();
+    let health = worker.health();
+    worker
+        .submit(
+            stamp,
+            Frame {
+                kind: 1,
+                request_id: 1,
+                payload: b"invalid fixture request".to_vec(),
+            },
+            Instant::now() + Duration::from_secs(2),
+        )
+        .unwrap();
+    let mut recovery = Recovery::new(malformed);
+    let end = Instant::now() + Duration::from_secs(7);
+    loop {
+        let state = recovery
+            .poll(|_| true, |_| panic!("protocol failure must not restart"))
+            .unwrap();
+        if state == RecoveryState::Stopped {
+            break;
+        }
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!health.current());
+    assert_eq!(
+        recovery
+            .poll(|_| true, |_| panic!("terminal recovery must not revive"))
+            .unwrap(),
+        RecoveryState::Stopped
+    );
+    drop(recovery);
+    drop(Registry::open(&path).unwrap());
+    println!("Service EXE malformed protocol exit vetoes recovery: PASS");
     let db = Learning::open(&database).unwrap();
     let id = target.unwrap();
     assert_eq!(

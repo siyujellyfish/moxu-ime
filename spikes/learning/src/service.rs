@@ -45,6 +45,30 @@ impl std::fmt::Display for SettingsRevoked {
 
 impl std::error::Error for SettingsRevoked {}
 
+/// Only the authenticated pipe read/write boundary may produce this
+/// marker. Preserve the I/O kind for existing transport callers.
+#[derive(Debug)]
+pub struct AuthenticatedTransportEnded;
+
+impl std::fmt::Display for AuthenticatedTransportEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("authenticated transport retired")
+    }
+}
+
+impl std::error::Error for AuthenticatedTransportEnded {}
+
+fn transport_end(error: io::Error) -> io::Error {
+    match error.kind() {
+        io::ErrorKind::BrokenPipe
+        | io::ErrorKind::ConnectionAborted
+        | io::ErrorKind::ConnectionReset
+        | io::ErrorKind::TimedOut
+        | io::ErrorKind::UnexpectedEof => io::Error::new(error.kind(), AuthenticatedTransportEnded),
+        _ => error,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lease {
     pub session: u64,
@@ -249,7 +273,14 @@ impl Connection<'_> {
             if let Some(deadline) = self.pending_deadline() {
                 pipe.cap_deadline(deadline);
             }
-            let frame = Frame::read_from(&mut pipe)?;
+            let frame = match Frame::read_from(&mut pipe) {
+                Ok(frame) => frame,
+                Err(error) => {
+                    let (current, day) = policy()?;
+                    self.check_policy(current, day)?;
+                    return Err(transport_end(error).into());
+                }
+            };
             let (current, day) = policy()?;
             let response = self.dispatch(&frame, current, day)?;
             // Recheck the exact binding before publication; a consumed
@@ -259,7 +290,11 @@ impl Connection<'_> {
             if let Some(deadline) = self.pending_deadline() {
                 pipe.cap_deadline(deadline);
             }
-            response.write_to(&mut pipe)?;
+            if let Err(error) = response.write_to(&mut pipe) {
+                let (current, day) = policy()?;
+                self.check_policy(current, day)?;
+                return Err(transport_end(error).into());
+            }
         }
     }
 

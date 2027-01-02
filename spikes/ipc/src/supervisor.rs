@@ -271,6 +271,15 @@ impl Drop for Supervisor {
     }
 }
 
+/// Explicit exit contract of the trusted disposable service executable.
+/// Unknown codes, crashes, clean exit and startup refusal are terminal.
+pub const EXIT_SETTINGS_REVOKED: i32 = 2;
+pub const EXIT_TRANSPORT_RETIRED: i32 = 3;
+
+fn recoverable_exit(code: Option<i32>) -> bool {
+    code == Some(EXIT_TRANSPORT_RETIRED)
+}
+
 // A recovery owner has a lifetime budget, not a budget reset by Ready.
 // A process that repeatedly reaches Ready and crashes still exhausts it.
 const MAX_RESTARTS: u8 = 3;
@@ -430,9 +439,10 @@ impl Recovery {
             }
             Phase::Stopping => match self.supervisor.poll_shutdown() {
                 Ok(Some(status)) => {
-                    // The service explicitly observed a revoked settings
-                    // binding. Do not restart merely because a pipe closed.
-                    self.stopped |= status.code() == Some(2);
+                    // Both the worker failure and authenticated service
+                    // exit must permit recovery. A generic pipe break
+                    // cannot hide a protocol or startup refusal.
+                    self.stopped |= !recoverable_exit(status.code());
                     self.budget.defer(Instant::now());
                     Ok(if self.stopped {
                         RecoveryState::Stopped
@@ -782,6 +792,21 @@ mod tests {
         assert_eq!(budget.next_id(), None);
         assert_eq!(budget.issue(third + Duration::from_secs(60)), None);
         assert_eq!(RetryBudget::new(u64::MAX, now).next_id(), None);
+    }
+
+    #[test]
+    fn only_explicit_transport_exit_allows_recovery() {
+        for code in [
+            None,
+            Some(0),
+            Some(1),
+            Some(EXIT_SETTINGS_REVOKED),
+            Some(-1),
+            Some(4),
+        ] {
+            assert!(!recoverable_exit(code));
+        }
+        assert!(recoverable_exit(Some(EXIT_TRANSPORT_RETIRED)));
     }
 
     #[test]
