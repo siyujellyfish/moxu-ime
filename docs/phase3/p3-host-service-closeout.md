@@ -4,6 +4,8 @@
 
 ## 精確驗證基準
 
+- `2ceba198d7b1075ccbbe983e020b7d044da4a9dcc64a13ee6575e960663b2fbb` / [53327138491, job 165148977010](https://github.com/siyujellyfish/moxu-ime/actions/runs/53327138491/job/165148977010) 自 `cf1dc9c` 通過 T03–T06。已確認 fmt、Clippy、原生導覽、TSF、IPC、Learning、設定及四個必要 Windows fixture。依工作區、DPI、字級與頁內最長標籤估算下次展開欄數，過期版面無法套用，已展開時維持分組。嚴格 HostAttachment 正向編輯仍 PENDING。未重跑完整 Workspace 或 GPUI 上游建置。
+
 - `cf1dc9cf482a749e724b0bbbf830f92bec3e2019ae098a2cc6b53901ce609789` / [53326208834, job 165146007555](https://github.com/siyujellyfish/moxu-ime/actions/runs/53326208834/job/165146007555) 自 `fb5b6b0` 通過 T03–T06。精簡提示依可用性列出翻頁鍵。合成混合候選由數字鍵選字並逐一比對提交後的 UTF-16，含 ZWJ 與變體選擇符。四個必要 Windows fixture 通過。未驗證正式語料品質或外部 Win11。
 
 - `fb5b6b0a1ed2375cbfc3ab00d629327614ba5c9639cc89913dce6cd4a330bac8` / [53325370434, job 165143377135](https://github.com/siyujellyfish/moxu-ime/actions/runs/53325370434/job/165143377135) 通過介面分區 T01–T06，基準 `3e9c39a`。安裝檔案集合、COM 路徑與不完整狀態判讀、啟動期間獨立許可撤銷、四個必要 Windows fixture 及離線重現通過。未操作真實註冊。P32-02/03 仍缺可信清單來源、安裝路徑權限保證、持久所有權交易和正式授權接入。嚴格正向編輯仍 PENDING。
@@ -28,6 +30,8 @@ BLOCKED: unresolved defect or dependency. P5-PENDING: actual validation remains 
 | Typed IPC, deadlines, recovery, resource and settings revocation | DONE-SYNTHETIC | stress and production host after P32-03 |
 | Startup focus revocation | DONE-DEV | actual OS dispatch after integration |
 | A/C/D basic navigation, popup, stale selection, D2D/software/GDI | DONE-DEV (existing covered features) | P4 UI polish; P5 actual host/mouse/mixed DPI/accessibility. Missing required functional behavior remains OPEN if found. |
+| Basic paging hints and next-expansion sizing | DONE-DEV | Width uses a character estimate. Long-text readability, font fallback and physical display validation remain pending. |
+| Mixed Unicode digit selection through TSF | DONE-SYNTHETIC | Production data, real host and field policy |
 | GPUI/TOML basic settings | DONE-DEV | real user interaction and full settings matrix |
 | SQLite applied receipt | DONE-SYNTHETIC | actual registered host after P32-03 |
 | Profile ordering/rollback/removal/reconciliation | DONE-DEV (VM helper/submodules) | P32-02 production ownership and registration transaction |
