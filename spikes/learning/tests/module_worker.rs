@@ -845,7 +845,7 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     );
     // Run a new service with its process owner on a distinct supervisor
     // thread. Move only the bounded request endpoint to this test host.
-    use moxu_ipc_spike::query::settings_binding::{Binding, LaunchAuthority, Store};
+    use moxu_ipc_spike::query::settings_binding::LaunchAuthority;
     use moxu_resources::executable::VerifiedExecutable;
     use std::sync::Arc;
 
