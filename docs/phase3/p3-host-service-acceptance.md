@@ -2,7 +2,19 @@
 
 Controlling criteria: [plan](plan.md), [M4–M6 execution](execution.md), [UI V1.0](ui-v1.0.md), [validation zones](test-zones.md), [P5 external handoff](win11-p5-handoff.md). This is an evidence inventory, not batch acceptance, release approval, a change of scope, or authority to activate the TIP.
 
-## Exact evidence
+## P32-01 — DONE-DEV
+
+[Implementation `3e9c39acb79eb63a242e4c2fc9c05029f513ae782c69c5f9f8acb83076d79ab4`](https://github.com/siyujellyfish/moxu-ime/commit/3e9c39acb79eb63a242e4c2fc9c05029f513ae782c69c5f9f8acb83076d79ab4) passed [Windows Extended 53313098748, job 165104512782](https://github.com/siyujellyfish/moxu-ime/actions/runs/53313098748/job/165104512782). This resolves the transport finding in the historical reviews below. The log confirms the exact head, ancestor `498b29c`, interface risk and full T01–T07 selection. Formatting, Clippy with warnings denied, workspace Debug/Release, docs, selected zones, all four required Windows fixtures and offline resource reproducibility passed. The interface baseline advances to this tested commit.
+
+| Evidence | Observed result |
+|---|---|
+| IPC (33 tests) and standalone TSF composition fixture | Two live Workers with the same connection have distinct cancellation state. A foreign Worker paired with the real runtime stop handle was rejected without sending a frame, scheduling an edit or changing the document. Both endpoints were reaped. The matching handoff returned 命 and focus loss skipped the deferred edit. |
+| TSF (31 tests in each profile) and settings (11 tests) | Stale host session/generation and replaced settings rejected in the fixture. Startup focus loss prevented spawn. The staged attachment reached admission, rejected a denied cookie and rebuilt with fresh identity. |
+| Learning (11 tests) and authenticated bridge | Service recovery and terminal failure checks passed in module_worker. Sensitive and disabled learning stayed denied. Retained COM/HWND composition, selection, commit, fresh preedit and cancel passed. The verified Runtime receipt produced stable SQLite count 1. |
+
+Reproduce on Windows x64 at the implementation commit with Extended full scope. For the focused fixture use `cargo run --locked --release -p moxu-tsf --example tsf_composition_smoke` without arguments. The strict positive HostAttachment edit remains PENDING (desktop or activation metadata). This evidence covers the supervised transport binding only. P32-02/03 still own production trust, registration and integration. The installed TIP stays passive and external Win11 validation remains pending for P5.
+
+## Historical evidence
 
 | Head / run | Result and limits |
 |---|---|
@@ -25,7 +37,7 @@ Controlling criteria: [plan](plan.md), [M4–M6 execution](execution.md), [UI V1
 | Trusted launch and install namespace | VerifiedExecutable test rejects wrong SHA-256 and mutation; retained file guard with fixed path; fixture-only resource pins | Independently approved production manifest, signed release artifacts, secure directory namespace/ACL and dependencies not proven. Installer feasibility spike is not a production installer. |
 | Required performance | 100 typed IPC round trips at c868863: p50 29 us, p95 44 us on CI | Not keystroke-to-displayed-candidate latency. UI V1.0 P95 <=10 ms and P99 <=20 ms remain unchanged; record appropriate measurement and retain target-machine gate. |
 
-## Blocking items and order
+## Blocking items at the original review
 
 1. Restore canonical formatting and validate the staged startup-focus change. Latest source head is not a successful baseline.
 2. Resolve the exact supervised transport/host identity mismatch found in review; require appropriate negative and positive regression. A prior write attempt was refused by the tool and did not change the remote branch. No implementation or new CI is claimed here.
