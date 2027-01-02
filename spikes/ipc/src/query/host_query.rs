@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{
     selection::{Ack, Outcome, Receipt},
+    supervisor::RuntimeStop,
     worker::{Health, Stamp as WorkerStamp, Worker},
 };
 use moxu_core::{input::Eligibility, snapshot::Stamp};
@@ -160,6 +161,27 @@ impl Drop for PendingSelection {
     }
 }
 
+/// Read-only identity captured from the owned Worker and validated policy.
+/// Cannot submit requests, stop a runtime or grant edit permission.
+pub struct HostTransport {
+    health: Health,
+    binding: Binding,
+    session: u64,
+    generation: u64,
+}
+
+impl HostTransport {
+    pub fn current(&self) -> bool {
+        self.health.current() && self.binding.current().is_ok()
+    }
+
+    pub fn matches(&self, connection: u64, generation: u64, runtime: Option<&RuntimeStop>) -> bool {
+        self.session == connection
+            && self.generation == generation
+            && runtime.is_none_or(|stop| stop.current_for(connection, &self.health))
+    }
+}
+
 /// Own one worker and one focus epoch. Session is the transport connection
 /// stamp in this adapter; the caller must allocate a fresh session per
 /// connection. All revisions are monotonically increasing within it.
@@ -211,6 +233,15 @@ impl HostQuery {
             deadline: None,
             closed: false,
         })
+    }
+
+    pub fn transport(&self) -> HostTransport {
+        HostTransport {
+            health: self.health.clone(),
+            binding: self.binding.clone(),
+            session: self.policy.session,
+            generation: self.policy.generation,
+        }
     }
 
     pub fn policy(&self) -> Policy {

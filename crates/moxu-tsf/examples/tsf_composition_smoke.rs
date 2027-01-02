@@ -2604,7 +2604,9 @@ mod probe {
         let mut args = std::env::args().skip(2);
         let endpoint = args.next().ok_or("missing endpoint")?;
         let peer: u32 = args.next().ok_or("missing peer")?.parse()?;
-        let session = if endpoint == format!(r"\\.\pipe\MoXu-spike-runtime-{peer}-9") {
+        let session = if endpoint == format!(r"\\.\pipe\MoXu-spike-runtime-{peer}-8") {
+            8
+        } else if endpoint == format!(r"\\.\pipe\MoXu-spike-runtime-{peer}-9") {
             9
         } else if endpoint == format!(r"\\.\pipe\MoXu-spike-runtime-{peer}-10") {
             10
@@ -2658,31 +2660,16 @@ mod probe {
         }
     }
 
-    unsafe fn exercise_runtime_focus(
-        manager: &ITfThreadMgr,
-        context: &ITfContext,
-        tid: u32,
-        data: &Rc<RefCell<Data>>,
-    ) -> Result<()> {
-        use moxu_ipc_spike::{
-            query::{
-                host_keys::Policy,
-                host_query::{HostQuery, Live},
-                settings_binding::{Binding, Store},
-            },
-            supervisor::RuntimeState,
-        };
+    fn focus_worker(connection: u64) -> Result<(ActivationRuntime, Worker)> {
         use std::{
-            num::NonZeroU64,
             process::Command,
-            sync::Arc,
             time::{Duration, Instant},
         };
 
         let executable = wire(std::env::current_exe())?;
         let mut runtime = wire(ActivationRuntime::spawn(
-            9,
-            |id| id == 9,
+            connection,
+            move |id| id == connection,
             move |id| {
                 let endpoint = format!(r"\\.\pipe\MoXu-spike-runtime-{}-{id}", std::process::id());
                 let mut command = Command::new(&executable);
@@ -2701,6 +2688,135 @@ mod probe {
             assert!(Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(10));
         };
+        Ok((runtime, worker))
+    }
+
+    fn exercise_transport_identity(
+        context: &ITfContext,
+        tid: u32,
+        data: &Rc<RefCell<Data>>,
+    ) -> Result<()> {
+        use moxu_ipc_spike::{
+            query::{
+                host_keys::Policy,
+                host_query::HostQuery,
+                settings_binding::{Binding, Store},
+            },
+            supervisor::RuntimeState,
+        };
+        use std::{
+            sync::{mpsc, Arc},
+            time::{Duration, Instant},
+        };
+
+        let before = data.borrow().text.clone();
+        let stamp = SessionStamp {
+            connection: 8,
+            revision: 1,
+            generation: 7,
+        };
+        let settings = Arc::new(Store::default());
+        let binding = wire(Binding::capture(settings.clone()))?;
+        let policy = wire(Policy::from_settings(
+            &binding,
+            1,
+            stamp.connection,
+            stamp.generation,
+        ))?;
+        let (sent, observed) = mpsc::channel();
+        let local = || -> Result<HostController> {
+            let sent = sent.clone();
+            let worker = wire(Worker::spawn(stamp.connection, move |_, _| {
+                let _ = sent.send(());
+                Err(std::io::ErrorKind::InvalidData.into())
+            }))?;
+            let host = wire(HostQuery::new(worker, binding.clone(), policy))?;
+            Ok(HostController::new(host, context.clone(), tid))
+        };
+        let gate = SessionGate::default();
+        for stale in [
+            SessionStamp {
+                connection: 7,
+                ..stamp
+            },
+            SessionStamp {
+                generation: 6,
+                ..stamp
+            },
+        ] {
+            let mut host = local()?;
+            assert!(host.revoker().current());
+            assert!(gate.publish_host(stale, host.revoker()).is_none());
+            assert!(host.blocks_input());
+            let end = Instant::now() + Duration::from_secs(2);
+            while !host.try_reap() {
+                assert!(Instant::now() < end);
+                std::thread::yield_now();
+            }
+        }
+
+        // Both endpoints are live with identical numeric identity. Only the
+        // supervised one is covered by this stop handle.
+        let (mut runtime, mut supervised) = focus_worker(stamp.connection)?;
+        let stop = runtime.stop_handle().ok_or_else(|| fail(E_UNEXPECTED))?;
+        let mut other = local()?;
+        assert_eq!(supervised.connection(), stamp.connection);
+        assert!(stop.current() && other.revoker().current());
+        assert!(gate
+            .publish_runtime(stamp, other.revoker(), stop.clone())
+            .is_none());
+        assert!(!stop.current() && !supervised.health().current());
+        assert!(!other.revoker().current() && other.blocks_input());
+        assert!(other.ticket().is_none());
+        let end = Instant::now() + Duration::from_secs(7);
+        while !runtime.reap() || !supervised.reap() || !other.try_reap() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(runtime.state(), RuntimeState::Stopped);
+        assert!(runtime.try_take_worker().is_err());
+
+        let mut host = local()?;
+        let lease = gate
+            .publish_host(stamp, host.revoker())
+            .ok_or_else(|| fail(E_UNEXPECTED))?;
+        assert!(lease.current());
+        assert!(settings
+            .reload_bytes(moxu_ipc_spike::bridge_fixture::RUNTIME_SETTINGS)
+            .unwrap());
+        assert!(!lease.current() && !host.revoker().current());
+        let end = Instant::now() + Duration::from_secs(2);
+        while !host.try_reap() {
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+        assert!(observed.try_recv().is_err());
+        assert_eq!(data.borrow().text, before);
+        println!("Exact transport rejects same-ID foreign Worker, stale session/generation and settings: PASS");
+        Ok(())
+    }
+
+    unsafe fn exercise_runtime_focus(
+        manager: &ITfThreadMgr,
+        context: &ITfContext,
+        tid: u32,
+        data: &Rc<RefCell<Data>>,
+    ) -> Result<()> {
+        use moxu_ipc_spike::{
+            query::{
+                host_keys::Policy,
+                host_query::{HostQuery, Live},
+                settings_binding::{Binding, Store},
+            },
+            supervisor::RuntimeState,
+        };
+        use std::{
+            num::NonZeroU64,
+            sync::Arc,
+            time::{Duration, Instant},
+        };
+
+        let (mut runtime, worker) = focus_worker(9)?;
         let health = worker.health();
         let stop = runtime.stop_handle().ok_or_else(|| fail(E_UNEXPECTED))?;
         let settings = Arc::new(Store::default());
@@ -3431,6 +3547,7 @@ mod probe {
                 // Only the standalone synthetic host runs the new peer;
                 // existing externally owned bridge transactions are unchanged.
                 if bridge.worker.is_none() {
+                    exercise_transport_identity(&context, tid, &data)?;
                     exercise_runtime_focus(&manager, &context, tid, &data)?;
                     exercise_attachment_denial(&manager, &context, tid, &data)?;
                     exercise_attachment_positive(&manager, &doc, tid)?;

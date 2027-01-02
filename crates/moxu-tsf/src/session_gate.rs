@@ -26,7 +26,7 @@ struct Epoch {
     serial: Cell<u64>,
     closed: Cell<bool>,
     active: Cell<Option<SessionStamp>>,
-    host: Cell<Option<Revoker>>,
+    host: RefCell<Option<Revoker>>,
     runtime: RefCell<Option<RuntimeStop>>,
     launch: RefCell<Option<LaunchPermit>>,
 }
@@ -37,7 +37,7 @@ impl Epoch {
         if let Some(launch) = self.launch.borrow_mut().take() {
             launch.revoke();
         }
-        if let Some(host) = self.host.take() {
+        if let Some(host) = self.host.borrow_mut().take() {
             host.revoke();
         }
         let runtime = self.runtime.borrow_mut().take();
@@ -76,7 +76,7 @@ impl Default for SessionGate {
             serial: Cell::new(0),
             closed: Cell::new(false),
             active: Cell::new(None),
-            host: Cell::new(None),
+            host: RefCell::new(None),
             runtime: RefCell::new(None),
             launch: RefCell::new(None),
         }))
@@ -131,24 +131,19 @@ impl SessionGate {
             .epoch
             .upgrade()
             .is_some_and(|epoch| Rc::ptr_eq(&epoch, &self.0));
-        let previous = self.0.host.take();
-        let empty = previous.is_none();
-        self.0.host.set(previous);
         if !same_gate
             || !startup.current()
             || self.0.launch.borrow().is_none()
-            || !empty
+            || self.0.host.borrow().is_some()
             || self.0.runtime.borrow().is_some()
-            || !host.current()
-            || runtime.connection() != startup.stamp.connection
-            || !runtime.current()
+            || !host.admits(startup.stamp, Some(&runtime))
         {
             host.revoke();
             runtime.stop();
             self.invalidate();
             return None;
         }
-        self.0.host.set(Some(host));
+        *self.0.host.borrow_mut() = Some(host);
         *self.0.runtime.borrow_mut() = Some(runtime);
         Some(startup.clone())
     }
@@ -188,13 +183,12 @@ impl SessionGate {
             && stamp.connection != 0
             && stamp.revision != 0
             && stamp.generation != 0
-            && host.as_ref().is_none_or(Revoker::current)
+            && host.as_ref().map_or(runtime.is_none(), |host| {
+                host.admits(stamp, runtime.as_ref())
+            })
             && launch
                 .as_ref()
-                .is_none_or(|launch| launch.current(stamp.connection))
-            && runtime.as_ref().is_none_or(|runtime| {
-                runtime.connection() == stamp.connection && runtime.current()
-            });
+                .is_none_or(|launch| launch.current(stamp.connection));
         let serial = match serial {
             Some(serial) if admitted => serial,
             _ => {
@@ -212,7 +206,7 @@ impl SessionGate {
         };
         self.0.serial.set(serial);
         self.0.active.set(Some(stamp));
-        self.0.host.set(host);
+        *self.0.host.borrow_mut() = host;
         *self.0.runtime.borrow_mut() = runtime;
         *self.0.launch.borrow_mut() = launch;
         Some(Lease {
@@ -360,6 +354,7 @@ impl Lease {
             !epoch.closed.get()
                 && epoch.serial.get() == self.serial
                 && epoch.active.get() == Some(self.stamp)
+                && epoch.host.borrow().as_ref().is_none_or(Revoker::current)
                 && epoch
                     .launch
                     .borrow()

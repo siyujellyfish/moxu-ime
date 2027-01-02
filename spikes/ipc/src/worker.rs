@@ -47,6 +47,13 @@ impl Health {
         !self.0.load(Ordering::Acquire)
     }
 
+    // spawn_inner allocates a fresh stop signal per Worker. Clones keep
+    // that allocation alive even after retirement and connection ID reuse.
+    #[cfg(any(windows, test))]
+    pub(crate) fn same_worker(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     // Runtime owner can retire its handed-out endpoint without owning
     // its request state or joining the transport thread.
     pub(crate) fn retire(&self) {
@@ -534,6 +541,26 @@ mod tests {
         );
         assert!(worker.submit(stamp(), frame(2), deadline()).is_err());
         while !worker.reap() {
+            assert!(Instant::now() < end);
+            thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn health_distinguishes_live_workers_even_with_the_same_connection() {
+        let mut original = Worker::spawn(1, |frame, _| Ok(echo(frame))).unwrap();
+        let mut other = Worker::spawn(1, |frame, _| Ok(echo(frame))).unwrap();
+        let first = original.health();
+        let second = other.health();
+        assert_eq!(original.connection(), other.connection());
+        assert!(first.current() && second.current());
+        assert!(first.same_worker(&original.health()));
+        assert!(!first.same_worker(&second));
+        original.invalidate();
+        assert!(!first.current() && second.current());
+        other.invalidate();
+        let end = deadline();
+        while !original.reap() || !other.reap() {
             assert!(Instant::now() < end);
             thread::yield_now();
         }

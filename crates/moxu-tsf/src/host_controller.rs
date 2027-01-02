@@ -7,12 +7,13 @@ use crate::{
     reserved_edit::{Restore, SelectionOwner, SelectionProgress},
 };
 use moxu_ipc_spike::query::{
-    host_query::{HostQuery, Live, Navigation},
+    host_query::{HostQuery, HostTransport, Live, Navigation},
     key_ownership::{Down, Ownership},
     key_policy::{Context as KeyContext, Press, Route},
     presentation::SystemAppearance,
     snapshot_page::Row,
 };
+use moxu_ipc_spike::supervisor::RuntimeStop;
 use moxu_ui_spike::navigation::{Key, Presentation, View};
 use std::{
     cell::Cell,
@@ -31,18 +32,38 @@ fn checked<T>(result: std::io::Result<T>) -> Result<T> {
     result.map_err(|_| failed())
 }
 
+struct HostLifetime {
+    alive: Cell<bool>,
+    transport: HostTransport,
+}
+
 /// Revocation-only handle, safe to invoke from a reentrant focus callback.
 /// It never borrows the host owner, performs COM, or restores authority.
 #[derive(Clone)]
-pub struct Revoker(Rc<Cell<bool>>);
+pub struct Revoker(Rc<HostLifetime>);
 
 impl Revoker {
     pub fn revoke(&self) {
-        self.0.set(false);
+        self.0.alive.set(false);
     }
 
     pub fn current(&self) -> bool {
-        self.0.get()
+        if self.0.alive.get() && !self.0.transport.current() {
+            self.revoke();
+        }
+        self.0.alive.get()
+    }
+
+    pub(crate) fn admits(
+        &self,
+        stamp: crate::session_gate::SessionStamp,
+        runtime: Option<&RuntimeStop>,
+    ) -> bool {
+        self.current()
+            && self
+                .0
+                .transport
+                .matches(stamp.connection, stamp.generation, runtime)
     }
 }
 
@@ -98,12 +119,15 @@ impl HostController {
         let mut ownership = Ownership::default();
         let admitted = ownership.begin(host.policy().epoch);
         Self {
+            revoker: Revoker(Rc::new(HostLifetime {
+                alive: Cell::new(admitted),
+                transport: host.transport(),
+            })),
             host,
             selection: SelectionOwner::default(),
             slot: Rc::new(Cell::new(None)),
             context,
             client_id,
-            revoker: Revoker(Rc::new(Cell::new(admitted))),
             ownership,
             offered: None,
         }

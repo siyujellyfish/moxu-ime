@@ -557,6 +557,10 @@ impl RuntimeStop {
         self.signal.allowed() && self.health.current()
     }
 
+    pub(crate) fn current_for(&self, connection: u64, health: &Health) -> bool {
+        self.connection == connection && self.health.same_worker(health) && self.current()
+    }
+
     pub fn stop(&self) {
         self.signal.stop.store(true, Ordering::Release);
         self.health.retire();
