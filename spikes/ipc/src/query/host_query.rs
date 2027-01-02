@@ -191,7 +191,7 @@ impl HostQuery {
             return Err(invalid());
         }
         let health = worker.health();
-        if !health.current() {
+        if worker.connection() != policy.session || !health.current() {
             return Err(invalid());
         }
         Ok(Self {
@@ -789,29 +789,34 @@ mod tests {
         let (release, gate) = mpsc::channel();
         let mut first = true;
         let connected = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let worker = Worker::spawn_monitored(2, connected.clone(), move |_, frame, _, _| {
-            if first {
-                first = false;
-                entered.send(()).map_err(|_| invalid())?;
-                gate.recv_timeout(Duration::from_secs(2))
-                    .map_err(|_| invalid())?;
-            }
-            if frame.payload.starts_with(b"C2") || frame.payload.starts_with(b"A1") {
-                session
-                    .control(&frame, Eligibility::Allowed)
-                    .map(|(reply, _)| reply)
-            } else {
-                session.dispatch(&frame, Eligibility::Allowed, |begin| {
-                    Ok(engine.query(begin.scope.stamp.revision, &begin.raw, begin.mode))
-                })
-            }
-        }, |connected| {
-            if connected.load(std::sync::atomic::Ordering::Acquire) {
-                Ok(())
-            } else {
-                Err(invalid())
-            }
-        })
+        let worker = Worker::spawn_monitored(
+            2,
+            connected.clone(),
+            move |_, frame, _, _| {
+                if first {
+                    first = false;
+                    entered.send(()).map_err(|_| invalid())?;
+                    gate.recv_timeout(Duration::from_secs(2))
+                        .map_err(|_| invalid())?;
+                }
+                if frame.payload.starts_with(b"C2") || frame.payload.starts_with(b"A1") {
+                    session
+                        .control(&frame, Eligibility::Allowed)
+                        .map(|(reply, _)| reply)
+                } else {
+                    session.dispatch(&frame, Eligibility::Allowed, |begin| {
+                        Ok(engine.query(begin.scope.stamp.revision, &begin.raw, begin.mode))
+                    })
+                }
+            },
+            |connected| {
+                if connected.load(std::sync::atomic::Ordering::Acquire) {
+                    Ok(())
+                } else {
+                    Err(invalid())
+                }
+            },
+        )
         .unwrap();
         (
             HostQuery::new(worker, binding, policy).unwrap(),
@@ -881,7 +886,10 @@ mod tests {
             thread::yield_now();
         }
         let token = host.visible(live).unwrap().unwrap().0.token;
-        assert_eq!(host.key(live, token, Key::Confirm).unwrap(), Navigation::Reserving);
+        assert_eq!(
+            host.key(live, token, Key::Confirm).unwrap(),
+            Navigation::Reserving
+        );
         let grant = loop {
             host.poll(live).unwrap();
             if let Some(grant) = host.take_edit(live).unwrap() {

@@ -97,12 +97,22 @@ impl Supervisor {
             ));
         }
         if self.phase == Phase::Ready {
-            return Ok(true);
+            if self
+                .worker
+                .as_ref()
+                .is_some_and(|worker| worker.health().current())
+            {
+                return Ok(true);
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "service transport retired",
+            ));
         }
         if Instant::now() >= self.deadline {
             return Err(timeout());
         }
-        let mut client = match Client::open(&self.endpoint, self.child.0.id()) {
+        let client = match Client::open(&self.endpoint, self.child.0.id()) {
             Ok(client) => client,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(error),
@@ -110,9 +120,11 @@ impl Supervisor {
         if Instant::now() >= self.deadline || self.child.0.try_wait()?.is_some() {
             return Err(timeout());
         }
-        self.worker = Some(Worker::spawn_cancellable(
+        self.worker = Some(Worker::spawn_monitored(
             self.connection,
-            move |request, deadline, cancel| client.exchange(request, deadline, cancel),
+            client,
+            Client::exchange,
+            Client::check_idle,
         )?);
         self.phase = Phase::Ready;
         Ok(true)
@@ -132,7 +144,10 @@ impl Supervisor {
         if self.phase == Phase::Stopping {
             return Ok(());
         }
-        if !matches!(self.phase, Phase::Starting | Phase::Ready) {
+        if !matches!(
+            self.phase,
+            Phase::Starting | Phase::Ready | Phase::Failed
+        ) {
             return Err(invalid());
         }
         self.deadline = deadline(limit)?;
@@ -140,9 +155,35 @@ impl Supervisor {
             worker.invalidate();
         } else {
             // No client yet: there is no protocol session to close.
-            self.child.0.kill()?;
+            // Failed startup may already have exited.
+            if self.child.0.try_wait()?.is_none() {
+                self.child.0.kill()?;
+            }
         }
         self.phase = Phase::Stopping;
+        Ok(())
+    }
+
+    /// Start a new independently authorized connection only after the
+    /// previous process and transport have both been reaped. No old frame,
+    /// grant, request counter or worker is copied into the replacement.
+    /// Caller supplies fresh trusted launch arguments matching the new ID.
+    pub fn restart(
+        &mut self,
+        command: &mut Command,
+        endpoint: String,
+        connection: u64,
+        limit: Duration,
+    ) -> io::Result<()> {
+        if self.phase != Phase::Exited
+            || self.worker.is_some()
+            || connection <= self.connection
+            || endpoint == self.endpoint
+        {
+            return Err(invalid());
+        }
+        let replacement = Self::start(command, endpoint, connection, limit)?;
+        *self = replacement;
         Ok(())
     }
 

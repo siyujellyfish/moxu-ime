@@ -91,7 +91,7 @@ mod windows_service {
                 );
                 Ok(0)
             }
-            [mode, root, catalog, words, symbols, context, endpoint, peer]
+            [mode, root, catalog, words, symbols, context, endpoint, peer, session]
                 if mode == "--disposable-fixture-pipe" =>
             {
                 let root = PathBuf::from(root);
@@ -103,7 +103,9 @@ mod windows_service {
                 ])?;
                 let endpoint = endpoint.to_str().ok_or("invalid endpoint")?;
                 let peer: u32 = peer.to_str().ok_or("invalid peer")?.parse()?;
+                let session: u64 = session.to_str().ok_or("invalid session")?.parse()?;
                 if peer == 0
+                    || session == 0
                     || !endpoint.starts_with(r"\\.\pipe\MoXu-spike-runtime-")
                     || endpoint.len() > 128
                     || !endpoint
@@ -135,7 +137,7 @@ mod windows_service {
                     .reload_file(&path)
                     .map_err(|_| "fixture settings startup")?;
                 let binding = Binding::capture(store.clone())?;
-                let lease = Lease::from_settings(&binding, 1, Eligibility::Allowed, false)?;
+                let lease = Lease::from_settings(&binding, session, Eligibility::Allowed, false)?;
                 let reload = ReloadWorker::spawn(store, path, Duration::from_millis(50))?;
                 let pipe = Pipe::create(endpoint, &current_sid()?)?;
                 let result = runtime.serve_pipe_bound(

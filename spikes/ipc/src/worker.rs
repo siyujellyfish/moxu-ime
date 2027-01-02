@@ -193,6 +193,10 @@ impl Worker {
         })
     }
 
+    pub fn connection(&self) -> u64 {
+        self.connection
+    }
+
     pub fn health(&self) -> Health {
         Health(self.stopped.clone())
     }
@@ -259,7 +263,7 @@ impl Worker {
             return Err(if stale { invalid() } else { timeout() });
         }
         match self.rx.try_recv() {
-            Ok(Ok(frame)) if frame.request_id == pending.id => {
+            Ok(Ok(frame)) if frame.request_id == pending.id && self.health().current() => {
                 self.pending = None;
                 Ok(Some(frame))
             }
@@ -425,7 +429,10 @@ mod tests {
         }
         connected.store(true, Ordering::Release);
         assert!(!health.current());
-        assert_eq!(worker.poll(stamp()).unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(
+            worker.poll(stamp()).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
         assert!(worker.submit(stamp(), frame(2), deadline()).is_err());
         while !worker.reap() {
             assert!(Instant::now() < end);

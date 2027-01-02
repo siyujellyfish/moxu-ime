@@ -475,7 +475,8 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
             hex(&bundle.context.digest),
         ])
         .arg(&endpoint)
-        .arg(std::process::id().to_string());
+        .arg(std::process::id().to_string())
+        .arg("1");
     let mut supervisor =
         Supervisor::start(&mut command, endpoint, 1, Duration::from_secs(5)).unwrap();
     assert!(supervisor.worker_mut().is_err());
@@ -571,9 +572,10 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
             ..stamp
         };
         let worker = supervisor.worker_mut().unwrap();
-        worker
-            .submit(stamp, begin.encode(request_id).unwrap(), end)
-            .unwrap();
+        if let Err(error) = worker.submit(stamp, begin.encode(request_id).unwrap(), end) {
+            assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+            break 'revoked;
+        }
         loop {
             match worker.poll(stamp) {
                 Ok(Some(frame)) => {
@@ -610,7 +612,7 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         "service did not observe settings revocation"
     );
     assert!(supervisor.poll_shutdown().is_err());
-    drop(supervisor);
+    // Keep the retired supervisor as the high-water identity owner.
     // Registry lock released by the independent process.
     drop(Registry::open(&path).unwrap());
 
@@ -633,16 +635,35 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
             hex(&bundle.context.digest),
         ])
         .arg(&endpoint)
-        .arg(std::process::id().to_string());
-    let mut restarted =
-        Supervisor::start(&mut command, endpoint, 2, Duration::from_secs(5)).unwrap();
+        .arg(std::process::id().to_string())
+        .arg("2");
+    let old_endpoint = format!(r"\\.\pipe\MoXu-spike-runtime-{}", std::process::id());
+    assert!(supervisor
+        .restart(&mut command, endpoint.clone(), 1, Duration::from_secs(5))
+        .is_err());
+    assert!(supervisor
+        .restart(&mut command, old_endpoint, 2, Duration::from_secs(5))
+        .is_err());
+    supervisor
+        .restart(&mut command, endpoint, 2, Duration::from_secs(5))
+        .unwrap();
+    let mut restarted = supervisor;
     assert!(restarted.worker_mut().is_err());
+    let mut unused = Command::new("must-not-launch");
+    assert!(restarted
+        .restart(
+            &mut unused,
+            format!(r"\\.\pipe\MoXu-spike-runtime-{}-3", std::process::id()),
+            3,
+            Duration::from_secs(5),
+        )
+        .is_err());
     while !restarted.poll_ready().unwrap() {
         std::thread::sleep(Duration::from_millis(10));
     }
-    // The disposable EXE starts a new process-local protocol session 1.
-    // The host Worker connection identity must nevertheless be fresh.
+    // Both wire session and host worker identity now change together.
     let fresh_scope = Scope {
+        session: 2,
         stamp: moxu_core::snapshot::Stamp {
             revision: revision(1),
             ..scope.stamp

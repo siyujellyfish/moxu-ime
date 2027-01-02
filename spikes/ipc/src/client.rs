@@ -207,7 +207,10 @@ impl Client {
             if available == 0 {
                 Ok(())
             } else {
-                Err(io::Error::new(io::ErrorKind::InvalidData, "unsolicited pipe data"))
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unsolicited pipe data",
+                ))
             }
         });
         if result.is_err() {
