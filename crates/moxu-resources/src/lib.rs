@@ -6,6 +6,7 @@
 
 pub mod context;
 pub mod corpus;
+pub mod executable;
 mod mapped;
 pub mod naer;
 pub mod symbols;

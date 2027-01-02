@@ -845,6 +845,21 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     );
     // Run a new service with its process owner on a distinct supervisor
     // thread. Move only the bounded request endpoint to this test host.
+    use moxu_ipc_spike::query::settings_binding::{Binding, LaunchAuthority, Store};
+    use moxu_resources::executable::VerifiedExecutable;
+    use std::sync::Arc;
+
+    // Only this disposable test approves its own built image. Production
+    // approval must originate from a trusted installer/release manifest.
+    let image = Path::new(env!("CARGO_BIN_EXE_moxu-service"));
+    let image_digest = sha256(&std::fs::read(image).unwrap()).unwrap();
+    assert!(VerifiedExecutable::open(image, [0; 32]).is_err());
+    let executable = VerifiedExecutable::open(image, image_digest).unwrap();
+    let store = Arc::new(Store::default());
+    store.reload_file(&root.join("settings.toml")).unwrap();
+    let binding = Binding::capture(store).unwrap();
+    let authority = LaunchAuthority::issue(binding, 4, 4, true).unwrap();
+    let permit = authority.permit();
     let fixture_root = root.clone();
     let pins = [
         hex(&catalog),
@@ -854,10 +869,10 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     ];
     let mut runtime = RuntimeHandle::spawn(
         4,
-        |id| id == 4,
+        move |id| permit.current(id),
         move |id| {
             let endpoint = format!(r"\\.\pipe\MoXu-spike-runtime-{}-{id}", std::process::id());
-            let mut command = Command::new(env!("CARGO_BIN_EXE_moxu-service"));
+            let mut command = executable.command()?;
             command
                 .arg("--disposable-fixture-pipe")
                 .arg(&fixture_root)
@@ -906,20 +921,20 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         std::thread::sleep(Duration::from_millis(1));
     }
     let health = worker.health();
-    // A separate revocation-only owner can stop the exact handoff
-    // without taking the runtime or joining the supervisor.
-    stop.stop();
-    assert!(!stop.current());
-    assert!(!health.current());
-    assert!(runtime.stop_handle().is_none());
-    assert!(runtime.try_take_worker().is_err());
-    assert!(worker.poll(stamp).is_err());
+    // Independent consent withdrawal, not an explicit runtime stop,
+    // must retire the handed-off transport and prevent another launch.
+    authority.revoke();
     let end = Instant::now() + Duration::from_secs(7);
     while !runtime.reap() {
         assert!(Instant::now() < end);
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(runtime.state(), RuntimeState::Stopped);
+    assert!(!stop.current());
+    assert!(!health.current());
+    assert!(runtime.stop_handle().is_none());
+    assert!(runtime.try_take_worker().is_err());
+    assert!(worker.poll(stamp).is_err());
     assert!(worker.reap());
     drop(runtime);
     drop(worker);
