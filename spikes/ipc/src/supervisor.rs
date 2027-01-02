@@ -6,11 +6,17 @@
 use crate::{
     client::Client,
     server::ChildGuard,
-    worker::{retryable, Worker, WorkerMonitor},
+    worker::{retryable, Health, Worker, WorkerMonitor},
 };
 use std::{
     io,
     process::{Command, ExitStatus},
+    sync::{
+        atomic::{AtomicBool, AtomicU8, Ordering},
+        mpsc::{self, Receiver, SyncSender, TryRecvError},
+        Arc,
+    },
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -484,9 +490,238 @@ impl Recovery {
     }
 }
 
+/// Host-facing lifecycle status. Ready is diagnostic, never an edit permit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RuntimeState {
+    Starting,
+    Ready,
+    Retiring,
+    Backoff,
+    Stopped,
+    Failed,
+}
+
+struct RuntimeSignal {
+    stop: AtomicBool,
+    state: AtomicU8,
+}
+
+impl RuntimeSignal {
+    fn set(&self, state: RuntimeState) {
+        self.state.store(state as u8, Ordering::Release);
+    }
+
+    fn state(&self) -> RuntimeState {
+        match self.state.load(Ordering::Acquire) {
+            x if x == RuntimeState::Starting as u8 => RuntimeState::Starting,
+            x if x == RuntimeState::Ready as u8 => RuntimeState::Ready,
+            x if x == RuntimeState::Retiring as u8 => RuntimeState::Retiring,
+            x if x == RuntimeState::Backoff as u8 => RuntimeState::Backoff,
+            x if x == RuntimeState::Stopped as u8 => RuntimeState::Stopped,
+            _ => RuntimeState::Failed,
+        }
+    }
+
+    fn allowed(&self) -> bool {
+        !self.stop.load(Ordering::Acquire)
+    }
+}
+
+/// Apartment-facing mailbox. It holds no process, COM or input data.
+/// Creation belongs to setup, not a key/edit callback. Poll, stop and
+/// Drop never wait for service I/O, process exit or a running thread.
+pub struct RuntimeHandle {
+    signal: Arc<RuntimeSignal>,
+    ready: Receiver<Worker>,
+    thread: Option<JoinHandle<()>>,
+    current: Option<Health>,
+    last_id: u64,
+}
+
+impl RuntimeHandle {
+    /// Both callbacks execute only on the supervisor thread. Authorization
+    /// must be independent, current and thread-safe to obtain. The launch
+    /// factory receives only the fresh identity, never old input or grants.
+    pub fn spawn(
+        first: u64,
+        authorized: impl FnMut(u64) -> bool + Send + 'static,
+        launch: impl FnMut(u64) -> io::Result<(Command, String)> + Send + 'static,
+    ) -> io::Result<Self> {
+        if first == 0 {
+            return Err(invalid());
+        }
+        let signal = Arc::new(RuntimeSignal {
+            stop: AtomicBool::new(false),
+            state: AtomicU8::new(RuntimeState::Starting as u8),
+        });
+        let (tx, ready) = mpsc::sync_channel(1);
+        let shared = signal.clone();
+        let thread = thread::Builder::new()
+            .name("moxu-supervisor".into())
+            .spawn(move || {
+                let result = drive_runtime(first, &shared, tx, authorized, launch);
+                shared.stop.store(true, Ordering::Release);
+                shared.set(if result.is_ok() {
+                    RuntimeState::Stopped
+                } else {
+                    RuntimeState::Failed
+                });
+            })?;
+        Ok(Self {
+            signal,
+            ready,
+            thread: Some(thread),
+            current: None,
+            last_id: 0,
+        })
+    }
+
+    pub fn state(&self) -> RuntimeState {
+        let state = self.signal.state();
+        if !matches!(state, RuntimeState::Stopped | RuntimeState::Failed)
+            && self.thread.as_ref().is_some_and(|t| t.is_finished())
+        {
+            RuntimeState::Failed
+        } else {
+            state
+        }
+    }
+
+    /// Move one fresh endpoint to its apartment owner. The caller must
+    /// still bind current local settings, focus and eligibility separately.
+    pub fn try_take_worker(&mut self) -> io::Result<Option<Worker>> {
+        if !self.signal.allowed() {
+            return Err(invalid());
+        }
+        let worker = match self.ready.try_recv() {
+            Ok(worker) => worker,
+            Err(TryRecvError::Empty) => return Ok(None),
+            Err(TryRecvError::Disconnected) => return Err(invalid()),
+        };
+        let health = worker.health();
+        if !health.current() {
+            return Ok(None);
+        }
+        if worker.connection() <= self.last_id
+            || self.current.as_ref().is_some_and(Health::current)
+            || !self.signal.allowed()
+        {
+            self.stop();
+            return Err(invalid());
+        }
+        self.last_id = worker.connection();
+        self.current = Some(health);
+        Ok(Some(worker))
+    }
+
+    /// Sticky stop. Immediately retire the endpoint already handed out;
+    /// the supervisor also observes the flag before launch/publication.
+    pub fn stop(&self) {
+        self.signal.stop.store(true, Ordering::Release);
+        if let Some(health) = &self.current {
+            health.retire();
+        }
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark();
+        }
+    }
+
+    /// A finished supervisor can be joined without waiting for live work.
+    /// Failed is not evidence of successful transport/process cleanup.
+    pub fn reap(&mut self) -> bool {
+        if self.thread.as_ref().is_some_and(|t| !t.is_finished()) {
+            return false;
+        }
+        if let Some(thread) = self.thread.take() {
+            if thread.join().is_err() {
+                self.signal.set(RuntimeState::Failed);
+            }
+        }
+        true
+    }
+}
+
+impl Drop for RuntimeHandle {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn drive_runtime(
+    first: u64,
+    signal: &RuntimeSignal,
+    tx: SyncSender<Worker>,
+    mut authorized: impl FnMut(u64) -> bool,
+    mut launch: impl FnMut(u64) -> io::Result<(Command, String)>,
+) -> io::Result<()> {
+    if !signal.allowed() || !authorized(first) {
+        return Ok(());
+    }
+    let (mut command, endpoint) = launch(first)?;
+    if !signal.allowed() || !authorized(first) || !signal.allowed() {
+        return Ok(());
+    }
+    let supervisor = Supervisor::start(&mut command, endpoint, first, LIFECYCLE_LIMIT)?;
+    let mut recovery = Recovery::new(supervisor);
+    let mut published = 0;
+    let mut failed = false;
+    loop {
+        let state = recovery.poll(
+            |id| signal.allowed() && authorized(id) && signal.allowed(),
+            &mut launch,
+        )?;
+        match state {
+            RecoveryState::Starting => signal.set(RuntimeState::Starting),
+            RecoveryState::Ready => {
+                if signal.allowed() && recovery.connection() != published {
+                    let worker = recovery.take_worker()?;
+                    if !signal.allowed() {
+                        drop(worker);
+                        recovery.stop()?;
+                    } else if tx.try_send(worker).is_err() {
+                        // Never block or queue another endpoint behind an
+                        // unclaimed one. Retire this whole lifecycle.
+                        failed = true;
+                        signal.stop.store(true, Ordering::Release);
+                        recovery.stop()?;
+                    } else {
+                        published = recovery.connection();
+                    }
+                }
+                if signal.allowed() {
+                    signal.set(RuntimeState::Ready);
+                } else {
+                    recovery.stop()?;
+                    signal.set(RuntimeState::Retiring);
+                }
+            }
+            RecoveryState::Retiring => signal.set(RuntimeState::Retiring),
+            RecoveryState::Backoff => signal.set(RuntimeState::Backoff),
+            RecoveryState::Stopped => {
+                return if failed { Err(invalid()) } else { Ok(()) };
+            }
+        }
+        thread::park_timeout(Duration::from_millis(10));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn denied_runtime_never_launches_and_stop_is_sticky() {
+        let mut runtime = RuntimeHandle::spawn(1, |_| false, |_| panic!("denied launch")).unwrap();
+        let end = Instant::now() + Duration::from_secs(2);
+        while !runtime.reap() {
+            assert!(Instant::now() < end);
+            thread::yield_now();
+        }
+        assert_eq!(runtime.state(), RuntimeState::Stopped);
+        runtime.stop();
+        assert!(runtime.try_take_worker().is_err());
+    }
 
     #[test]
     fn retry_budget_is_bounded_and_ids_are_never_reissued() {

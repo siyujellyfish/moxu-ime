@@ -452,7 +452,7 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     // The same child-process fixture now consumes the reusable supervisor,
     // rather than duplicating launch, readiness, cancellation and reaping.
     use moxu_ipc_spike::{
-        supervisor::{Recovery, RecoveryState, Supervisor},
+        supervisor::{Recovery, RecoveryState, RuntimeHandle, RuntimeState, Supervisor},
         worker::Stamp as WorkerStamp,
         Frame,
     };
@@ -844,6 +844,80 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     println!(
         "Service EXE recovery: expired reservation, fresh wire session, authorization stop: PASS"
     );
+    // Run a new service with its process owner on a distinct supervisor
+    // thread. Move only the bounded request endpoint to this test host.
+    let fixture_root = root.clone();
+    let pins = [
+        hex(&catalog),
+        hex(&words),
+        hex(&symbols),
+        hex(&bundle.context.digest),
+    ];
+    let mut runtime = RuntimeHandle::spawn(
+        4,
+        |id| id == 4,
+        move |id| {
+            let endpoint = format!(r"\\.\pipe\MoXu-spike-runtime-{}-{id}", std::process::id());
+            let mut command = Command::new(env!("CARGO_BIN_EXE_moxu-service"));
+            command
+                .arg("--disposable-fixture-pipe")
+                .arg(&fixture_root)
+                .args(&pins)
+                .arg(&endpoint)
+                .arg(std::process::id().to_string())
+                .arg(id.to_string());
+            Ok((command, endpoint))
+        },
+    )
+    .unwrap();
+    let end = Instant::now() + Duration::from_secs(7);
+    let mut worker = loop {
+        if let Some(worker) = runtime.try_take_worker().unwrap() {
+            break worker;
+        }
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(worker.connection(), 4);
+    let stamp = WorkerStamp {
+        connection: 4,
+        ..stamp
+    };
+    let begin = Begin {
+        scope: Scope {
+            session: 4,
+            ..scope
+        },
+        ..begin
+    };
+    let end = Instant::now() + Duration::from_secs(2);
+    worker.submit(stamp, begin.encode(1).unwrap(), end).unwrap();
+    loop {
+        if let Some(frame) = worker.poll(stamp).unwrap() {
+            assert_eq!(
+                begin.accept(&frame, 1).unwrap().rows[0].candidate.surface,
+                "喔"
+            );
+            break;
+        }
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let health = worker.health();
+    runtime.stop();
+    assert!(!health.current());
+    assert!(runtime.try_take_worker().is_err());
+    assert!(worker.poll(stamp).is_err());
+    let end = Instant::now() + Duration::from_secs(7);
+    while !runtime.reap() {
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(runtime.state(), RuntimeState::Stopped);
+    assert!(worker.reap());
+    drop(runtime);
+    drop(worker);
+    drop(Registry::open(&path).unwrap());
     let db = Learning::open(&database).unwrap();
     let id = target.unwrap();
     assert_eq!(

@@ -46,6 +46,12 @@ impl Health {
     pub fn current(&self) -> bool {
         !self.0.load(Ordering::Acquire)
     }
+
+    // Runtime owner can retire its handed-out endpoint without owning
+    // its request state or joining the transport thread.
+    pub(crate) fn retire(&self) {
+        self.0.store(true, Ordering::Release);
+    }
 }
 
 // Mark the worker retired even on unwinding or unexpected channel closure.
@@ -535,13 +541,8 @@ mod tests {
 
     #[test]
     fn handoff_keeps_join_and_revocation_with_supervisor() {
-        let mut worker = Worker::spawn_monitored(
-            1,
-            (),
-            |_, frame, _, _| Ok(echo(frame)),
-            |_| Ok(()),
-        )
-        .unwrap();
+        let mut worker =
+            Worker::spawn_monitored(1, (), |_, frame, _, _| Ok(echo(frame)), |_| Ok(())).unwrap();
         let mut monitor = worker.detach_monitor().unwrap();
         assert!(worker.detach_monitor().is_err());
         assert!(monitor.current());
