@@ -55,14 +55,19 @@ static UNLOAD_UNCERTAIN: AtomicBool = AtomicBool::new(false);
 
 struct RuntimeEntry {
     runtime: RuntimeHandle,
+    joined: bool,
     _life: Lifetime,
 }
 
 impl RuntimeEntry {
     fn finished(&mut self) -> bool {
+        if self.joined {
+            return true;
+        }
         if !self.runtime.reap() {
             return false;
         }
+        self.joined = true;
         if self.runtime.state() != RuntimeState::Stopped {
             // A failed supervisor may have lost join ownership of an
             // underlying worker. Do not claim safe unload in that case.
@@ -89,6 +94,7 @@ impl ActivationRuntime {
         let runtime = RuntimeHandle::spawn(first, authorized, launch)?;
         Ok(Self(Some(RuntimeEntry {
             runtime,
+            joined: false,
             _life: life,
         })))
     }
@@ -122,6 +128,11 @@ impl Drop for ActivationRuntime {
             return;
         };
         entry.runtime.stop();
+        // Explicit reap already established the terminal result (and
+        // set the permanent veto if it was not a clean stop).
+        if entry.joined {
+            return;
+        }
         // Never join here, even a thread that appears finished. The
         // unload probe is the dedicated retirement collection point.
         if let Ok(mut retired) = RETIRED.try_lock() {
@@ -493,6 +504,31 @@ mod tests {
             assert!(Instant::now() < end);
             thread::yield_now();
         }
+    }
+
+    #[test]
+    fn joined_runtimes_do_not_consume_retirement_slots() {
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let _serial = COM_TEST_LOCK.lock().unwrap();
+        assert_eq!(DllCanUnloadNow(), S_OK);
+        for id in 1..=MAX_RETIRED_RUNTIMES as u64 + 2 {
+            let mut runtime =
+                ActivationRuntime::spawn(id, |_| false, |_| panic!("denied launch")).unwrap();
+            let end = Instant::now() + Duration::from_secs(3);
+            while !runtime.reap() {
+                assert!(Instant::now() < end);
+                thread::yield_now();
+            }
+            assert_eq!(runtime.state(), RuntimeState::Stopped);
+            drop(runtime);
+            // Do not call the unload collector between successive drops.
+            assert!(RETIRED.lock().unwrap().is_empty());
+        }
+        assert_eq!(DllCanUnloadNow(), S_OK);
     }
 
     #[test]

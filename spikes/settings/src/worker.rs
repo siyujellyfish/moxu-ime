@@ -8,6 +8,18 @@ use std::{
     time::Duration,
 };
 
+// The strict source must withdraw authority on every exit, including
+// unwind and failure to spawn. Construct before moving into the closure.
+struct SourceExit(Option<Arc<Store>>);
+
+impl Drop for SourceExit {
+    fn drop(&mut self) {
+        if let Some(store) = &self.0 {
+            store.withdraw_source();
+        }
+    }
+}
+
 pub struct ReloadWorker {
     stop: mpsc::Sender<()>,
     thread: Option<JoinHandle<()>>,
@@ -45,10 +57,12 @@ impl ReloadWorker {
                 io::Error::new(io::ErrorKind::InvalidData, "settings source unavailable")
             })?;
         }
+        let exit = SourceExit(strict.then(|| store.clone()));
         let (stop, receiver) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("moxu-settings-reload".into())
             .spawn(move || {
+                let _exit = exit;
                 loop {
                     // Preserve last-good display values in both modes.
                     if strict {
@@ -60,9 +74,6 @@ impl ReloadWorker {
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                         _ => break,
                     }
-                }
-                if strict {
-                    store.withdraw_source();
                 }
             })?;
         Ok(Self {
@@ -127,6 +138,26 @@ mod tests {
         assert_eq!(store.snapshot().unwrap().revision, old.revision + 1);
         assert_eq!(old.settings.page_size, 7);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn strict_source_withdraws_authority_on_unwind() {
+        let store = Arc::new(Store::default());
+        let original = store.authorized_snapshot().unwrap();
+        let exit = SourceExit(Some(store.clone()));
+        let result = thread::spawn(move || {
+            let _exit = exit;
+            panic!("injected source failure");
+        })
+        .join();
+        assert!(result.is_err());
+        assert!(store.authorized_snapshot().is_err());
+        assert!(Arc::ptr_eq(&original, &store.snapshot().unwrap()));
+        assert!(store.reload_bytes(VALID.as_bytes()).unwrap());
+        assert!(!Arc::ptr_eq(
+            &original,
+            &store.authorized_snapshot().unwrap()
+        ));
     }
 
     #[test]
