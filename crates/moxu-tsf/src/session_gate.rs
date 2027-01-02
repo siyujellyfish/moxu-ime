@@ -110,7 +110,11 @@ impl SessionGate {
 
     /// Bind revocation before the supervisor is spawned. Focus loss
     /// retires the exact launch permit even before a Worker exists.
-    pub(crate) fn publish_launch(&self, stamp: SessionStamp, launch: LaunchPermit) -> Option<Lease> {
+    pub(crate) fn publish_launch(
+        &self,
+        stamp: SessionStamp,
+        launch: LaunchPermit,
+    ) -> Option<Lease> {
         self.publish_inner(stamp, None, None, Some(launch))
     }
 
