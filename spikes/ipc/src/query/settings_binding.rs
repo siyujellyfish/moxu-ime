@@ -124,7 +124,7 @@ impl LaunchAuthority {
     }
 
     pub fn revoke(&self) {
-        self.0.revoked.store(true, Ordering::Release);
+        self.0.revoke();
     }
 }
 
@@ -135,6 +135,12 @@ impl Drop for LaunchAuthority {
 }
 
 impl LaunchPermit {
+    /// Revocation-only access for focus and other independent transition
+    /// sources. No new consent can be created from this snapshot.
+    pub fn revoke(&self) {
+        self.revoked.store(true, Ordering::Release);
+    }
+
     /// Supervisor-only policy input, never a TSF edit or learning grant.
     /// A stale/busy settings binding or out-of-range identity permanently
     /// retires the lifetime. Recheck immediately before each launch.

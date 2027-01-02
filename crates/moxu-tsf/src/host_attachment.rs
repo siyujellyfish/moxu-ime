@@ -109,7 +109,9 @@ impl HostAttachment {
         ))?;
         let gate = SessionGate::default();
         let events = gate.subscribe(&target.manager)?;
-        let startup = gate.publish(target.stamp).ok_or_else(denied)?;
+        let startup = gate
+            .publish_launch(target.stamp, permit.clone())
+            .ok_or_else(denied)?;
         if !startup.focused(&target.manager, &target.context)? || !permission() {
             return Err(denied());
         }
@@ -219,7 +221,7 @@ impl HostAttachment {
         let host = HostController::new(host, self.target.context.clone(), self.target.client_id);
         let lease = self
             .gate
-            .publish_runtime(stamp, host.revoker(), stop)
+            .promote_runtime(&self.startup, host.revoker(), stop)
             .ok_or_else(denied)?;
         let permission = self.permission.clone();
         let permit = self.consent.permit();
@@ -309,7 +311,7 @@ impl HostAttachment {
         ) {
             return false;
         }
-        if !self.consent.permit().current(self.target.stamp.connection) {
+        if !self.startup.current() || !self.consent.permit().current(self.target.stamp.connection) {
             self.retire();
             return false;
         }

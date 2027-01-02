@@ -1,7 +1,7 @@
 //! Apartment-local invalidation gate. Does not authorize input or own a document.
 //! All transition sources must invalidate before publishing a new selection.
 use crate::host_controller::Revoker;
-use moxu_ipc_spike::supervisor::RuntimeStop;
+use moxu_ipc_spike::{query::settings_binding::LaunchPermit, supervisor::RuntimeStop};
 use std::{
     cell::{Cell, RefCell},
     rc::{Rc, Weak},
@@ -28,11 +28,15 @@ struct Epoch {
     active: Cell<Option<SessionStamp>>,
     host: Cell<Option<Revoker>>,
     runtime: RefCell<Option<RuntimeStop>>,
+    launch: RefCell<Option<LaunchPermit>>,
 }
 
 impl Epoch {
     fn invalidate(&self) {
         self.active.set(None);
+        if let Some(launch) = self.launch.borrow_mut().take() {
+            launch.revoke();
+        }
         if let Some(host) = self.host.take() {
             host.revoke();
         }
@@ -74,6 +78,7 @@ impl Default for SessionGate {
             active: Cell::new(None),
             host: Cell::new(None),
             runtime: RefCell::new(None),
+            launch: RefCell::new(None),
         }))
     }
 }
@@ -100,7 +105,48 @@ impl SessionGate {
     /// new epoch. Overflow fails permanently closed rather than wrapping.
     /// Call only after independent privacy and host eligibility checks.
     pub fn publish(&self, stamp: SessionStamp) -> Option<Lease> {
-        self.publish_inner(stamp, None, None)
+        self.publish_inner(stamp, None, None, None)
+    }
+
+    /// Bind revocation before the supervisor is spawned. Focus loss
+    /// retires the exact launch permit even before a Worker exists.
+    pub(crate) fn publish_launch(&self, stamp: SessionStamp, launch: LaunchPermit) -> Option<Lease> {
+        self.publish_inner(stamp, None, None, Some(launch))
+    }
+
+    /// Attach a handed-off transport to the still-current startup epoch.
+    /// Do not invalidate and republish: that would revoke the launch
+    /// permit or accidentally replace an invalidated startup authority.
+    pub(crate) fn promote_runtime(
+        &self,
+        startup: &Lease,
+        host: Revoker,
+        runtime: RuntimeStop,
+    ) -> Option<Lease> {
+        let same_gate = startup
+            .epoch
+            .upgrade()
+            .is_some_and(|epoch| Rc::ptr_eq(&epoch, &self.0));
+        let previous = self.0.host.take();
+        let empty = previous.is_none();
+        self.0.host.set(previous);
+        if !same_gate
+            || !startup.current()
+            || self.0.launch.borrow().is_none()
+            || !empty
+            || self.0.runtime.borrow().is_some()
+            || !host.current()
+            || runtime.connection() != startup.stamp.connection
+            || !runtime.current()
+        {
+            host.revoke();
+            runtime.stop();
+            self.invalidate();
+            return None;
+        }
+        self.0.host.set(Some(host));
+        *self.0.runtime.borrow_mut() = Some(runtime);
+        Some(startup.clone())
     }
 
     /// Bind an independently authorized host owner to this epoch.
@@ -108,7 +154,7 @@ impl SessionGate {
     /// This never grants privacy, focus or settings permission and never
     /// revives a retired controller. Use a fresh owner for a new epoch.
     pub fn publish_host(&self, stamp: SessionStamp, host: Revoker) -> Option<Lease> {
-        self.publish_inner(stamp, Some(host), None)
+        self.publish_inner(stamp, Some(host), None, None)
     }
 
     /// Bind the exact independently authorized runtime handoff to the
@@ -122,7 +168,7 @@ impl SessionGate {
         host: Revoker,
         runtime: RuntimeStop,
     ) -> Option<Lease> {
-        self.publish_inner(stamp, Some(host), Some(runtime))
+        self.publish_inner(stamp, Some(host), Some(runtime), None)
     }
 
     fn publish_inner(
@@ -130,6 +176,7 @@ impl SessionGate {
         stamp: SessionStamp,
         host: Option<Revoker>,
         runtime: Option<RuntimeStop>,
+        launch: Option<LaunchPermit>,
     ) -> Option<Lease> {
         self.invalidate();
         let serial = self.0.serial.get().checked_add(1);
@@ -138,12 +185,18 @@ impl SessionGate {
             && stamp.revision != 0
             && stamp.generation != 0
             && host.as_ref().is_none_or(Revoker::current)
+            && launch
+                .as_ref()
+                .is_none_or(|launch| launch.current(stamp.connection))
             && runtime.as_ref().is_none_or(|runtime| {
                 runtime.connection() == stamp.connection && runtime.current()
             });
         let serial = match serial {
             Some(serial) if admitted => serial,
             _ => {
+                if let Some(launch) = launch {
+                    launch.revoke();
+                }
                 if let Some(host) = host {
                     host.revoke();
                 }
@@ -157,6 +210,7 @@ impl SessionGate {
         self.0.active.set(Some(stamp));
         self.0.host.set(host);
         *self.0.runtime.borrow_mut() = runtime;
+        *self.0.launch.borrow_mut() = launch;
         Some(Lease {
             epoch: Rc::downgrade(&self.0),
             serial,
@@ -302,6 +356,11 @@ impl Lease {
             !epoch.closed.get()
                 && epoch.serial.get() == self.serial
                 && epoch.active.get() == Some(self.stamp)
+                && epoch
+                    .launch
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(|launch| launch.current(self.stamp.connection))
                 && epoch
                     .runtime
                     .borrow()
@@ -449,6 +508,57 @@ mod tests {
             sink.OnPopContext(None::<&ITfContext>).unwrap();
         }
         assert!(fresh.current());
+    }
+
+    #[test]
+    fn focus_revokes_startup_before_factory_can_spawn() {
+        use moxu_ipc_spike::{
+            query::settings_binding::{Binding, LaunchAuthority, Store},
+            supervisor::{RuntimeHandle, RuntimeState},
+        };
+        use std::{
+            process::Command,
+            sync::{mpsc, Arc},
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let _serial = crate::server::COM_TEST_LOCK.lock().unwrap();
+        let gate = SessionGate::default();
+        let binding = Binding::capture(Arc::new(Store::default())).unwrap();
+        let owner = LaunchAuthority::issue(binding, 1, 1, true).unwrap();
+        let permit = owner.permit();
+        let lease = gate.publish_launch(stamp(), permit.clone()).unwrap();
+        let (entered, waiting) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let mut runtime = RuntimeHandle::spawn(
+            1,
+            move |id| permit.current(id),
+            move |_| {
+                entered.send(()).unwrap();
+                blocked.recv_timeout(Duration::from_secs(3)).unwrap();
+                // Would fail if actually spawned. No real child is needed.
+                Ok((
+                    Command::new("must-not-spawn-invalid-executable"),
+                    r"\\.\pipe\MoXu-spike-runtime-startup-revoke".into(),
+                ))
+            },
+        )
+        .unwrap();
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        let sink = gate.passive_key_sink();
+        unsafe { sink.OnSetFocus(false).unwrap() };
+        assert!(!lease.current());
+        assert!(!owner.permit().current(1));
+        release.send(()).unwrap();
+        let end = Instant::now() + Duration::from_secs(3);
+        while !runtime.reap() {
+            assert!(Instant::now() < end);
+            thread::yield_now();
+        }
+        assert_eq!(runtime.state(), RuntimeState::Stopped);
+        assert!(runtime.try_take_worker().is_err());
+        assert!(gate.publish_launch(stamp(), owner.permit()).is_none());
     }
 
     #[test]
