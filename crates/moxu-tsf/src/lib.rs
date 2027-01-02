@@ -25,4 +25,6 @@ pub mod reserved_edit;
 #[cfg(windows)]
 mod server;
 #[cfg(windows)]
+pub use server::ActivationRuntime;
+#[cfg(windows)]
 pub mod session_gate;

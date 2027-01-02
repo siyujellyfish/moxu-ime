@@ -3,10 +3,19 @@ use crate::{
     privacy::{activation_hint, desktop_hint, ActivationHint},
     session_gate::{FocusSubscription, SessionGate},
 };
+use moxu_ipc_spike::{
+    supervisor::{RuntimeHandle, RuntimeState, RuntimeStop},
+    worker::Worker,
+};
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
-    sync::atomic::{AtomicUsize, Ordering},
+    io,
+    process::Command,
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Mutex,
+    },
 };
 use windows::Win32::{
     Foundation::{
@@ -36,6 +45,104 @@ impl Drop for Lifetime {
     fn drop(&mut self) {
         LIVE.fetch_sub(1, Ordering::SeqCst);
     }
+}
+
+// A detached runtime must not outlive the DLL's COM unload permission.
+// The bounded retired list is checked only by a nonblocking unload probe.
+const MAX_RETIRED_RUNTIMES: usize = 8;
+static RETIRED: Mutex<Vec<RuntimeEntry>> = Mutex::new(Vec::new());
+static UNLOAD_UNCERTAIN: AtomicBool = AtomicBool::new(false);
+
+struct RuntimeEntry {
+    runtime: RuntimeHandle,
+    _life: Lifetime,
+}
+
+impl RuntimeEntry {
+    fn finished(&mut self) -> bool {
+        if !self.runtime.reap() {
+            return false;
+        }
+        if self.runtime.state() != RuntimeState::Stopped {
+            // A failed supervisor may have lost join ownership of an
+            // underlying worker. Do not claim safe unload in that case.
+            UNLOAD_UNCERTAIN.store(true, Ordering::SeqCst);
+        }
+        true
+    }
+}
+
+/// Apartment-owned runtime with a COM unload lifetime. Creation requires
+/// independent trusted launch and policy; it is not called by passive TIP
+/// activation. No process handle or waiting occurs in its Drop path.
+/// This protects cooperative COM unload, not arbitrary FreeLibrary calls.
+pub struct ActivationRuntime(Option<RuntimeEntry>);
+
+impl ActivationRuntime {
+    pub fn spawn(
+        first: u64,
+        authorized: impl FnMut(u64) -> bool + Send + 'static,
+        launch: impl FnMut(u64) -> io::Result<(Command, String)> + Send + 'static,
+    ) -> io::Result<Self> {
+        // Acquire before a thread can enter code in this module.
+        let life = Lifetime::new();
+        let runtime = RuntimeHandle::spawn(first, authorized, launch)?;
+        Ok(Self(Some(RuntimeEntry {
+            runtime,
+            _life: life,
+        })))
+    }
+
+    pub fn state(&self) -> RuntimeState {
+        self.0.as_ref().unwrap().runtime.state()
+    }
+
+    pub fn try_take_worker(&mut self) -> io::Result<Option<Worker>> {
+        self.0.as_mut().unwrap().runtime.try_take_worker()
+    }
+
+    pub fn stop_handle(&self) -> Option<RuntimeStop> {
+        self.0.as_ref().unwrap().runtime.stop_handle()
+    }
+
+    pub fn stop(&self) {
+        self.0.as_ref().unwrap().runtime.stop();
+    }
+
+    /// Only joins a finished supervisor; successful cleanup is separately
+    /// indicated by Stopped. The apartment owner still holds its lifetime.
+    pub fn reap(&mut self) -> bool {
+        self.0.as_mut().unwrap().finished()
+    }
+}
+
+impl Drop for ActivationRuntime {
+    fn drop(&mut self) {
+        let Some(mut entry) = self.0.take() else {
+            return;
+        };
+        entry.runtime.stop();
+        // Never join here, even a thread that appears finished. The
+        // unload probe is the dedicated retirement collection point.
+        if let Ok(mut retired) = RETIRED.try_lock() {
+            if retired.len() < MAX_RETIRED_RUNTIMES {
+                retired.push(entry);
+                return;
+            }
+        }
+        // Contention, poisoned lock or full queue: retain a process-local
+        // permanent COM unload veto before dropping the nonblocking handle.
+        // This trades unloadability for safety; no unbounded queue.
+        UNLOAD_UNCERTAIN.store(true, Ordering::SeqCst);
+    }
+}
+
+fn collect_retired() -> bool {
+    let Ok(mut retired) = RETIRED.try_lock() else {
+        return false;
+    };
+    retired.retain_mut(|entry| !entry.finished());
+    retired.is_empty() && !UNLOAD_UNCERTAIN.load(Ordering::SeqCst)
 }
 
 // COM calls may re-enter this object before the outer call returns.
@@ -274,7 +381,10 @@ pub unsafe extern "system" fn DllGetClassObject(
 
 #[no_mangle]
 pub extern "system" fn DllCanUnloadNow() -> HRESULT {
-    if LIVE.load(Ordering::SeqCst) == 0 && LOCKS.load(Ordering::SeqCst) == 0 {
+    if collect_retired()
+        && LIVE.load(Ordering::SeqCst) == 0
+        && LOCKS.load(Ordering::SeqCst) == 0
+    {
         S_OK
     } else {
         S_FALSE
@@ -352,6 +462,39 @@ mod tests {
                     || panic!("key already detached"),
                 )
                 .unwrap();
+        }
+    }
+
+    #[test]
+    fn runtime_owner_defers_unload_until_supervisor_is_collected() {
+        use std::{
+            sync::mpsc,
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let _serial = COM_TEST_LOCK.lock().unwrap();
+        let (entered, waiting) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let runtime = ActivationRuntime::spawn(
+            1,
+            move |_| {
+                entered.send(()).unwrap();
+                blocked.recv_timeout(Duration::from_secs(3)).unwrap();
+                false
+            },
+            |_| panic!("denied launch"),
+        )
+        .unwrap();
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(DllCanUnloadNow(), S_FALSE);
+        drop(runtime);
+        assert_eq!(DllCanUnloadNow(), S_FALSE);
+        release.send(()).unwrap();
+        let end = Instant::now() + Duration::from_secs(3);
+        while DllCanUnloadNow() != S_OK {
+            assert!(Instant::now() < end);
+            thread::yield_now();
         }
     }
 
