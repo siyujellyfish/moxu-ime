@@ -50,6 +50,15 @@ impl Binding {
         Ok(&self.snapshot)
     }
 
+    /// A settings-driven replacement must come from the same source,
+    /// with a strictly newer, currently authorized immutable snapshot.
+    /// The old binding need not be current.
+    pub fn supersedes(&self, old: &Self) -> bool {
+        Arc::ptr_eq(&self.store, &old.store)
+            && self.snapshot.revision > old.snapshot.revision
+            && self.current().is_ok()
+    }
+
     pub fn preferences(&self) -> io::Result<Preferences> {
         let snapshot = self.current()?;
         let default_mode = match snapshot.settings.mode {
@@ -176,21 +185,16 @@ mod tests {
         use moxu_settings_spike::{persistence, worker::ReloadWorker, Settings};
         use std::time::{Duration, Instant};
 
-        let root = std::env::temp_dir().join(format!(
-            "moxu-settings-authority-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("moxu-settings-authority-{}", std::process::id()));
         std::fs::create_dir(&root).unwrap();
         let path = root.join("settings.toml");
         let original = Settings::default();
         persistence::save(&root, None, &original).unwrap();
         let store = Arc::new(Store::default());
-        let reload = ReloadWorker::spawn_strict(
-            store.clone(),
-            path.clone(),
-            Duration::from_millis(50),
-        )
-        .unwrap();
+        let reload =
+            ReloadWorker::spawn_strict(store.clone(), path.clone(), Duration::from_millis(50))
+                .unwrap();
         let binding = Binding::capture(store.clone()).unwrap();
         let owner = LaunchAuthority::issue(binding.clone(), 1, 1, true).unwrap();
         let permit = owner.permit();
@@ -211,6 +215,9 @@ mod tests {
         assert!(binding.current().is_err());
         assert!(!permit.current(1));
         let current = Binding::capture(store.clone()).unwrap();
+        assert!(current.supersedes(&binding));
+        assert!(!current.supersedes(&current));
+        assert!(!current.supersedes(&Binding::capture(Arc::new(Store::default())).unwrap()));
         let owner = LaunchAuthority::issue(current.clone(), 2, 2, true).unwrap();
         let permit = owner.permit();
         std::fs::write(&path, b"invalid =").unwrap();

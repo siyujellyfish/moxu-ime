@@ -2587,6 +2587,8 @@ mod probe {
             10
         } else if endpoint == format!(r"\\.\pipe\MoXu-spike-runtime-{peer}-11") {
             11
+        } else if endpoint == format!(r"\\.\pipe\MoXu-spike-runtime-{peer}-12") {
+            12
         } else {
             return Err("invalid runtime focus endpoint".into());
         };
@@ -2786,7 +2788,8 @@ mod probe {
             time::{Duration, Instant},
         };
 
-        let binding = wire(Binding::capture(Arc::new(Store::default())))?;
+        let settings = Arc::new(Store::default());
+        let binding = wire(Binding::capture(settings.clone()))?;
         let consent = wire(LaunchAuthority::issue(binding.clone(), 10, 10, true))?;
         let executable = wire(std::env::current_exe())?;
         let mut attachment = HostAttachment::start(
@@ -2848,6 +2851,84 @@ mod probe {
         assert_eq!(data.borrow().text, before);
         println!(
             "HostAttachment: Ready without admission remains passive; denied cookie retires: PASS"
+        );
+
+        fn launch(id: u64) -> std::io::Result<(Command, String)> {
+            let endpoint = format!(r"\\.\pipe\MoXu-spike-runtime-{}-{id}", std::process::id());
+            let mut command = Command::new(std::env::current_exe()?);
+            command
+                .arg("runtime-focus-peer")
+                .arg(&endpoint)
+                .arg(std::process::id().to_string());
+            Ok((command, endpoint))
+        }
+        let target = |connection, epoch| HostTarget {
+            manager: manager.clone(),
+            context: context.clone(),
+            client_id: tid,
+            activation_flags: Some(0),
+            stamp: SessionStamp {
+                connection,
+                revision: 1,
+                generation: 7,
+            },
+            epoch,
+            layout: moxu_core::phonetic::ZhuyinLayout::default(),
+        };
+        let old = wire(Binding::capture(settings.clone()))?;
+        let consent = wire(LaunchAuthority::issue(old.clone(), 12, 12, true))?;
+        assert!(attachment
+            .borrow_mut()
+            .rebuild(target(12, 2), old, consent, || true, |_| {
+                panic!("unchanged settings must not launch")
+            })
+            .is_err());
+        settings
+            .reload_bytes(moxu_ipc_spike::bridge_fixture::RUNTIME_SETTINGS)
+            .map_err(|_| fail(E_UNEXPECTED))?;
+        let binding = wire(Binding::capture(settings.clone()))?;
+        let consent = wire(LaunchAuthority::issue(binding.clone(), 10, 10, true))?;
+        assert!(attachment
+            .borrow_mut()
+            .rebuild(target(10, 2), binding.clone(), consent, || true, |_| {
+                panic!("retired identity must not launch")
+            })
+            .is_err());
+        let consent = wire(LaunchAuthority::issue(binding.clone(), 12, 12, true))?;
+        attachment
+            .borrow_mut()
+            .rebuild(target(12, 2), binding, consent, || true, launch)?;
+        let end = Instant::now() + Duration::from_secs(7);
+        while !attachment.borrow_mut().poll_handoff()? {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            attachment.borrow().state(),
+            AttachmentState::AwaitingAdmission
+        );
+        assert!(attachment.borrow().key_sink().is_none());
+        let changed = std::str::from_utf8(moxu_ipc_spike::bridge_fixture::RUNTIME_SETTINGS)
+            .unwrap()
+            .replace("page_size = 9", "page_size = 6");
+        settings
+            .reload_bytes(changed.as_bytes())
+            .map_err(|_| fail(E_UNEXPECTED))?;
+        assert!(!attachment.borrow_mut().poll_settings());
+        assert_eq!(attachment.borrow().state(), AttachmentState::Retiring);
+        let end = Instant::now() + Duration::from_secs(7);
+        loop {
+            if let Some(composition) = attachment.borrow_mut().poll_retirement()? {
+                assert!(composition.is_none());
+                break;
+            }
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(attachment.borrow().key_sink().is_none());
+        assert_eq!(data.borrow().text, before);
+        println!(
+            "Settings rebuild: new identity, new admission, stale snapshot retirement: PASS"
         );
         Ok(())
     }

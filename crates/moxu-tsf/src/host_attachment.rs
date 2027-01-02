@@ -26,7 +26,7 @@ use windows::Win32::{
     Foundation::{E_UNEXPECTED, HWND, RECT},
     UI::TextServices::{ITfContext, ITfKeyEventSink, ITfThreadMgr},
 };
-use windows_core::{Error, Result};
+use windows_core::{Error, IUnknown, Interface, Result};
 
 fn denied() -> Error {
     Error::from_hresult(E_UNEXPECTED)
@@ -77,6 +77,7 @@ pub struct HostAttachment {
     driver: Option<HostKeyDriver>,
     popup: Option<CandidatePopup>,
     state: AttachmentState,
+    clean_retirement: bool,
 }
 
 impl HostAttachment {
@@ -133,11 +134,48 @@ impl HostAttachment {
             driver: None,
             popup: None,
             state: AttachmentState::Starting,
+            clean_retirement: false,
         })
     }
 
     pub fn state(&self) -> AttachmentState {
         self.state
+    }
+
+    /// Replace only a fully retired, composition-free attachment after
+    /// a settings change. Never reuse old authority or input. If retirement
+    /// transferred a composition, this route remains closed; the original
+    /// context must be reconciled by its separate owner before a new setup.
+    /// Failed preconditions leave the old attachment retired.
+    /// # Safety
+    /// Same active apartment and client ID. The new target and independent
+    /// permission must be current; launch must retain verified artifacts.
+    pub unsafe fn rebuild(
+        &mut self,
+        target: HostTarget,
+        binding: Binding,
+        consent: LaunchAuthority,
+        permission: impl Fn() -> bool + 'static,
+        launch: impl FnMut(u64) -> io::Result<(Command, String)> + Send + 'static,
+    ) -> Result<()> {
+        if self.state != AttachmentState::Retired
+            || !self.clean_retirement
+            || !binding.supersedes(&self.binding)
+            || target.stamp.connection <= self.target.stamp.connection
+            || target.stamp.revision != 1
+            || target.epoch <= self.target.epoch
+            || target.client_id != self.target.client_id
+        {
+            return Err(denied());
+        }
+        let old: IUnknown = self.target.manager.cast()?;
+        let new: IUnknown = target.manager.cast()?;
+        if old != new {
+            return Err(denied());
+        }
+        let next = Self::start(target, binding, consent, permission, launch)?;
+        *self = next;
+        Ok(())
     }
 
     /// One nonblocking event-loop step. No driver exists until admission.
@@ -358,6 +396,7 @@ impl HostAttachment {
         };
         self.pending = None;
         self.driver = None;
+        self.clean_retirement = composition.is_none();
         self.state = AttachmentState::Retired;
         Ok(Some(composition))
     }
