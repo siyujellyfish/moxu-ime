@@ -2147,7 +2147,13 @@ mod probe {
                 assert!(popup.fixture_queue_click(local));
                 assert!(!popup.refresh(None)?);
                 assert!(!popup.visible());
+                let republish_start = Instant::now();
                 assert!(popup.refresh(rect.get())?);
+                println!(
+                    "HOST_CANDIDATE_REPUBLISH transport={} samples=1 total_us={}",
+                    if remote_only { "pipe" } else { "thread" },
+                    republish_start.elapsed().as_micros()
+                );
                 assert_eq!(popup.take_click()?, Navigation::Ignored);
                 if remote_only {
                     fixture_owned_stage(context, tid, &driver, "republished")?;

@@ -31,6 +31,21 @@ fn color(rgb: Rgb) -> D2D1_COLOR_F {
     }
 }
 
+// Factory objects contain no candidate text or HWND-bound drawing state.
+struct Factories {
+    d2d: ID2D1Factory,
+    write: IDWriteFactory,
+}
+
+impl Factories {
+    unsafe fn new() -> Result<Self> {
+        Ok(Self {
+            d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
+            write: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
+        })
+    }
+}
+
 struct Resources {
     target: ID2D1HwndRenderTarget,
     brush: ID2D1SolidColorBrush,
@@ -51,14 +66,13 @@ impl Resources {
         backend: Backend,
         dpi: u32,
         appearance: Appearance,
+        factories: &Factories,
     ) -> Result<Self> {
         let kind = match backend {
             Backend::Hardware => D2D1_RENDER_TARGET_TYPE_HARDWARE,
             Backend::Software => D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             Backend::Gdi => return Err(fail()),
         };
-        let factory: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-        let write: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
         // Target size is physical pixels; text layout remains in DIPs.
         let props = D2D1_RENDER_TARGET_PROPERTIES {
             r#type: kind,
@@ -74,8 +88,8 @@ impl Resources {
             },
             ..Default::default()
         };
-        let target = factory.CreateHwndRenderTarget(&props, &hwnd_props)?;
-        let format = write.CreateTextFormat(
+        let target = factories.d2d.CreateHwndRenderTarget(&props, &hwnd_props)?;
+        let format = factories.write.CreateTextFormat(
             w!("Microsoft JhengHei"),
             None::<&IDWriteFontCollection>,
             DWRITE_FONT_WEIGHT_NORMAL,
@@ -179,6 +193,7 @@ impl Resources {
 #[derive(Default)]
 pub struct Renderer {
     resources: Option<Resources>,
+    factories: Option<Factories>,
     policy: RenderPolicy,
     // Sticky degradation until the fixture explicitly resets the policy.
     floor: u8,
@@ -191,12 +206,23 @@ impl Renderer {
 
     pub fn reset(&mut self, policy: RenderPolicy) {
         self.resources = None;
+        self.factories = None;
         self.policy = policy;
         self.floor = match policy {
             RenderPolicy::Automatic => 0,
             RenderPolicy::RejectHardware => 1,
             RenderPolicy::RejectDirect2D => 2,
         };
+    }
+
+    /// Retain only apartment-local factories across ordinary target rebuilds.
+    /// Reset and backend failure release them; no render target or brush is
+    /// reused across a changed size, DPI, appearance or HWND.
+    unsafe fn factories(&mut self) -> Result<&Factories> {
+        if self.factories.is_none() {
+            self.factories = Some(Factories::new()?);
+        }
+        self.factories.as_ref().ok_or_else(fail)
     }
 
     /// Returns None when GDI should perform the same frame. Actual success
@@ -233,7 +259,10 @@ impl Renderer {
                     || res.appearance != model.appearance
             }) {
                 self.resources = None;
-                self.resources = Resources::new(hwnd, size, backend, dpi, model.appearance).ok();
+                let resources = self.factories().and_then(|factories| {
+                    Resources::new(hwnd, size, backend, dpi, model.appearance, factories)
+                });
+                self.resources = resources.ok();
             }
             if let Some(res) = &self.resources {
                 if res.paint(rect, model, selected).is_ok() {
@@ -241,8 +270,33 @@ impl Renderer {
                 }
             }
             self.resources = None;
+            self.factories = None;
             self.floor = index as u8 + 1;
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn factory_lifetime_is_separate_from_target_and_policy_reset() {
+        let mut renderer = Renderer::default();
+        assert!(renderer.factories.is_none());
+        let (d2d, write) = unsafe {
+            let factories = renderer.factories().unwrap();
+            (factories.d2d.clone(), factories.write.clone())
+        };
+        renderer.invalidate_resources();
+        assert!(renderer.resources.is_none());
+        let factories = unsafe { renderer.factories().unwrap() };
+        assert!(factories.d2d == d2d);
+        assert!(factories.write == write);
+        renderer.reset(RenderPolicy::RejectDirect2D);
+        assert!(renderer.resources.is_none());
+        assert!(renderer.factories.is_none());
+        assert_eq!(renderer.floor, 2);
     }
 }
