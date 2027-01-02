@@ -3,7 +3,11 @@
 //! object in a TSF callback. The existing Worker owns cancellable I/O.
 //! Trusted caller supplies the exact executable, arguments and local
 //! fixture endpoint. This is not a production authorization mechanism.
-use crate::{client::Client, server::ChildGuard, worker::Worker};
+use crate::{
+    client::Client,
+    server::ChildGuard,
+    worker::{retryable, Worker},
+};
 use std::{
     io,
     process::{Command, ExitStatus},
@@ -84,12 +88,35 @@ impl Supervisor {
         }
         let result = self.poll_ready_inner();
         if result.is_err() {
-            self.fail();
+            if self.phase == Phase::Ready {
+                // Closing the worker is enough to end the service pipe.
+                // Preserve the actual child exit code (notably settings
+                // revocation); only kill after the cleanup deadline.
+                self.phase = Phase::Failed;
+                if let Some(worker) = &mut self.worker {
+                    worker.invalidate();
+                }
+            } else {
+                self.fail();
+            }
         }
         result
     }
 
     fn poll_ready_inner(&mut self) -> io::Result<bool> {
+        if self.phase == Phase::Ready {
+            let worker = self.worker.as_ref().ok_or_else(invalid)?;
+            if !worker.health().current() {
+                return Err(io::Error::new(
+                    if worker.recoverable_failure() {
+                        io::ErrorKind::BrokenPipe
+                    } else {
+                        io::ErrorKind::InvalidData
+                    },
+                    "service transport retired",
+                ));
+            }
+        }
         if self.child.0.try_wait()?.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
@@ -97,17 +124,7 @@ impl Supervisor {
             ));
         }
         if self.phase == Phase::Ready {
-            if self
-                .worker
-                .as_ref()
-                .is_some_and(|worker| worker.health().current())
-            {
-                return Ok(true);
-            }
-            return Err(io::Error::new(
-                io::ErrorKind::BrokenPipe,
-                "service transport retired",
-            ));
+            return Ok(true);
         }
         if Instant::now() >= self.deadline {
             return Err(timeout());
@@ -264,16 +281,6 @@ impl RetryBudget {
     }
 }
 
-fn retryable(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::BrokenPipe
-            | io::ErrorKind::ConnectionAborted
-            | io::ErrorKind::ConnectionReset
-            | io::ErrorKind::TimedOut
-    )
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecoveryState {
     Starting,
@@ -314,6 +321,11 @@ impl Recovery {
             return Err(invalid());
         }
         self.supervisor.worker_mut()
+    }
+
+    /// Current identity is diagnostic, not authorization.
+    pub fn connection(&self) -> u64 {
+        self.supervisor.connection
     }
 
     /// Irreversible stop, with immediate worker invalidation. Poll until

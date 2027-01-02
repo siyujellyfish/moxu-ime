@@ -64,6 +64,7 @@ pub struct Worker {
     tx: Option<SyncSender<Job>>,
     rx: Receiver<io::Result<Frame>>,
     stopped: Arc<AtomicBool>,
+    recoverable: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -75,6 +76,19 @@ fn closed() -> io::Error {
 }
 fn timeout() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "worker transaction expired")
+}
+
+/// Unknown, protocol, authorization and intentional cancellations must
+/// not be promoted to a retryable transport failure.
+pub(crate) fn retryable(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::BrokenPipe
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::UnexpectedEof
+    )
 }
 
 impl Worker {
@@ -133,6 +147,8 @@ impl Worker {
         let (replies, rx) = mpsc::sync_channel(1);
         let stopped = Arc::new(AtomicBool::new(false));
         let stop = Cancellation(stopped.clone());
+        let recoverable = Arc::new(AtomicBool::new(false));
+        let failure = recoverable.clone();
         let thread = thread::Builder::new()
             .name("moxu-ipc".into())
             .spawn(move || {
@@ -142,7 +158,10 @@ impl Worker {
                         break;
                     }
                     let job = if let Some(probe) = probe {
-                        if probe(&mut transport).is_err() {
+                        if let Err(error) = probe(&mut transport) {
+                            if !stop.is_cancelled() {
+                                failure.store(retryable(&error), Ordering::Release);
+                            }
                             break;
                         }
                         match jobs.recv_timeout(Duration::from_millis(25)) {
@@ -177,6 +196,11 @@ impl Worker {
                         })
                     };
                     let failed = result.is_err();
+                    if let Err(error) = &result {
+                        if !stop.is_cancelled() {
+                            failure.store(retryable(error), Ordering::Release);
+                        }
+                    }
                     if stop.is_cancelled() || replies.try_send(result).is_err() || failed {
                         break;
                     }
@@ -189,8 +213,15 @@ impl Worker {
             tx: Some(tx),
             rx,
             stopped,
+            recoverable,
             thread: Some(thread),
         })
+    }
+
+    /// Only a classified worker-side failure permits recovery consideration.
+    /// Explicit cancellation or an unclassified exit is not retry authority.
+    pub(crate) fn recoverable_failure(&self) -> bool {
+        !self.health().current() && self.recoverable.load(Ordering::Acquire)
     }
 
     pub fn connection(&self) -> u64 {
@@ -438,6 +469,27 @@ mod tests {
             assert!(Instant::now() < end);
             thread::yield_now();
         }
+    }
+
+    #[test]
+    fn failure_classification_survives_worker_exit() {
+        for kind in [io::ErrorKind::BrokenPipe, io::ErrorKind::InvalidData] {
+            let mut worker = Worker::spawn(1, move |_, _| Err(io::Error::from(kind))).unwrap();
+            worker.submit(stamp(), frame(1), deadline()).unwrap();
+            assert_eq!(finish(&mut worker).unwrap_err().kind(), kind);
+            let end = deadline();
+            while !worker.reap() {
+                assert!(Instant::now() < end);
+                thread::yield_now();
+            }
+            assert_eq!(
+                worker.recoverable_failure(),
+                kind == io::ErrorKind::BrokenPipe
+            );
+        }
+        let mut worker = Worker::spawn(1, |frame, _| Ok(echo(frame))).unwrap();
+        worker.invalidate();
+        assert!(!worker.recoverable_failure());
     }
 
     #[test]

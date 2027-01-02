@@ -732,33 +732,108 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         .unwrap(),
     );
     assert_eq!(Receipt::accept(&response, 3, 3).unwrap(), Receipt::Reserved);
-    // Disconnect without A1, while a real reservation is pending.
-    // The EXE must exit normally and release the registry again.
-    restarted.begin_shutdown(Duration::from_secs(5)).unwrap();
-    assert!(restarted.worker_mut().is_err());
-    let status = loop {
-        if let Some(status) = restarted.poll_shutdown().unwrap() {
-            break status;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    assert!(status.success());
-    assert!(restarted.poll_shutdown().is_err());
-    // A retired service can be recovered only with fresh independent
-    // authorization, and a denied recovery must never invoke the factory.
+    // Let the real service reservation expire without A1. Recovery owns
+    // the old process and transport, and must wait for both to retire.
+    let old_health = restarted.worker_mut().unwrap().health();
     let mut recovery = Recovery::new(restarted);
+    let mut launches = 0;
+    let end = Instant::now() + Duration::from_secs(15);
+    loop {
+        let state = recovery
+            .poll(
+                |id| matches!(id, 2 | 3),
+                |id| {
+                    assert_eq!(id, 3);
+                    launches += 1;
+                    let endpoint =
+                        format!(r"\\.\pipe\MoXu-spike-runtime-{}-{id}", std::process::id());
+                    let mut command = Command::new(env!("CARGO_BIN_EXE_moxu-service"));
+                    command
+                        .arg("--disposable-fixture-pipe")
+                        .arg(&root)
+                        .args([
+                            hex(&catalog),
+                            hex(&words),
+                            hex(&symbols),
+                            hex(&bundle.context.digest),
+                        ])
+                        .arg(&endpoint)
+                        .arg(std::process::id().to_string())
+                        .arg(id.to_string());
+                    Ok((command, endpoint))
+                },
+            )
+            .unwrap();
+        assert_ne!(state, RecoveryState::Stopped);
+        if state == RecoveryState::Ready && recovery.connection() == 3 {
+            break;
+        }
+        assert!(Instant::now() < end, "service recovery deadline");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(launches, 1);
+    assert!(!old_health.current());
+    let scope = Scope {
+        session: 3,
+        ..fresh_scope
+    };
+    let begin = Begin {
+        scope,
+        mode: InputMode::Zhuyin,
+        raw: "i".into(),
+    };
+    let stamp = WorkerStamp {
+        connection: 3,
+        ..fresh_stamp
+    };
+    let end = Instant::now() + Duration::from_secs(2);
+    {
+        let worker = recovery.worker_mut().unwrap();
+        assert_eq!(
+            worker
+                .submit(fresh_stamp, begin.encode(1).unwrap(), end)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        worker.submit(stamp, begin.encode(1).unwrap(), end).unwrap();
+        loop {
+            if let Some(frame) = worker.poll(stamp).unwrap() {
+                assert_eq!(
+                    begin.accept(&frame, 1).unwrap().rows[0].candidate.surface,
+                    "喔"
+                );
+                break;
+            }
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    // Deny independent authority while the replacement is live. No
+    // launch factory call, no revival and both process/worker reaped.
+    let health = recovery.worker_mut().unwrap().health();
+    let end = Instant::now() + Duration::from_secs(7);
+    loop {
+        let state = recovery
+            .poll(|_| false, |_| panic!("denied launch"))
+            .unwrap();
+        assert!(!health.current());
+        assert!(recovery.worker_mut().is_err());
+        if state == RecoveryState::Stopped {
+            break;
+        }
+        assert!(Instant::now() < end);
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(
-        recovery.poll(|_| false, |_| panic!("denied launch")).unwrap(),
+        recovery
+            .poll(|_| true, |_| panic!("revived owner"))
+            .unwrap(),
         RecoveryState::Stopped
     );
-    assert_eq!(
-        recovery.poll(|_| true, |_| panic!("revived owner")).unwrap(),
-        RecoveryState::Stopped
-    );
-    assert!(recovery.worker_mut().is_err());
     drop(recovery);
     drop(Registry::open(&path).unwrap());
-    println!("Service EXE restart: fresh worker, stale stamp rejected, pending reservation discarded: PASS");
+    println!("Service EXE recovery: expired reservation, fresh wire session, authorization stop: PASS");
     let db = Learning::open(&database).unwrap();
     let id = target.unwrap();
     assert_eq!(
