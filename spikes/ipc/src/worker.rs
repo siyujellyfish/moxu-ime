@@ -65,7 +65,52 @@ pub struct Worker {
     rx: Receiver<io::Result<Frame>>,
     stopped: Arc<AtomicBool>,
     recoverable: Arc<AtomicBool>,
+    reaped: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+}
+
+// The supervisor retains the join handle when a pristine monitored
+// request endpoint moves to the host apartment. It never receives frames.
+pub(crate) struct WorkerMonitor {
+    stopped: Arc<AtomicBool>,
+    recoverable: Arc<AtomicBool>,
+    reaped: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl WorkerMonitor {
+    pub(crate) fn current(&self) -> bool {
+        !self.stopped.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn recoverable_failure(&self) -> bool {
+        !self.current() && self.recoverable.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn invalidate(&self) {
+        self.stopped.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn reap(&mut self) -> bool {
+        if self
+            .thread
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+        {
+            return false;
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        self.reaped.store(true, Ordering::Release);
+        true
+    }
+}
+
+impl Drop for WorkerMonitor {
+    fn drop(&mut self) {
+        self.invalidate();
+    }
 }
 
 fn invalid() -> io::Error {
@@ -214,6 +259,7 @@ impl Worker {
             rx,
             stopped,
             recoverable,
+            reaped: Arc::new(AtomicBool::new(false)),
             thread: Some(thread),
         })
     }
@@ -222,6 +268,21 @@ impl Worker {
     /// Explicit cancellation or an unclassified exit is not retry authority.
     pub(crate) fn recoverable_failure(&self) -> bool {
         !self.health().current() && self.recoverable.load(Ordering::Acquire)
+    }
+
+    // Only the supervisor's bounded idle-monitoring transport may use this.
+    // No active request or earlier request identity can cross ownership.
+    pub(crate) fn detach_monitor(&mut self) -> io::Result<WorkerMonitor> {
+        if self.last_id != 0 || self.pending.is_some() || !self.health().current() {
+            return Err(invalid());
+        }
+        let thread = self.thread.take().ok_or_else(invalid)?;
+        Ok(WorkerMonitor {
+            stopped: self.stopped.clone(),
+            recoverable: self.recoverable.clone(),
+            reaped: self.reaped.clone(),
+            thread: Some(thread),
+        })
     }
 
     pub fn connection(&self) -> u64 {
@@ -330,8 +391,9 @@ impl Worker {
         }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+            self.reaped.store(true, Ordering::Release);
         }
-        true
+        self.reaped.load(Ordering::Acquire)
     }
 }
 impl Drop for Worker {
@@ -469,6 +531,33 @@ mod tests {
             assert!(Instant::now() < end);
             thread::yield_now();
         }
+    }
+
+    #[test]
+    fn handoff_keeps_join_and_revocation_with_supervisor() {
+        let mut worker = Worker::spawn_monitored(
+            1,
+            (),
+            |_, frame, _, _| Ok(echo(frame)),
+            |_| Ok(()),
+        )
+        .unwrap();
+        let mut monitor = worker.detach_monitor().unwrap();
+        assert!(worker.detach_monitor().is_err());
+        assert!(monitor.current());
+        assert!(!worker.reap());
+        worker.submit(stamp(), frame(1), deadline()).unwrap();
+        assert_eq!(finish(&mut worker).unwrap(), echo(frame(1)));
+        monitor.invalidate();
+        assert!(!worker.health().current());
+        assert!(worker.submit(stamp(), frame(2), deadline()).is_err());
+        let end = deadline();
+        while !monitor.reap() {
+            assert!(Instant::now() < end);
+            thread::yield_now();
+        }
+        assert!(worker.reap());
+        assert!(!monitor.recoverable_failure());
     }
 
     #[test]

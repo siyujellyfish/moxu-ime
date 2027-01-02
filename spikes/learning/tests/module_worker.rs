@@ -787,8 +787,13 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         ..fresh_stamp
     };
     let end = Instant::now() + Duration::from_secs(2);
+    // Move the pristine request endpoint to the host side; Recovery
+    // retains cancellation and join ownership even while it is held.
+    let mut host_worker = recovery.take_worker().unwrap();
+    assert!(recovery.take_worker().is_err());
+    assert!(recovery.worker_mut().is_err());
     {
-        let worker = recovery.worker_mut().unwrap();
+        let worker = &mut host_worker;
         assert_eq!(
             worker
                 .submit(fresh_stamp, begin.encode(1).unwrap(), end)
@@ -811,7 +816,7 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     }
     // Deny independent authority while the replacement is live. No
     // launch factory call, no revival and both process/worker reaped.
-    let health = recovery.worker_mut().unwrap().health();
+    let health = host_worker.health();
     let end = Instant::now() + Duration::from_secs(7);
     loop {
         let state = recovery
@@ -819,6 +824,7 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
             .unwrap();
         assert!(!health.current());
         assert!(recovery.worker_mut().is_err());
+        assert!(host_worker.poll(stamp).is_err());
         if state == RecoveryState::Stopped {
             break;
         }
@@ -831,9 +837,13 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
             .unwrap(),
         RecoveryState::Stopped
     );
+    assert!(host_worker.reap());
+    drop(host_worker);
     drop(recovery);
     drop(Registry::open(&path).unwrap());
-    println!("Service EXE recovery: expired reservation, fresh wire session, authorization stop: PASS");
+    println!(
+        "Service EXE recovery: expired reservation, fresh wire session, authorization stop: PASS"
+    );
     let db = Learning::open(&database).unwrap();
     let id = target.unwrap();
     assert_eq!(

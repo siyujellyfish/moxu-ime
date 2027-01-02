@@ -6,7 +6,7 @@
 use crate::{
     client::Client,
     server::ChildGuard,
-    worker::{retryable, Worker},
+    worker::{retryable, Worker, WorkerMonitor},
 };
 use std::{
     io,
@@ -26,6 +26,7 @@ enum Phase {
 pub struct Supervisor {
     child: ChildGuard,
     worker: Option<Worker>,
+    monitor: Option<WorkerMonitor>,
     endpoint: String,
     connection: u64,
     deadline: Instant,
@@ -63,6 +64,7 @@ impl Supervisor {
         Ok(Self {
             child,
             worker: None,
+            monitor: None,
             endpoint,
             connection,
             deadline,
@@ -70,11 +72,18 @@ impl Supervisor {
         })
     }
 
-    fn fail(&mut self) {
-        self.phase = Phase::Failed;
+    fn revoke_transport(&mut self) {
         if let Some(worker) = &mut self.worker {
             worker.invalidate();
         }
+        if let Some(monitor) = &self.monitor {
+            monitor.invalidate();
+        }
+    }
+
+    fn fail(&mut self) {
+        self.phase = Phase::Failed;
+        self.revoke_transport();
         // Kill only this owned process handle, never an arbitrary PID.
         // ChildGuard reaps on Drop on the supervisor thread.
         let _ = self.child.0.kill();
@@ -93,9 +102,7 @@ impl Supervisor {
                 // Preserve the actual child exit code (notably settings
                 // revocation); only kill after the cleanup deadline.
                 self.phase = Phase::Failed;
-                if let Some(worker) = &mut self.worker {
-                    worker.invalidate();
-                }
+                self.revoke_transport();
             } else {
                 self.fail();
             }
@@ -105,10 +112,16 @@ impl Supervisor {
 
     fn poll_ready_inner(&mut self) -> io::Result<bool> {
         if self.phase == Phase::Ready {
-            let worker = self.worker.as_ref().ok_or_else(invalid)?;
-            if !worker.health().current() {
+            let (current, recoverable) = if let Some(worker) = &self.worker {
+                (worker.health().current(), worker.recoverable_failure())
+            } else if let Some(monitor) = &self.monitor {
+                (monitor.current(), monitor.recoverable_failure())
+            } else {
+                return Err(invalid());
+            };
+            if !current {
                 return Err(io::Error::new(
-                    if worker.recoverable_failure() {
+                    if recoverable {
                         io::ErrorKind::BrokenPipe
                     } else {
                         io::ErrorKind::InvalidData
@@ -156,6 +169,18 @@ impl Supervisor {
         self.worker.as_mut().ok_or_else(invalid)
     }
 
+    /// Move a pristine request endpoint once, retaining the cancellation
+    /// and join owner here. HostQuery can own the endpoint without owning
+    /// a process or waiting for cleanup. This is not an authorization.
+    pub fn take_worker(&mut self) -> io::Result<Worker> {
+        if self.phase != Phase::Ready || self.monitor.is_some() {
+            return Err(invalid());
+        }
+        let worker = self.worker.as_mut().ok_or_else(invalid)?;
+        self.monitor = Some(worker.detach_monitor()?);
+        self.worker.take().ok_or_else(invalid)
+    }
+
     /// Revoke immediately; do not renew the original shutdown deadline.
     pub fn begin_shutdown(&mut self, limit: Duration) -> io::Result<()> {
         if self.phase == Phase::Stopping {
@@ -165,8 +190,8 @@ impl Supervisor {
             return Err(invalid());
         }
         self.deadline = deadline(limit)?;
-        if let Some(worker) = &mut self.worker {
-            worker.invalidate();
+        if self.worker.is_some() || self.monitor.is_some() {
+            self.revoke_transport();
         } else {
             // No client yet: there is no protocol session to close.
             // Failed startup may already have exited.
@@ -191,6 +216,7 @@ impl Supervisor {
     ) -> io::Result<()> {
         if self.phase != Phase::Exited
             || self.worker.is_some()
+            || self.monitor.is_some()
             || connection <= self.connection
             || endpoint == self.endpoint
         {
@@ -219,9 +245,11 @@ impl Supervisor {
             return Err(timeout());
         }
         let worker_done = self.worker.as_mut().is_none_or(Worker::reap);
+        let monitor_done = self.monitor.as_mut().is_none_or(WorkerMonitor::reap);
         let status = self.child.0.try_wait()?;
-        if worker_done && status.is_some() {
+        if worker_done && monitor_done && status.is_some() {
             self.worker = None;
+            self.monitor = None;
             self.phase = Phase::Exited;
             return Ok(status);
         }
@@ -231,9 +259,7 @@ impl Supervisor {
 
 impl Drop for Supervisor {
     fn drop(&mut self) {
-        if let Some(worker) = &mut self.worker {
-            worker.invalidate();
-        }
+        self.revoke_transport();
         // ChildGuard is the existing bounded-fixture cleanup owner; its
         // kill/wait runs on the supervisor thread, not a TSF callback.
     }
@@ -321,6 +347,16 @@ impl Recovery {
             return Err(invalid());
         }
         self.supervisor.worker_mut()
+    }
+
+    /// Transfer the request endpoint once per connection, on the owner
+    /// thread. A bounded channel can move it to the host without transferring
+    /// this process owner. Fresh host policy is still required.
+    pub fn take_worker(&mut self) -> io::Result<Worker> {
+        if self.stopped {
+            return Err(invalid());
+        }
+        self.supervisor.take_worker()
     }
 
     /// Current identity is diagnostic, not authorization.
