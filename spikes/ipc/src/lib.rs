@@ -4,6 +4,8 @@
 #[cfg(windows)]
 #[allow(unsafe_code)]
 pub mod client;
+#[cfg(windows)]
+pub mod dictionary;
 use std::io::{self, Read, Write};
 
 #[cfg(windows)]

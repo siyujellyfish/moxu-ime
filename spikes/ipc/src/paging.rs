@@ -181,11 +181,15 @@ pub fn accept(
     {
         return Err(invalid());
     }
+    decode_rows(b, q.offset, q.limit as usize)
+}
+
+pub(crate) fn decode_rows(mut b: &[u8], offset: u32, limit: usize) -> io::Result<Page> {
     let total = u32le(&mut b)?;
     let count = take(&mut b, 1)?[0] as usize;
-    let remaining = total.saturating_sub(q.offset) as usize;
+    let remaining = total.saturating_sub(offset) as usize;
     if total as usize > MAX_TOTAL
-        || count > q.limit as usize
+        || count > limit
         || count > remaining
         || (remaining > 0 && count == 0)
     {
@@ -213,7 +217,7 @@ pub fn accept(
     {
         return Err(invalid());
     }
-    let end = q.offset + count as u32;
+    let end = offset + count as u32;
     Ok(Page {
         total,
         next_offset: (count != 0 && end < total).then_some(end),

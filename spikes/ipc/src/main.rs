@@ -9,6 +9,7 @@ mod transport {
     };
     use moxu_ipc_spike::{
         client::Client,
+        dictionary::{self, Scope, Ticket},
         nmt_route::{HostTicket, Route},
         nmt_service::Installation,
         nmt_supervisor::State,
@@ -569,9 +570,158 @@ mod transport {
         Ok(())
     }
 
+    // Each process builds its own identical synthetic resources. No
+    // manifest, text, direction or permissions are learned from the peer.
+    fn dictionary_fixture() -> io::Result<(moxu_resources::translation::DictionaryService, Scope)> {
+        use moxu_resources::{
+            compile, sha256,
+            translation::{DictionaryService, VerifiedDictionary},
+            VerifiedResource,
+        };
+        let verified = |text: &str, name: &str| {
+            let (manifest, data) = compile(text.as_bytes(), "1", name, "MIT")?;
+            let encoded = manifest.encode();
+            VerifiedResource::verify(sha256(encoded.as_bytes())?, encoded.as_bytes(), data)
+        };
+        let forward = verified("translation\t詞\tword\t100", "zh-en")?;
+        let mut rows = String::new();
+        for i in 0..17 {
+            rows.push_str(&format!(
+                "translation\tword\t{}{i:02}\t{}\n",
+                "詞".repeat(84),
+                100 - i
+            ));
+        }
+        let reverse = verified(&rows, "en-zh")?;
+        let dictionary = VerifiedDictionary::from_verified(&forward, &reverse)?;
+        let scope = Scope {
+            host: nmt_host(),
+            direction: Direction::EnZh,
+            pins: dictionary.pins(),
+        };
+        Ok((DictionaryService::new(dictionary), scope))
+    }
+
+    #[test]
+    fn dictionary_rejects_foreign_frames_and_revoked_choices() -> AnyResult<()> {
+        let (service, scope) = dictionary_fixture()?;
+        let deadline = Instant::now() + NORMAL;
+        let begin = || Ticket::begin(scope, 1, "word", deadline);
+        let (_, request) = begin()?;
+        let route = || dictionary::Route::new(&service, scope);
+        let reply = route().dispatch(&request, || scope, deadline)?;
+        let mut stale = scope;
+        stale.host.revision += 1;
+        assert!(begin()?.0.accept(&reply, stale).is_err());
+        let mut denied = scope;
+        denied.host.sensitivity = Sensitivity::Unknown;
+        assert!(Ticket::begin(denied, 1, "word", deadline).is_err());
+        let mut calls = [scope, denied].into_iter();
+        let mut revoked = route();
+        assert!(revoked
+            .dispatch(&request, || calls.next().unwrap(), deadline)
+            .is_err());
+        assert!(revoked.dispatch(&request, || scope, deadline).is_err());
+
+        // Change one field of an otherwise valid D1 request: direction,
+        // id, session, revision, generation, resource pin, then offset.
+        for byte in [2, 3, 11, 19, 27, 35, 99] {
+            let (_, mut frame) = begin()?;
+            frame.payload[byte] ^= 1;
+            assert!(route().dispatch(&frame, || scope, deadline).is_err());
+        }
+        let choice = selection::Choice {
+            revision: scope.host.revision,
+            generation: scope.host.generation,
+            page_id: 1,
+            offset: 0,
+            index: 0,
+        };
+        for bad in [
+            selection::Choice {
+                page_id: 2,
+                ..choice
+            },
+            selection::Choice {
+                index: 15,
+                ..choice
+            },
+        ] {
+            assert!(begin()?
+                .0
+                .accept(&reply, scope)?
+                .select(scope, bad)
+                .is_err());
+        }
+        let mut truncated = reply;
+        truncated.payload.pop();
+        assert!(begin()?.0.accept(&truncated, scope).is_err());
+        Ok(())
+    }
+
+    fn dictionary_client(mut client: Client) -> AnyResult<()> {
+        let (_, scope) = dictionary_fixture()?;
+        let mut worker =
+            Worker::spawn_cancellable(scope.host.session, move |frame, deadline, cancel| {
+                client.exchange(frame, deadline, cancel)
+            })?;
+        let deadline = Instant::now() + NORMAL;
+        let mut exchange = |scope: Scope, (ticket, frame): (Ticket, Frame)| {
+            let stamp = WorkerStamp {
+                connection: scope.host.session,
+                revision: scope.host.revision,
+                generation: scope.host.generation,
+            };
+            worker.submit(stamp, frame, deadline)?;
+            loop {
+                if let Some(reply) = worker.poll(stamp)? {
+                    return ticket.accept(&reply, scope);
+                }
+                std::thread::yield_now();
+            }
+        };
+        let page = exchange(scope, Ticket::begin(scope, 1, " WORD ", deadline)?)?;
+        assert_eq!(page.rows().len(), 15);
+        assert_eq!(page.next_offset(), Some(15));
+        let last = exchange(scope, page.advance(scope, 2)?)?;
+        assert_eq!(last.rows().len(), 2);
+        assert!(last.next_offset().is_none());
+        let choice = selection::Choice {
+            revision: scope.host.revision,
+            generation: scope.host.generation,
+            page_id: 2,
+            offset: 15,
+            index: 16,
+        };
+        assert!(last.select(scope, choice)?.ends_with("16"));
+        for (id, key) in [(3, "詞"), (4, "不存在")] {
+            let scope = Scope {
+                host: NmtContext {
+                    revision: id,
+                    ..scope.host
+                },
+                direction: Direction::ZhEn,
+                ..scope
+            };
+            let page = exchange(scope, Ticket::begin(scope, id, key, deadline)?)?;
+            if id == 3 {
+                assert_eq!(page.rows()[0].surface, "word");
+            } else {
+                assert!(page.rows().is_empty() && page.next_offset().is_none());
+            }
+        }
+        worker.invalidate();
+        while !worker.reap() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        Ok(())
+    }
+
     fn worker_client(mode: &str, endpoint: &str, server_pid: u32) -> AnyResult<()> {
         let mut client = Client::open(endpoint, server_pid)?;
         match mode {
+            "client-worker-dictionary" => return dictionary_client(client),
             "client-worker-nmt-zh" => return nmt_client(client, Direction::ZhEn),
             "client-worker-nmt-en" => return nmt_client(client, Direction::EnZh),
             "client-worker" => {
@@ -1085,6 +1235,7 @@ mod transport {
             "client",
             "client-query",
             "client-worker",
+            "client-worker-dictionary",
             "client-worker-cancel",
             "client-worker-timeout",
             "client-page",
@@ -1106,6 +1257,43 @@ mod transport {
             } else {
                 NORMAL
             });
+            if mode == "client-worker-dictionary" {
+                let (service, scope) = dictionary_fixture()?;
+                let revoked = Cell::new(false);
+                for (revision, direction, pages) in [
+                    (2, Direction::EnZh, 2),
+                    (3, Direction::ZhEn, 1),
+                    (4, Direction::ZhEn, 1),
+                ] {
+                    let live = Scope {
+                        host: NmtContext {
+                            revision,
+                            ..scope.host
+                        },
+                        direction,
+                        ..scope
+                    };
+                    let mut route = dictionary::Route::new(&service, live);
+                    for _ in 0..pages {
+                        let request = Frame::read_from(&mut pipe)?;
+                        let response = route.dispatch(
+                            &request,
+                            || Scope {
+                                host: NmtContext {
+                                    revision,
+                                    ..pipe.nmt_snapshot(&revoked)
+                                },
+                                ..live
+                            },
+                            pipe.deadline,
+                        )?;
+                        response.write_to(&mut pipe)?;
+                    }
+                }
+                assert!(child.0.wait()?.success());
+                println!("Pinned dictionary pipe: two directions, bounded pages, exact choice and terminal miss: PASS");
+                continue;
+            }
             if mode == "client-page" {
                 let lex = paging::fixture()?;
                 for id in 1..=51 {
