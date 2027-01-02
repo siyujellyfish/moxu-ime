@@ -780,6 +780,8 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert!(basic.hint_text().contains("↓ 展開"));
+            assert!(basic.hint_text().contains("PgDn"));
+            assert!(!basic.hint_text().contains("PgUp"));
             assert!(!basic.hint_text().contains("選字"));
             let full = ui
                 .model_with_hints(2, token, selecting, key_policy::HintLevel::Full)

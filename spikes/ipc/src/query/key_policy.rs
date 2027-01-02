@@ -264,13 +264,11 @@ impl EffectiveHints {
                 _ => {}
             }
         }
-        if level == HintLevel::Full {
-            if self.previous_page {
-                first.push("PgUp".into());
-            }
-            if self.next_page {
-                first.push("PgDn".into());
-            }
+        if self.previous_page {
+            first.push("PgUp".into());
+        }
+        if self.next_page {
+            first.push("PgDn".into());
         }
         let mut second = Vec::new();
         match self.digits {

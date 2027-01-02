@@ -1935,9 +1935,15 @@ mod probe {
                 eligibility: Eligibility::Allowed,
             };
             let mut service = wire(Session::new(2, generation))?;
+            // Synthetic mixed page for the local digit selection only.
+            let (lexicon, target) = if scenario == 0 {
+                ("pinyin\tming\t命\t100\npinyin\tming\t👩‍⚕️\t90", "👩‍⚕️")
+            } else {
+                ("pinyin\tming\t命\t100", "命")
+            };
             let engine = VersionedEngine::from_lexicon(
                 generation,
-                Lexicon::from_tsv("pinyin\tming\t命\t100").map_err(|_| fail(E_UNEXPECTED))?,
+                Lexicon::from_tsv(lexicon).map_err(|_| fail(E_UNEXPECTED))?,
                 &[],
             );
             let (sent, reports) = mpsc::channel();
@@ -2292,9 +2298,12 @@ mod probe {
             let (view, index) = loop {
                 controller.poll(live)?;
                 if let Some((view, rows)) = controller.visible(live)? {
+                    if scenario == 0 {
+                        assert!(rows.iter().any(|row| row.candidate.surface == "命"));
+                    }
                     let index = rows
                         .iter()
-                        .position(|row| row.candidate.surface == "命")
+                        .position(|row| row.candidate.surface == target)
                         .ok_or_else(|| fail(E_UNEXPECTED))? as u32
                         + view.offset;
                     break (view, index);
@@ -2448,8 +2457,9 @@ mod probe {
                 assert_eq!(reports.try_recv().unwrap(), selection::Outcome::Applied);
                 assert!(reports.try_recv().is_err());
                 let mut expected = before;
-                expected.extend("命".encode_utf16());
+                expected.extend(target.encode_utf16());
                 assert_eq!(data.borrow().text, expected);
+                println!("Mixed candidate digit commit preserves UTF-16 ZWJ and variation selector: PASS");
             }
             gate.invalidate();
             controller.revoke();

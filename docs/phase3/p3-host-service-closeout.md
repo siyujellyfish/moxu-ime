@@ -4,6 +4,8 @@
 
 ## 精確驗證基準
 
+- `fb5b6b0a1ed2375cbfc3ab00d629327614ba5c9639cc89913dce6cd4a330bac8` / [53325370434, job 165143377135](https://github.com/siyujellyfish/moxu-ime/actions/runs/53325370434/job/165143377135) 通過介面分區 T01–T06，基準 `3e9c39a`。安裝檔案集合、COM 路徑與不完整狀態判讀、啟動期間獨立許可撤銷、四個必要 Windows fixture 及離線重現通過。未操作真實註冊。P32-02/03 仍缺可信清單來源、安裝路徑權限保證、持久所有權交易和正式授權接入。嚴格正向編輯仍 PENDING。
+
 - [P32-01 驗證紀錄](p3-host-service-acceptance.md) — `3e9c39a` / [53313098748](https://github.com/siyujellyfish/moxu-ime/actions/runs/53313098748) 完整 Windows Extended 通過，含同編號不同 Worker 拒絕、正確交接、撤銷、回收與 SQLite 回歸。嚴格 HostAttachment 正向編輯仍為 PENDING。
 
 - 9862b731ea090dda9e2945f134eb1c682d0267ec255764f0845f187b1da4380c / [53303241792](https://github.com/siyujellyfish/moxu-ime/actions/runs/53303241792), job 165073596939: full fmt/Clippy/Workspace Debug/Release/docs, selected zones, offline reproducibility, four required Windows fixtures PASS; reconciliation unit test passes Debug/Release. Read-only profile observer compiled, not run against a registered real profile. Strict attachment positive edit explicitly PENDING.

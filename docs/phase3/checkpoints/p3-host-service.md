@@ -236,3 +236,9 @@ Parent a1e5aec records P32-01 success on 3e9c39a / [53313098748](https://github.
 HostAttachment now rechecks thread-safe independent permission during supervisor startup and idle operation. Withdrawal or a failed check retires the launch permit. The synthetic host withdraws permission inside the blocked factory with focus and settings intact, then verifies no revival and clean retirement. The installed TIP remains passive.
 
 P32-02 and P32-03 remain OPEN. No production inventory issuer, ACL guarantee, durable registration ownership transaction or trusted field/host policy provider is supplied by a fixture. No live registration, installer or model changes. The Windows checks cover synthetic files, comparisons and host lifecycle only. External Win11 evidence remains pending.
+
+## P32-04 — UI V1.0 §3 and §5
+
+Verified parent fb5b6b0 / Windows Extended [53325370434](https://github.com/siyujellyfish/moxu-ime/actions/runs/53325370434), cumulative T01–T06 from 3e9c39a. Advance the interface baseline to fb5b6b0.
+
+Basic hints now include only available paging keys, using the same effective routing as Full. Off remains empty. Extend the existing first-page assertion and local physical digit fixture to select a ZWJ sequence with variation selector beside a Chinese candidate and compare the entire UTF-16 document after the TSF edit. The remote SQLite case keeps its original input. No new fixture, key binding, font policy or production corpus. Scoped Windows validation pending. Expanded layout still uses a fixed column budget. Adaptive work-area sizing and the remaining host gates are open.
