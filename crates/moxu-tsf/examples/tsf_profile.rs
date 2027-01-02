@@ -1,7 +1,10 @@
 //! Explicit test-VM profile helper. Never changes the default input method.
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use moxu_tsf::profile_transaction::{register, unregister, Operation, Step};
+    use moxu_tsf::profile_transaction::{
+        reconcile, register, unregister, Observation, Operation, Ownership, ProfileObservation,
+        Step,
+    };
     use windows::Win32::{
         System::Com::{
             CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -9,7 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         UI::TextServices::{
             CLSID_TF_CategoryMgr, CLSID_TF_InputProcessorProfiles, ITfCategoryMgr,
-            ITfInputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD,
+            ITfInputProcessorProfiles, GUID_TFCAT_TIP_KEYBOARD, TF_LANGUAGEPROFILE,
         },
     };
     use windows_core::{IUnknown, GUID};
@@ -36,6 +39,99 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
+    // Status is a bounded, read-only TSF view. No registry or installer
+    // ownership is inferred from enumeration or profile descriptions.
+    const MAX_OBSERVATIONS: usize = 4096;
+
+    unsafe fn observe_guids(
+        enumerator: windows_core::Result<windows::Win32::System::Com::IEnumGUID>,
+        expected: GUID,
+    ) -> Observation {
+        let Ok(enumerator) = enumerator else {
+            return Observation::Unknown;
+        };
+        for _ in 0..MAX_OBSERVATIONS {
+            let mut ids = [GUID::zeroed()];
+            let mut fetched = 0;
+            if enumerator.Next(&mut ids, Some(&mut fetched)).is_err() {
+                return Observation::Unknown;
+            }
+            match fetched {
+                0 => return Observation::Absent,
+                1 if ids[0] == expected => return Observation::Matching,
+                1 => {}
+                _ => return Observation::Unknown,
+            }
+        }
+        Observation::Unknown
+    }
+
+    unsafe fn observe_language(profiles: &ITfInputProcessorProfiles) -> Observation {
+        let Ok(enumerator) = profiles.EnumLanguageProfiles(LANG) else {
+            return Observation::Unknown;
+        };
+        let mut matching = false;
+        for _ in 0..MAX_OBSERVATIONS {
+            let mut rows = [TF_LANGUAGEPROFILE::default()];
+            let mut fetched = 0;
+            if enumerator.Next(&mut rows, &mut fetched).is_err() {
+                return Observation::Unknown;
+            }
+            match fetched {
+                0 => {
+                    return if matching {
+                        Observation::Matching
+                    } else {
+                        Observation::Absent
+                    };
+                }
+                1 => {
+                    let row = rows[0];
+                    if row.clsid == CLSID && row.guidProfile == PROFILE {
+                        if matching || row.langid != LANG || row.catid != GUID_TFCAT_TIP_KEYBOARD {
+                            return Observation::Conflicting;
+                        }
+                        matching = true;
+                    }
+                }
+                _ => return Observation::Unknown,
+            }
+        }
+        Observation::Unknown
+    }
+
+    unsafe fn status(profiles: &ITfInputProcessorProfiles, categories: &ITfCategoryMgr) {
+        let service = observe_guids(profiles.EnumInputProcessorInfo(), CLSID);
+        let language_profile = observe_language(profiles);
+        let keyboard_category = observe_guids(
+            categories.EnumCategoriesInItem(&CLSID),
+            GUID_TFCAT_TIP_KEYBOARD,
+        );
+        // Do not infer absence of enablement metadata from a missing profile.
+        let enabled = if language_profile == Observation::Matching {
+            match profiles.IsEnabledLanguageProfile(&CLSID, LANG, &PROFILE) {
+                Ok(value) if value.as_bool() => Observation::Matching,
+                Ok(_) => Observation::Absent,
+                Err(_) => Observation::Unknown,
+            }
+        } else {
+            Observation::Unknown
+        };
+        let observation = ProfileObservation {
+            service,
+            language_profile,
+            keyboard_category,
+            enabled,
+        };
+        println!("TSF observation: {observation:?}");
+        println!("ownership: Unproven (no installation inventory)");
+        println!(
+            "reconciliation: {:?}",
+            reconcile(observation, Ownership::Unproven)
+        );
+        println!("read-only diagnostic; not proof of COM registry absence or ownership");
+    }
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = args.first().map(String::as_str).unwrap_or("status");
     unsafe {
@@ -51,19 +147,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None::<&IUnknown>,
             CLSCTX_INPROC_SERVER,
         )?;
-        let exists = present(&profiles)?;
         match cmd {
-            "status" => {
-                println!("service present: {exists}");
-                if exists {
-                    let desc = profiles.GetLanguageProfileDescription(&CLSID, LANG, &PROFILE)?;
-                    let enabled = profiles.IsEnabledLanguageProfile(&CLSID, LANG, &PROFILE)?;
-                    println!("profile: {desc}; enabled: {}", enabled.as_bool());
-                }
-            }
+            "status" => status(&profiles, &categories),
             "register" | "unregister"
                 if args.get(1).map(String::as_str) == Some("--disposable-vm") =>
             {
+                let exists = present(&profiles)?;
                 if cmd == "register" {
                     if exists {
                         return Err("refusing to overwrite an existing TSF service".into());

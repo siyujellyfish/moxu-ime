@@ -182,6 +182,13 @@ mod tests {
         assert_eq!(reconcile(empty, Unproven), Reconciliation::Absent);
         assert_eq!(reconcile(complete, Confirmed), OwnedComplete);
         assert_eq!(reconcile(complete, Unproven), Uncertain);
+        // Even if no TSF service is enumerated, unobserved enablement
+        // metadata must not be classified as complete absence.
+        let unobserved_enablement = ProfileObservation {
+            enabled: Unknown,
+            ..empty
+        };
+        assert_eq!(reconcile(unobserved_enablement, Unproven), Uncertain);
         for (i, observation) in [Absent, Matching, Conflicting, Unknown]
             .into_iter()
             .cycle()
