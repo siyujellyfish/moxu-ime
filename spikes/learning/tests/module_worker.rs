@@ -673,7 +673,6 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
             ..scope.stamp
         },
         presentation: 1,
-        ..scope
     };
     let fresh_stamp = WorkerStamp {
         connection: 2,
@@ -879,6 +878,9 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         std::thread::sleep(Duration::from_millis(10));
     };
     assert_eq!(worker.connection(), 4);
+    let stop = runtime.stop_handle().unwrap();
+    assert_eq!(stop.connection(), 4);
+    assert!(stop.current());
     let stamp = WorkerStamp {
         connection: 4,
         ..stamp
@@ -904,8 +906,12 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
         std::thread::sleep(Duration::from_millis(1));
     }
     let health = worker.health();
-    runtime.stop();
+    // A separate revocation-only owner can stop the exact handoff
+    // without taking the runtime or joining the supervisor.
+    stop.stop();
+    assert!(!stop.current());
     assert!(!health.current());
+    assert!(runtime.stop_handle().is_none());
     assert!(runtime.try_take_worker().is_err());
     assert!(worker.poll(stamp).is_err());
     let end = Instant::now() + Duration::from_secs(7);

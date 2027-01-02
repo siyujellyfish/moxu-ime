@@ -1,8 +1,9 @@
 //! Apartment-local invalidation gate. Does not authorize input or own a document.
 //! All transition sources must invalidate before publishing a new selection.
 use crate::host_controller::Revoker;
+use moxu_ipc_spike::supervisor::RuntimeStop;
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     rc::{Rc, Weak},
 };
 use windows::Win32::{
@@ -26,6 +27,7 @@ struct Epoch {
     closed: Cell<bool>,
     active: Cell<Option<SessionStamp>>,
     host: Cell<Option<Revoker>>,
+    runtime: RefCell<Option<RuntimeStop>>,
 }
 
 impl Epoch {
@@ -33,6 +35,10 @@ impl Epoch {
         self.active.set(None);
         if let Some(host) = self.host.take() {
             host.revoke();
+        }
+        let runtime = self.runtime.borrow_mut().take();
+        if let Some(runtime) = runtime {
+            runtime.stop();
         }
     }
 }
@@ -67,6 +73,7 @@ impl Default for SessionGate {
             closed: Cell::new(false),
             active: Cell::new(None),
             host: Cell::new(None),
+            runtime: RefCell::new(None),
         }))
     }
 }
@@ -80,7 +87,7 @@ impl SessionGate {
     /// new epoch. Overflow fails permanently closed rather than wrapping.
     /// Call only after independent privacy and host eligibility checks.
     pub fn publish(&self, stamp: SessionStamp) -> Option<Lease> {
-        self.publish_inner(stamp, None)
+        self.publish_inner(stamp, None, None)
     }
 
     /// Bind an independently authorized host owner to this epoch.
@@ -88,27 +95,55 @@ impl SessionGate {
     /// This never grants privacy, focus or settings permission and never
     /// revives a retired controller. Use a fresh owner for a new epoch.
     pub fn publish_host(&self, stamp: SessionStamp, host: Revoker) -> Option<Lease> {
-        self.publish_inner(stamp, Some(host))
+        self.publish_inner(stamp, Some(host), None)
     }
 
-    fn publish_inner(&self, stamp: SessionStamp, host: Option<Revoker>) -> Option<Lease> {
+    /// Bind the exact independently authorized runtime handoff to the
+    /// apartment epoch. Focus events and activation close retire both
+    /// owners before COM teardown. No launch, wait or process handle
+    /// crosses into this gate. The external owner must reap the runtime.
+    /// A replacement requires fresh authority and a fresh runtime lifetime.
+    pub fn publish_runtime(
+        &self,
+        stamp: SessionStamp,
+        host: Revoker,
+        runtime: RuntimeStop,
+    ) -> Option<Lease> {
+        self.publish_inner(stamp, Some(host), Some(runtime))
+    }
+
+    fn publish_inner(
+        &self,
+        stamp: SessionStamp,
+        host: Option<Revoker>,
+        runtime: Option<RuntimeStop>,
+    ) -> Option<Lease> {
         self.invalidate();
-        if self.0.closed.get() {
-            if let Some(host) = host {
-                host.revoke();
+        let serial = self.0.serial.get().checked_add(1);
+        let admitted = !self.0.closed.get()
+            && stamp.connection != 0
+            && stamp.revision != 0
+            && stamp.generation != 0
+            && host.as_ref().is_none_or(Revoker::current)
+            && runtime.as_ref().is_none_or(|runtime| {
+                runtime.connection() == stamp.connection && runtime.current()
+            });
+        let serial = match serial {
+            Some(serial) if admitted => serial,
+            _ => {
+                if let Some(host) = host {
+                    host.revoke();
+                }
+                if let Some(runtime) = runtime {
+                    runtime.stop();
+                }
+                return None;
             }
-            return None;
-        }
-        if host.as_ref().is_some_and(|host| !host.current()) {
-            return None;
-        }
-        let serial = self.0.serial.get().checked_add(1)?;
-        if stamp.connection == 0 || stamp.revision == 0 || stamp.generation == 0 {
-            return None;
-        }
+        };
         self.0.serial.set(serial);
         self.0.active.set(Some(stamp));
         self.0.host.set(host);
+        *self.0.runtime.borrow_mut() = runtime;
         Some(Lease {
             epoch: Rc::downgrade(&self.0),
             serial,
@@ -254,6 +289,11 @@ impl Lease {
             !epoch.closed.get()
                 && epoch.serial.get() == self.serial
                 && epoch.active.get() == Some(self.stamp)
+                && epoch
+                    .runtime
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(RuntimeStop::current)
         })
     }
 

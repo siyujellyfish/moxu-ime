@@ -528,6 +528,31 @@ impl RuntimeSignal {
     }
 }
 
+/// Revocation-only snapshot for one handed-out connection. It can stop
+/// the entire runtime lifetime but cannot move a Worker or grant authority.
+/// The original RuntimeHandle must still be retained and reaped.
+#[derive(Clone)]
+pub struct RuntimeStop {
+    signal: Arc<RuntimeSignal>,
+    connection: u64,
+    health: Health,
+}
+
+impl RuntimeStop {
+    pub fn connection(&self) -> u64 {
+        self.connection
+    }
+
+    pub fn current(&self) -> bool {
+        self.signal.allowed() && self.health.current()
+    }
+
+    pub fn stop(&self) {
+        self.signal.stop.store(true, Ordering::Release);
+        self.health.retire();
+    }
+}
+
 /// Apartment-facing mailbox. It holds no process, COM or input data.
 /// Creation belongs to setup, not a key/edit callback. Poll, stop and
 /// Drop never wait for service I/O, process exit or a running thread.
@@ -613,6 +638,20 @@ impl RuntimeHandle {
         self.last_id = worker.connection();
         self.current = Some(health);
         Ok(Some(worker))
+    }
+
+    /// Issue a revocation-only snapshot of the exact current handoff.
+    /// A later handoff cannot revive this snapshot.
+    pub fn stop_handle(&self) -> Option<RuntimeStop> {
+        let health = self.current.as_ref()?;
+        if !health.current() || !self.signal.allowed() {
+            return None;
+        }
+        Some(RuntimeStop {
+            signal: self.signal.clone(),
+            connection: self.last_id,
+            health: health.clone(),
+        })
     }
 
     /// Sticky stop. Immediately retire the endpoint already handed out;
@@ -719,6 +758,7 @@ mod tests {
             thread::yield_now();
         }
         assert_eq!(runtime.state(), RuntimeState::Stopped);
+        assert!(runtime.stop_handle().is_none());
         runtime.stop();
         assert!(runtime.try_take_worker().is_err());
     }
