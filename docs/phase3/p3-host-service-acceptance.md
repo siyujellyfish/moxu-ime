@@ -38,3 +38,7 @@ Main at review: `f98c4aa9f4ebda761f0131c2e95378af6ebae156c31b8418f489fc11694b626
 ## Subsequent verified checkpoint (2027-01-02)
 
 Exact c62c0f9 / [53293367102](https://github.com/siyujellyfish/moxu-ime/actions/runs/53293367102), job 165042612252, passed selected Windows fmt/Clippy/Debug and all four required fixtures. The startup focus-revocation test passed; formatting and startup regression are no longer outstanding on that exact head. The interface baseline is advanced to c62c0f9. Strict positive attachment still explicitly PENDING. Identity binding and production authorization/registration/integration remain open. New diagnostic HOST_CANDIDATE_TIMING in the existing synthetic thread/pipe fixture records last key callback through first HWND presentation; no percentile, physical input or compositor claim. Results pending on the new commit. Existing full PR and P5 gates unchanged.
+
+## Subsequent timing and profile transaction checkpoint (2027-01-02)
+
+Exact c2dcd89 / [53294143915](https://github.com/siyujellyfish/moxu-ime/actions/runs/53294143915) passed selected Windows tests and fixtures. Four synthetic last-key-to-first-HWND samples: thread 33.759/6.465 ms, pipe 20.832/19.008 ms. First HWND stage dominates; no percentile or product performance pass. Baseline advances to c2dcd89. New disposable profile transaction ordering and rollback tests are staged, not a real registration success. Production ownership, standalone removal reconciliation, exact transport binding and actual host enablement still outstanding. P5 external remains pending.

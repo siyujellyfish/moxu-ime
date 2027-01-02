@@ -1,6 +1,7 @@
 //! Explicit test-VM profile helper. Never changes the default input method.
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    use moxu_tsf::profile_transaction::{register, Operation, Step};
     use windows::Win32::{
         System::Com::{
             CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -67,25 +68,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if exists {
                         return Err("refusing to overwrite an existing TSF service".into());
                     }
-                    profiles.Register(&CLSID)?;
                     let desc: Vec<u16> = "MoXu TSF prototype".encode_utf16().collect();
-                    let result = (|| -> windows_core::Result<()> {
-                        profiles.AddLanguageProfile(&CLSID, LANG, &PROFILE, &desc, &[], 0)?;
-                        categories.RegisterCategory(&CLSID, &GUID_TFCAT_TIP_KEYBOARD, &CLSID)?;
-                        profiles.EnableLanguageProfile(&CLSID, LANG, &PROFILE, true)?;
-                        Ok(())
-                    })();
-                    if let Err(err) = result {
-                        for cleanup in [
-                            categories.UnregisterCategory(&CLSID, &GUID_TFCAT_TIP_KEYBOARD, &CLSID),
-                            profiles.RemoveLanguageProfile(&CLSID, LANG, &PROFILE),
-                            profiles.Unregister(&CLSID),
-                        ] {
-                            if let Err(cleanup_err) = cleanup {
-                                eprintln!("rollback: {cleanup_err}");
-                            }
+                    let result = register(|operation, step| match (operation, step) {
+                        (Operation::Apply, Step::Service) => profiles.Register(&CLSID),
+                        (Operation::Apply, Step::LanguageProfile) => {
+                            profiles.AddLanguageProfile(&CLSID, LANG, &PROFILE, &desc, &[], 0)
                         }
-                        return Err(err.into());
+                        (Operation::Apply, Step::KeyboardCategory) => {
+                            categories.RegisterCategory(&CLSID, &GUID_TFCAT_TIP_KEYBOARD, &CLSID)
+                        }
+                        (Operation::Apply, Step::Enabled) => {
+                            profiles.EnableLanguageProfile(&CLSID, LANG, &PROFILE, true)
+                        }
+                        (Operation::Undo, Step::Service) => profiles.Unregister(&CLSID),
+                        (Operation::Undo, Step::LanguageProfile) => {
+                            profiles.RemoveLanguageProfile(&CLSID, LANG, &PROFILE)
+                        }
+                        (Operation::Undo, Step::KeyboardCategory) => {
+                            categories.UnregisterCategory(&CLSID, &GUID_TFCAT_TIP_KEYBOARD, &CLSID)
+                        }
+                        (Operation::Undo, Step::Enabled) => {
+                            profiles.EnableLanguageProfile(&CLSID, LANG, &PROFILE, false)
+                        }
+                    });
+                    if let Err(failure) = result {
+                        eprintln!(
+                            "registration uncertain at {:?}; unresolved confirmed steps: {:?}",
+                            failure.uncertain, failure.remaining
+                        );
+                        if let Some((step, err)) = failure.cleanup_error {
+                            eprintln!("rollback stopped at {step:?}: {err}");
+                        }
+                        eprintln!("verify state separately; restore disposable VM if uncertain");
+                        return Err(failure.cause.into());
                     }
                     println!("profile registered; verify in a separate process");
                 } else if exists {
