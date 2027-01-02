@@ -144,10 +144,7 @@ impl Supervisor {
         if self.phase == Phase::Stopping {
             return Ok(());
         }
-        if !matches!(
-            self.phase,
-            Phase::Starting | Phase::Ready | Phase::Failed
-        ) {
+        if !matches!(self.phase, Phase::Starting | Phase::Ready | Phase::Failed) {
             return Err(invalid());
         }
         self.deadline = deadline(limit)?;
@@ -222,5 +219,259 @@ impl Drop for Supervisor {
         }
         // ChildGuard is the existing bounded-fixture cleanup owner; its
         // kill/wait runs on the supervisor thread, not a TSF callback.
+    }
+}
+
+// A recovery owner has a lifetime budget, not a budget reset by Ready.
+// A process that repeatedly reaches Ready and crashes still exhausts it.
+const MAX_RESTARTS: u8 = 3;
+const LIFECYCLE_LIMIT: Duration = Duration::from_secs(5);
+
+struct RetryBudget {
+    last_id: u64,
+    attempts: u8,
+    not_before: Instant,
+}
+
+impl RetryBudget {
+    fn new(last_id: u64, now: Instant) -> Self {
+        Self {
+            last_id,
+            attempts: 0,
+            not_before: now + Duration::from_millis(100),
+        }
+    }
+
+    fn next_id(&self) -> Option<u64> {
+        if self.attempts >= MAX_RESTARTS {
+            return None;
+        }
+        self.last_id.checked_add(1)
+    }
+
+    fn issue(&mut self, now: Instant) -> Option<u64> {
+        if now < self.not_before {
+            return None;
+        }
+        let id = self.next_id()?;
+        self.last_id = id;
+        self.attempts += 1;
+        Some(id)
+    }
+
+    fn defer(&mut self, now: Instant) {
+        self.not_before = now + Duration::from_millis(100u64 << self.attempts);
+    }
+}
+
+fn retryable(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::BrokenPipe
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::TimedOut
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryState {
+    Starting,
+    Ready,
+    Retiring,
+    Backoff,
+    Stopped,
+}
+
+/// Drive on a dedicated supervisor thread. No background restart loop,
+/// document data or automatic permission: every tick needs independent
+/// authorization, including the exact next connection identity. A denial
+/// is sticky for this owner; a new authorized lifetime needs a new owner.
+pub struct Recovery {
+    supervisor: Supervisor,
+    budget: RetryBudget,
+    endpoints: Vec<String>,
+    stopped: bool,
+    cleanup_failed: bool,
+}
+
+impl Recovery {
+    pub fn new(supervisor: Supervisor) -> Self {
+        let budget = RetryBudget::new(supervisor.connection, Instant::now());
+        let endpoints = vec![supervisor.endpoint.clone()];
+        Self {
+            supervisor,
+            budget,
+            endpoints,
+            stopped: false,
+            cleanup_failed: false,
+        }
+    }
+
+    /// Caller must check live host policy independently before every request.
+    pub fn worker_mut(&mut self) -> io::Result<&mut Worker> {
+        if self.stopped {
+            return Err(invalid());
+        }
+        self.supervisor.worker_mut()
+    }
+
+    /// Irreversible stop, with immediate worker invalidation. Poll until
+    /// Stopped to collect the process; do not use Drop on a TSF callback.
+    pub fn stop(&mut self) -> io::Result<()> {
+        self.stopped = true;
+        if self.cleanup_failed {
+            return Err(invalid());
+        }
+        if !matches!(self.supervisor.phase, Phase::Exited | Phase::Stopping) {
+            let result = self.supervisor.begin_shutdown(LIFECYCLE_LIMIT);
+            if result.is_err() {
+                self.cleanup_failed = true;
+                self.supervisor.fail();
+            }
+            result?;
+        }
+        Ok(())
+    }
+
+    /// At most one lifecycle transition or launch per call; never sleeps.
+    /// The launch factory must use trusted paths and put the supplied ID
+    /// into the service's independent lease. It never receives old input.
+    pub fn poll(
+        &mut self,
+        mut authorized: impl FnMut(u64) -> bool,
+        mut launch: impl FnMut(u64) -> io::Result<(Command, String)>,
+    ) -> io::Result<RecoveryState> {
+        if self.cleanup_failed {
+            return Err(invalid());
+        }
+        if !self.stopped {
+            let id = if self.supervisor.phase == Phase::Exited {
+                self.budget.next_id()
+            } else {
+                Some(self.supervisor.connection)
+            };
+            if !id.is_some_and(&mut authorized) {
+                self.stop()?;
+            }
+        }
+        match self.supervisor.phase {
+            Phase::Starting | Phase::Ready => match self.supervisor.poll_ready() {
+                Ok(true) => Ok(RecoveryState::Ready),
+                Ok(false) => Ok(RecoveryState::Starting),
+                Err(error) => {
+                    self.stopped |= !retryable(&error);
+                    if let Err(error) = self.supervisor.begin_shutdown(LIFECYCLE_LIMIT) {
+                        self.stopped = true;
+                        self.cleanup_failed = true;
+                        self.supervisor.fail();
+                        return Err(error);
+                    }
+                    Ok(RecoveryState::Retiring)
+                }
+            },
+            Phase::Failed => {
+                self.stop()?;
+                Ok(RecoveryState::Retiring)
+            }
+            Phase::Stopping => match self.supervisor.poll_shutdown() {
+                Ok(Some(status)) => {
+                    // The service explicitly observed a revoked settings
+                    // binding. Do not restart merely because a pipe closed.
+                    self.stopped |= status.code() == Some(2);
+                    self.budget.defer(Instant::now());
+                    Ok(if self.stopped {
+                        RecoveryState::Stopped
+                    } else {
+                        RecoveryState::Backoff
+                    })
+                }
+                Ok(None) => Ok(RecoveryState::Retiring),
+                Err(error) => {
+                    self.stopped = true;
+                    self.cleanup_failed = true;
+                    Err(error)
+                }
+            },
+            Phase::Exited => {
+                if self.stopped {
+                    return Ok(RecoveryState::Stopped);
+                }
+                let Some(id) = self.budget.issue(Instant::now()) else {
+                    return Ok(RecoveryState::Backoff);
+                };
+                let (mut command, endpoint) = match launch(id) {
+                    Ok(spec) => spec,
+                    Err(error) => {
+                        self.stopped = true;
+                        return Err(error);
+                    }
+                };
+                if self.endpoints.contains(&endpoint) {
+                    self.stopped = true;
+                    return Err(invalid());
+                }
+                // The factory could have taken time; recheck before spawn.
+                if !authorized(id) {
+                    self.stopped = true;
+                    return Ok(RecoveryState::Stopped);
+                }
+                self.endpoints.push(endpoint.clone());
+                match self
+                    .supervisor
+                    .restart(&mut command, endpoint, id, LIFECYCLE_LIMIT)
+                {
+                    Ok(()) => Ok(RecoveryState::Starting),
+                    Err(error) if retryable(&error) => {
+                        self.budget.defer(Instant::now());
+                        Ok(RecoveryState::Backoff)
+                    }
+                    Err(error) => {
+                        self.stopped = true;
+                        Err(error)
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_budget_is_bounded_and_ids_are_never_reissued() {
+        let now = Instant::now();
+        let mut budget = RetryBudget::new(10, now);
+        assert_eq!(budget.issue(now), None);
+        let first = now + Duration::from_millis(100);
+        assert_eq!(budget.issue(first), Some(11));
+        budget.defer(first);
+        assert_eq!(budget.issue(first + Duration::from_millis(199)), None);
+        let second = first + Duration::from_millis(200);
+        assert_eq!(budget.issue(second), Some(12));
+        budget.defer(second);
+        assert_eq!(budget.issue(second + Duration::from_millis(399)), None);
+        let third = second + Duration::from_millis(400);
+        assert_eq!(budget.issue(third), Some(13));
+        budget.defer(third);
+        assert_eq!(budget.next_id(), None);
+        assert_eq!(budget.issue(third + Duration::from_secs(60)), None);
+        assert_eq!(RetryBudget::new(u64::MAX, now).next_id(), None);
+    }
+
+    #[test]
+    fn authorization_and_protocol_failures_are_not_retryable() {
+        for kind in [
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::InvalidInput,
+            io::ErrorKind::NotFound,
+        ] {
+            assert!(!retryable(&io::Error::from(kind)));
+        }
+        assert!(retryable(&io::Error::from(io::ErrorKind::BrokenPipe)));
+        assert!(retryable(&io::Error::from(io::ErrorKind::TimedOut)));
     }
 }

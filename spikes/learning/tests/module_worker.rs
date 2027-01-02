@@ -451,7 +451,11 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
 
     // The same child-process fixture now consumes the reusable supervisor,
     // rather than duplicating launch, readiness, cancellation and reaping.
-    use moxu_ipc_spike::{supervisor::Supervisor, worker::Stamp as WorkerStamp, Frame};
+    use moxu_ipc_spike::{
+        supervisor::{Recovery, RecoveryState, Supervisor},
+        worker::Stamp as WorkerStamp,
+        Frame,
+    };
     use std::{
         process::Command,
         time::{Duration, Instant},
@@ -740,7 +744,19 @@ fn confirmed_module_rows_promote_and_symbols_keep_identity() {
     };
     assert!(status.success());
     assert!(restarted.poll_shutdown().is_err());
-    drop(restarted);
+    // A retired service can be recovered only with fresh independent
+    // authorization, and a denied recovery must never invoke the factory.
+    let mut recovery = Recovery::new(restarted);
+    assert_eq!(
+        recovery.poll(|_| false, |_| panic!("denied launch")).unwrap(),
+        RecoveryState::Stopped
+    );
+    assert_eq!(
+        recovery.poll(|_| true, |_| panic!("revived owner")).unwrap(),
+        RecoveryState::Stopped
+    );
+    assert!(recovery.worker_mut().is_err());
+    drop(recovery);
     drop(Registry::open(&path).unwrap());
     println!("Service EXE restart: fresh worker, stale stamp rejected, pending reservation discarded: PASS");
     let db = Learning::open(&database).unwrap();
