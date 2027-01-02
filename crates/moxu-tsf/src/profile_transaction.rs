@@ -90,9 +90,151 @@ pub fn unregister<E>(mut undo: impl FnMut(Step) -> Result<(), E>) -> Result<(), 
     Ok(())
 }
 
+/// Independent observation of one expected profile component.
+/// A failed query is Unknown, never Absent. Matching metadata alone
+/// does not establish that the installation owns the component.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Observation {
+    Absent,
+    Matching,
+    Conflicting,
+    Unknown,
+}
+
+/// Supplied by a separate trusted installation inventory, not by the
+/// profile description, a CLI flag, or the success of a prior mutation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ownership {
+    Confirmed,
+    Unproven,
+    Conflicting,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProfileObservation {
+    pub service: Observation,
+    pub language_profile: Observation,
+    pub keyboard_category: Observation,
+    pub enabled: Observation,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reconciliation {
+    Absent,
+    OwnedComplete,
+    OwnedIncomplete,
+    Conflict,
+    Uncertain,
+}
+
+/// Read-only classification for a reconciliation report. No returned
+/// value authorizes an apply, removal, retry or active TIP. Observations
+/// must come from an independent complete inspection of the same
+/// installation; production observation/ownership providers are separate.
+pub fn reconcile(profile: ProfileObservation, ownership: Ownership) -> Reconciliation {
+    let steps = [
+        profile.service,
+        profile.language_profile,
+        profile.keyboard_category,
+        profile.enabled,
+    ];
+    if ownership == Ownership::Conflicting || steps.contains(&Observation::Conflicting) {
+        return Reconciliation::Conflict;
+    }
+    if steps.contains(&Observation::Unknown) {
+        return Reconciliation::Uncertain;
+    }
+    if steps.iter().all(|step| *step == Observation::Absent) {
+        return Reconciliation::Absent;
+    }
+    if ownership != Ownership::Confirmed {
+        return Reconciliation::Uncertain;
+    }
+    if steps.iter().all(|step| *step == Observation::Matching) {
+        Reconciliation::OwnedComplete
+    } else {
+        Reconciliation::OwnedIncomplete
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconciliation_never_conflates_partial_or_unknown_with_absence() {
+        use Observation::{Absent, Conflicting, Matching, Unknown};
+        use Ownership::{Confirmed, Unproven};
+        use Reconciliation::{Conflict, OwnedComplete, OwnedIncomplete, Uncertain};
+
+        let empty = ProfileObservation {
+            service: Absent,
+            language_profile: Absent,
+            keyboard_category: Absent,
+            enabled: Absent,
+        };
+        let complete = ProfileObservation {
+            service: Matching,
+            language_profile: Matching,
+            keyboard_category: Matching,
+            enabled: Matching,
+        };
+        assert_eq!(reconcile(empty, Unproven), Reconciliation::Absent);
+        assert_eq!(reconcile(complete, Confirmed), OwnedComplete);
+        assert_eq!(reconcile(complete, Unproven), Uncertain);
+        for (i, observation) in [Absent, Matching, Conflicting, Unknown]
+            .into_iter()
+            .cycle()
+            .take(16)
+            .enumerate()
+        {
+            // Exercise each state at each component while the others match.
+            let mut steps = [Matching; 4];
+            steps[i / 4] = observation;
+            let profile = ProfileObservation {
+                service: steps[0],
+                language_profile: steps[1],
+                keyboard_category: steps[2],
+                enabled: steps[3],
+            };
+            let expected = match observation {
+                Absent => OwnedIncomplete,
+                Matching => OwnedComplete,
+                Conflicting => Conflict,
+                Unknown => Uncertain,
+            };
+            assert_eq!(reconcile(profile, Confirmed), expected);
+            assert_eq!(
+                reconcile(profile, Unproven),
+                if observation == Conflicting {
+                    Conflict
+                } else {
+                    Uncertain
+                }
+            );
+        }
+        assert_eq!(
+            reconcile(
+                ProfileObservation {
+                    enabled: Unknown,
+                    ..empty
+                },
+                Confirmed
+            ),
+            Uncertain
+        );
+        assert_eq!(
+            reconcile(
+                ProfileObservation {
+                    keyboard_category: Matching,
+                    ..empty
+                },
+                Confirmed
+            ),
+            OwnedIncomplete
+        );
+        assert_eq!(reconcile(empty, Ownership::Conflicting), Conflict);
+    }
 
     #[test]
     fn removal_is_reverse_order_and_stops_at_every_failure() {
