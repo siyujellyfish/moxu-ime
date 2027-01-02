@@ -557,7 +557,10 @@ mod tests {
             (path, sha256(manifest.as_bytes()).unwrap())
         };
         let (forward, zh_pin) = stage("zh-en", "translation\t測試\ttest\t100");
-        let (reverse, en_pin) = stage("en-zh", "translation\ttest\t測試\t100");
+        let (reverse, en_pin) = stage(
+            "en-zh",
+            "translation\ttest\t測試\t100\ntranslation\ttest\t檢驗\t90",
+        );
         assert!(VerifiedDictionary::load(&forward, zh_pin, &reverse, zh_pin).is_err());
         assert!(VerifiedDictionary::load(&forward, [0; 32], &reverse, en_pin).is_err());
         let dictionary = VerifiedDictionary::load(&forward, zh_pin, &reverse, en_pin).unwrap();
@@ -570,8 +573,23 @@ mod tests {
                 .surface,
             "測試"
         );
+        let mut query = dictionary
+            .dictionary()
+            .query(Direction::EnZh, "TEST")
+            .unwrap();
+        let first = query.next_page(1).unwrap().unwrap();
+        assert_eq!(first.total, 2);
+        assert_eq!(first.entries[0].surface, "測試");
+        assert_eq!(first.next_offset, Some(1));
         std::fs::write(reverse.join("lexicon.mxf"), b"bad").unwrap();
         assert!(VerifiedDictionary::load(&forward, zh_pin, &reverse, en_pin).is_err());
+        // The retained immutable resource, not a newly read file, supplies
+        // the next page even when a replacement resource fails verification.
+        let last = query.next_page(1).unwrap().unwrap();
+        assert_eq!(last.total, 2);
+        assert_eq!(last.entries[0].surface, "檢驗");
+        assert!(last.next_offset.is_none());
+        assert!(query.next_page(1).unwrap().is_none());
         assert_eq!(
             dictionary
                 .dictionary()

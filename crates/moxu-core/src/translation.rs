@@ -53,6 +53,33 @@ pub struct Dictionary {
     en_zh: Arc<Lexicon>,
 }
 
+/// A local query cursor borrows the exact immutable directional lexicon.
+/// It cannot be redirected to another dictionary, direction or key.
+/// This is not host consent or a wire continuation token.
+pub struct DictionaryQuery<'a> {
+    lexicon: &'a Lexicon,
+    key: String,
+    next: Option<usize>,
+}
+
+impl<'a> DictionaryQuery<'a> {
+    /// A miss is returned once as a zero-total page. Exhaustion then
+    /// returns None. Invalid limits do not advance the cursor.
+    pub fn next_page(&mut self, limit: usize) -> Result<Option<Page<'a>>, InvalidQuery> {
+        if !(1..=MAX_RESULTS).contains(&limit) {
+            return Err(InvalidQuery);
+        }
+        let Some(offset) = self.next else {
+            return Ok(None);
+        };
+        let page = self
+            .lexicon
+            .lookup_page(Mode::Translation, &self.key, offset, limit);
+        self.next = page.next_offset;
+        Ok(Some(page))
+    }
+}
+
 impl Dictionary {
     /// Called at worker startup, never in a TSF key callback. Reject mixed
     /// resource modes, empty dictionaries and noncanonical source keys.
@@ -84,6 +111,25 @@ impl Dictionary {
         limit: usize,
     ) -> Result<Vec<&Entry>, InvalidQuery> {
         Ok(self.lookup_page(direction, text, 0, limit)?.entries)
+    }
+
+    /// Start a local sequential query. Normalize once, bind the exact
+    /// resource for the lifetime of the cursor and never replay a page.
+    pub fn query(
+        &self,
+        direction: Direction,
+        text: &str,
+    ) -> Result<DictionaryQuery<'_>, InvalidQuery> {
+        let key = normalize(direction, text)?;
+        let lexicon = match direction {
+            Direction::ZhEn => &self.zh_en,
+            Direction::EnZh => &self.en_zh,
+        };
+        Ok(DictionaryQuery {
+            lexicon,
+            key,
+            next: Some(0),
+        })
     }
 
     /// Stable exact-key pages from the same immutable directional resource.
@@ -165,5 +211,25 @@ mod tests {
         assert!(dictionary
             .lookup_page(Direction::EnZh, "word\n", 0, 16)
             .is_err());
+
+        let mut cursor = dictionary.query(Direction::EnZh, " WORD ").unwrap();
+        let mut other = dictionary.query(Direction::ZhEn, "詞").unwrap();
+        assert!(cursor.next_page(0).is_err());
+        let first = cursor.next_page(16).unwrap().unwrap();
+        assert_eq!(first.entries, entries[..16]);
+        assert_eq!(
+            other.next_page(1).unwrap().unwrap().entries[0].surface,
+            "word"
+        );
+        assert!(other.next_page(1).unwrap().is_none());
+        assert!(cursor.next_page(17).is_err());
+        let second = cursor.next_page(16).unwrap().unwrap();
+        assert_eq!(second.entries, entries[16..32]);
+        let last = cursor.next_page(16).unwrap().unwrap();
+        assert_eq!(last.entries, entries[32..]);
+        assert!(cursor.next_page(16).unwrap().is_none());
+        let mut miss = dictionary.query(Direction::ZhEn, "word").unwrap();
+        assert_eq!(miss.next_page(16).unwrap().unwrap().total, 0);
+        assert!(miss.next_page(16).unwrap().is_none());
     }
 }
