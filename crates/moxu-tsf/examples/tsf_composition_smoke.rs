@@ -2007,11 +2007,14 @@ mod probe {
             assert!(driver.visible()?.is_none());
             // Actual current Windows layout decoding, no keyboard injection
             // or layout switching. Require the known CI fixture input.
+            let mut final_key_start = Instant::now();
+            let mut final_key_done = final_key_start;
             for (vk, scan) in [(0x4d, 0x32), (0x49, 0x17), (0x4e, 0x31), (0x47, 0x22)] {
                 let w = WPARAM(vk);
                 let flags = (scan << 16) | 1;
                 let l = LPARAM(flags);
                 let before_key = data.borrow().text.clone();
+                final_key_start = Instant::now();
                 assert!(sink.OnTestKeyDown(context, w, l)?.as_bool());
                 assert!(sink.OnTestKeyDown(context, w, l)?.as_bool());
                 assert_eq!(data.borrow().text, before_key);
@@ -2020,6 +2023,7 @@ mod probe {
                 assert!(sink.OnTestKeyUp(context, w, up)?.as_bool());
                 assert!(sink.OnKeyUp(context, w, up)?.as_bool());
                 assert!(!sink.OnKeyUp(context, w, up)?.as_bool());
+                final_key_done = Instant::now();
             }
             let mut expected_preedit = before.clone();
             expected_preedit.extend("ming".encode_utf16());
@@ -2081,6 +2085,7 @@ mod probe {
                     assert!(Instant::now() < deadline);
                     std::thread::yield_now();
                 };
+                let candidate_ready = Instant::now();
                 let index = view.offset
                     + surfaces
                         .iter()
@@ -2121,6 +2126,18 @@ mod probe {
                 assert_eq!(rect.get(), Some(anchor));
                 assert!(popup.refresh(rect.get())?);
                 assert!(popup.visible());
+                let presented = Instant::now();
+                // Diagnostic only: includes duplicate test callbacks, key-up,
+                // host poll and first HWND construction. No physical key or
+                // compositor/pixel visibility measurement, no percentile.
+                println!(
+                    "HOST_CANDIDATE_TIMING transport={} samples=1 callbacks_us={} ready_us={} first_hwnd_us={} total_us={}",
+                    if remote_only { "pipe" } else { "thread" },
+                    final_key_done.duration_since(final_key_start).as_micros(),
+                    candidate_ready.duration_since(final_key_done).as_micros(),
+                    presented.duration_since(candidate_ready).as_micros(),
+                    presented.duration_since(final_key_start).as_micros()
+                );
                 if remote_only {
                     fixture_owned_stage(context, tid, &driver, "shown")?;
                 }
