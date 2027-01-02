@@ -83,6 +83,12 @@ impl SessionGate {
         FocusInvalidator(Rc::downgrade(&self.0))
     }
 
+    /// Passive COM sink for the owning apartment. Its focus callbacks
+    /// can only retire this gate; every ordinary key is passed through.
+    pub fn passive_key_sink(&self) -> windows::Win32::UI::TextServices::ITfKeyEventSink {
+        crate::key_sink::new_sink(self.focus_invalidator())
+    }
+
     /// Every publish, including the same stamp after focus regain, creates a
     /// new epoch. Overflow fails permanently closed rather than wrapping.
     /// Call only after independent privacy and host eligibility checks.

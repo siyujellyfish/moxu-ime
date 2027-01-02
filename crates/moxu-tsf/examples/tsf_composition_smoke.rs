@@ -25,6 +25,7 @@ mod probe {
         privacy::{inspect, ScopeHint},
         reserved_edit::SelectionProgress,
         session_gate::{Lease, SessionGate, SessionStamp},
+        ActivationRuntime,
     };
     use moxu_ui_spike::{Intent, Model, Orientation, Popup, Stamp};
     use std::{
@@ -2441,7 +2442,197 @@ mod probe {
         Ok(())
     }
 
+    // Independent disposable pipe peer, using the same executable only
+    // for this fixture. Never launches the registered TIP or user service.
+    fn runtime_focus_peer() -> moxu_ipc_spike::server::AnyResult<()> {
+        use moxu_core::snapshot::VersionedEngine;
+        use moxu_ipc_spike::server::{current_sid, Pipe, NORMAL};
+        use std::{io, num::NonZeroU32};
+
+        let mut args = std::env::args().skip(2);
+        let endpoint = args.next().ok_or("missing endpoint")?;
+        let peer: u32 = args.next().ok_or("missing peer")?.parse()?;
+        if peer == 0
+            || endpoint != format!(r"\\.\pipe\MoXu-spike-runtime-{peer}-9")
+            || args.next().is_some()
+        {
+            return Err("invalid runtime focus fixture".into());
+        }
+        let mut pipe = Pipe::create(&endpoint, &current_sid()?)?;
+        pipe.connect()?;
+        pipe.verify_client(peer)?;
+        let generation = NonZeroU32::new(7).unwrap();
+        let engine = VersionedEngine::from_lexicon(
+            generation,
+            Lexicon::from_tsv("pinyin\tming\t命\t100")?,
+            &[],
+        );
+        let mut session = snapshot_service::Session::new(9, generation)?;
+        loop {
+            pipe.reset_deadline(NORMAL);
+            let frame = match Frame::read_from(&mut pipe) {
+                Ok(frame) => frame,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof
+                    ) =>
+                {
+                    return Ok(());
+                }
+                Err(error) => return Err(error.into()),
+            };
+            let reply = session.dispatch(&frame, Eligibility::Allowed, |begin| {
+                Ok(engine.query(begin.scope.stamp.revision, &begin.raw, begin.mode))
+            })?;
+            reply.write_to(&mut pipe)?;
+        }
+    }
+
+    unsafe fn exercise_runtime_focus(
+        manager: &ITfThreadMgr,
+        context: &ITfContext,
+        tid: u32,
+        data: &Rc<RefCell<Data>>,
+    ) -> Result<()> {
+        use moxu_ipc_spike::{
+            query::{
+                host_keys::Policy,
+                host_query::{HostQuery, Live},
+                settings_binding::{Binding, Store},
+            },
+            supervisor::RuntimeState,
+        };
+        use std::{
+            num::NonZeroU64,
+            process::Command,
+            sync::Arc,
+            time::{Duration, Instant},
+        };
+
+        let executable = wire(std::env::current_exe())?;
+        let mut runtime = wire(ActivationRuntime::spawn(
+            9,
+            |id| id == 9,
+            move |id| {
+                let endpoint = format!(r"\\.\pipe\MoXu-spike-runtime-{}-{id}", std::process::id());
+                let mut command = Command::new(&executable);
+                command
+                    .arg("runtime-focus-peer")
+                    .arg(&endpoint)
+                    .arg(std::process::id().to_string());
+                Ok((command, endpoint))
+            },
+        ))?;
+        let deadline = Instant::now() + Duration::from_secs(7);
+        let worker = loop {
+            if let Some(worker) = wire(runtime.try_take_worker())? {
+                break worker;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let health = worker.health();
+        let stop = runtime.stop_handle().ok_or_else(|| fail(E_UNEXPECTED))?;
+        let settings = Arc::new(Store::default());
+        settings
+            .reload_bytes(moxu_ipc_spike::bridge_fixture::RUNTIME_SETTINGS)
+            .map_err(|_| fail(E_UNEXPECTED))?;
+        let binding = wire(Binding::capture(settings))?;
+        let policy = wire(Policy::from_settings(&binding, 1, 9, 7))?;
+        let live = Live {
+            policy,
+            revision: NonZeroU64::new(1).unwrap(),
+            focused: true,
+            eligibility: Eligibility::Allowed,
+        };
+        let mut host = wire(HostQuery::new(worker, binding, policy))?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        wire(host.update(live, "ming", deadline))?;
+        loop {
+            wire(host.poll(live))?;
+            if let Some((_, rows)) = wire(host.visible(live))? {
+                assert_eq!(rows[0].candidate.surface, "命");
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        let mut controller = HostController::new(host, context.clone(), tid);
+        let gate = SessionGate::default();
+        let mut events = gate.subscribe(manager)?;
+        let sink = gate.passive_key_sink();
+        let stamp = SessionStamp {
+            connection: 9,
+            revision: 1,
+            generation: 7,
+        };
+        let revoker = controller.revoker();
+        let lease = gate
+            .publish_runtime(stamp, revoker.clone(), stop.clone())
+            .ok_or_else(|| fail(E_UNEXPECTED))?;
+        assert!(lease.focused(manager, context)?);
+        assert!(revoker.current() && stop.current() && health.current());
+        let before = data.borrow().text.clone();
+        let check = lease.clone();
+        let mgr = manager.clone();
+        let ctx = context.clone();
+        let mut ticket = HostEdit::request(
+            context,
+            tid,
+            109,
+            Instant::now() + Duration::from_secs(3),
+            move |_| {
+                if !check.focused(&mgr, &ctx)? {
+                    return Ok(false);
+                }
+                Err(fail(E_UNEXPECTED))
+            },
+        )?;
+        assert_eq!(ticket.ticket().status(), EditStatus::Pending);
+        // Invoke the real COM passive sink interface in the synthetic host,
+        // independently of unreliable OS event delivery in headless CI.
+        sink.OnSetFocus(false)?;
+        assert!(!lease.current() && !revoker.current());
+        assert!(!stop.current() && !health.current());
+        assert!(controller.blocks_input());
+        assert!(controller.visible(live)?.is_none());
+        assert!(gate.publish_runtime(stamp, revoker, stop).is_none());
+        assert_eq!(
+            await_fixture_edit(manager, ticket.ticket())?,
+            EditStatus::Skipped
+        );
+        assert_eq!(
+            ticket.take_receipt(),
+            Some(HostReceipt {
+                selection_id: 109,
+                outcome: HostOutcome::NotApplied
+            })
+        );
+        assert_eq!(data.borrow().text, before);
+        gate.close();
+        events.detach()?;
+        let end = Instant::now() + Duration::from_secs(7);
+        loop {
+            let runtime_done = runtime.reap();
+            let host_done = controller.try_reap();
+            if runtime_done && host_done {
+                break;
+            }
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(runtime.state(), RuntimeState::Stopped);
+        println!(
+            "Synthetic COM focus callback -> Runtime stop -> skipped edit and joined worker: PASS"
+        );
+        Ok(())
+    }
+
     pub fn run() -> Result<()> {
+        if std::env::args().nth(1).as_deref() == Some("runtime-focus-peer") {
+            return runtime_focus_peer().map_err(|_| fail(E_UNEXPECTED));
+        }
         let mut bridge = open_bridge()?;
         struct Apartment;
         impl Drop for Apartment {
@@ -2709,6 +2900,11 @@ mod probe {
                 manager.SetFocus(&doc)?;
                 exercise_reserved_edit(&manager, &context, tid, &data, None, None)?;
                 exercise_focus_gate(&manager, &doc, &context, tid, &data)?;
+                // Only the standalone synthetic host runs the new peer;
+                // existing externally owned bridge transactions are unchanged.
+                if bridge.worker.is_none() {
+                    exercise_runtime_focus(&manager, &context, tid, &data)?;
+                }
                 Ok(())
             })();
             let cleanup = doc.Pop(TF_POPF_ALL);

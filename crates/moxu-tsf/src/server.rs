@@ -118,7 +118,7 @@ impl ActivationRuntime {
 
 impl Drop for ActivationRuntime {
     fn drop(&mut self) {
-        let Some(mut entry) = self.0.take() else {
+        let Some(entry) = self.0.take() else {
             return;
         };
         entry.runtime.stop();
@@ -227,7 +227,7 @@ impl Processor_Impl {
             .cast()
             .map_err(|error| Error::new(error.code(), "MoXu: query ITfKeystrokeMgr"))?;
         let gate = SessionGate::default();
-        let sink = crate::key_sink::new_sink(gate.focus_invalidator());
+        let sink = gate.passive_key_sink();
         // Do not install a focus subscription until the mandatory key sink
         // succeeds. In particular, a rejected client ID must not leave a
         // second COM subscription to clean up. Keep the original HRESULT.
@@ -381,10 +381,7 @@ pub unsafe extern "system" fn DllGetClassObject(
 
 #[no_mangle]
 pub extern "system" fn DllCanUnloadNow() -> HRESULT {
-    if collect_retired()
-        && LIVE.load(Ordering::SeqCst) == 0
-        && LOCKS.load(Ordering::SeqCst) == 0
-    {
+    if collect_retired() && LIVE.load(Ordering::SeqCst) == 0 && LOCKS.load(Ordering::SeqCst) == 0 {
         S_OK
     } else {
         S_FALSE
