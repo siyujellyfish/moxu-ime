@@ -58,3 +58,6 @@ Extend existing module_worker test after the actual moxu-service.exe settings-re
 
 ## External composition termination gate (staged 2027-01-02)
 Before C2, HostController checks the retained composition's existing termination latch without COM or text access. Hide stale candidate pages, reject semantic/physical/mouse selection, retire connection on observed external termination; an already-reserved transaction retains its existing terminal edit/receipt path. Successful owned commit/cancel removes the slot, so no false retirement merely for normal completion. Add fifth local real synthetic TSF scenario: obtain valid page, application explicitly terminates composition, assert old presentation cannot arm/reserve, old key cannot write, no Applied/learning report, retire Worker and preserve externally terminated document without replay. Staged separately from f721ea9 canonical owned-HWND retry; not yet compiled and not evidence of fixing original cross-process termination trigger. No production activation or model changes.
+
+## 2027-01-02 開發完成與完整實機驗收決議
+以 [P3.2 收斂清單](p3-host-service-closeout.md) 作為最新開發狀態補充；已驗證且不阻擋後續的子模組標記 DONE-DEV 或 DONE-SYNTHETIC，所有實機驗收仍 P5-PENDING。早期 staged 記錄保留歷史，不以其未驗證狀態覆蓋最新精確 CI 證據。既有程式阻斷、安全缺口、必要 Gate 與正式宿主整合不移交為實機-only。完整 P5 測試不減項，正式 TIP 保持被動至安全驗收。P3.3 獨立清單見其批次分支 p3-translation-closeout.md。
