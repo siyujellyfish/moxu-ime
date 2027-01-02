@@ -17,8 +17,8 @@ mod probe {
         async_edit::{EditStatus, EditTicket},
         authority::HostAuthority,
         candidate_popup::CandidatePopup,
-        host_attachment::{AttachmentState, HostAttachment, HostTarget},
         composition::{apply_owned, caret_range, Composition, EditIntent},
+        host_attachment::{AttachmentState, HostAttachment, HostTarget},
         host_controller::{HostController, PhysicalDispatch, PhysicalEvent},
         host_edit::{HostEdit, HostOutcome, HostReceipt},
         key_driver::HostKeyDriver,
@@ -166,8 +166,70 @@ mod probe {
         sink: RefCell<Option<ITextStoreACPSink>>,
         locked: Cell<u32>,
         deny_lock: Rc<Cell<bool>>,
+        scope: Option<InputScope>,
+        requested_scope: Cell<Option<bool>>,
     }
+
+    // App-owned scope object, returned only from this synthetic store.
+    #[implement(ITfInputScope)]
+    struct FixtureScope(InputScope);
+
+    impl ITfInputScope_Impl for FixtureScope_Impl {
+        fn GetInputScopes(&self, out: *mut *mut InputScope, count: *mut u32) -> Result<()> {
+            if out.is_null() || count.is_null() {
+                return Err(fail(E_POINTER));
+            }
+            unsafe {
+                *out = std::ptr::null_mut();
+                *count = 0;
+                let ptr = windows::Win32::System::Com::CoTaskMemAlloc(
+                    std::mem::size_of::<InputScope>(),
+                )
+                .cast::<InputScope>();
+                if ptr.is_null() {
+                    return Err(fail(windows::Win32::Foundation::E_OUTOFMEMORY));
+                }
+                ptr.write(self.0);
+                *out = ptr;
+                *count = 1;
+            }
+            Ok(())
+        }
+
+        fn GetPhrase(&self, _: *mut *mut windows_core::BSTR, _: *mut u32) -> Result<()> {
+            unsupported()
+        }
+
+        fn GetRegularExpression(&self) -> Result<windows_core::BSTR> {
+            unsupported()
+        }
+
+        fn GetSRGS(&self) -> Result<windows_core::BSTR> {
+            unsupported()
+        }
+
+        fn GetXML(&self) -> Result<windows_core::BSTR> {
+            unsupported()
+        }
+    }
+
     impl MemoryStore_Impl {
+        fn request_scope(&self, flags: u32, count: u32, filter: *const GUID) -> Result<()> {
+            self.requested_scope.set(None);
+            if count > 64 || (count != 0 && filter.is_null()) {
+                return Err(fail(E_INVALIDARG));
+            }
+            if self.scope.is_some()
+                && (count == 0
+                    || unsafe { std::slice::from_raw_parts(filter, count as usize) }
+                        .contains(&GUID_PROP_INPUTSCOPE))
+            {
+                self.requested_scope
+                    .set(Some(flags & TS_ATTR_FIND_WANT_VALUE != 0));
+            }
+            Ok(())
+        }
+
         fn require(&self, write: bool) -> Result<()> {
             let required = if write {
                 TS_LF_READWRITE.0
@@ -448,11 +510,17 @@ mod probe {
         ) -> Result<()> {
             unsupported()
         }
-        fn RequestSupportedAttrs(&self, _: u32, _: u32, _: *const GUID) -> Result<()> {
-            Ok(())
+        fn RequestSupportedAttrs(&self, flags: u32, count: u32, filter: *const GUID) -> Result<()> {
+            self.request_scope(flags, count, filter)
         }
-        fn RequestAttrsAtPosition(&self, _: i32, _: u32, _: *const GUID, _: u32) -> Result<()> {
-            Ok(())
+        fn RequestAttrsAtPosition(
+            &self,
+            _: i32,
+            count: u32,
+            filter: *const GUID,
+            flags: u32,
+        ) -> Result<()> {
+            self.request_scope(flags, count, filter)
         }
         fn RequestAttrsTransitioningAtPosition(
             &self,
@@ -482,11 +550,37 @@ mod probe {
         }
         fn RetrieveRequestedAttrs(
             &self,
-            _: u32,
-            _: *mut TS_ATTRVAL,
+            count: u32,
+            attrs: *mut TS_ATTRVAL,
             fetched: *mut u32,
         ) -> Result<()> {
-            unsafe { put(fetched, 0) }
+            unsafe { put(fetched, 0)? };
+            if count == 0 {
+                return Ok(());
+            }
+            if attrs.is_null() {
+                return Err(fail(E_POINTER));
+            }
+            if let (Some(want_value), Some(scope)) = (self.requested_scope.take(), self.scope) {
+                let value = if want_value {
+                    let scope: ITfInputScope = FixtureScope(scope).into();
+                    VARIANT::from(IUnknown::from(scope))
+                } else {
+                    VARIANT::default()
+                };
+                unsafe {
+                    put(
+                        attrs,
+                        TS_ATTRVAL {
+                            idAttr: GUID_PROP_INPUTSCOPE,
+                            dwOverlapId: 0,
+                            varValue: value,
+                        },
+                    )?;
+                    put(fetched, 1)?;
+                }
+            }
+            Ok(())
         }
         fn GetEndACP(&self) -> Result<i32> {
             self.require(false)?;
@@ -2363,6 +2457,8 @@ mod probe {
             sink: RefCell::new(None),
             locked: Cell::new(0),
             deny_lock: Rc::new(Cell::new(false)),
+            scope: None,
+            requested_scope: Cell::new(None),
         }
         .into();
         let mut other = None;
@@ -2490,11 +2586,12 @@ mod probe {
             9
         } else if endpoint == format!(r"\\.\pipe\MoXu-spike-runtime-{peer}-10") {
             10
+        } else if endpoint == format!(r"\\.\pipe\MoXu-spike-runtime-{peer}-11") {
+            11
         } else {
             return Err("invalid runtime focus endpoint".into());
         };
-        if peer == 0 || args.next().is_some()
-        {
+        if peer == 0 || args.next().is_some() {
             return Err("invalid runtime focus fixture".into());
         }
         let mut pipe = Pipe::create(&endpoint, &current_sid()?)?;
@@ -2521,9 +2618,18 @@ mod probe {
                 }
                 Err(error) => return Err(error.into()),
             };
-            let reply = session.dispatch(&frame, Eligibility::Allowed, |begin| {
-                Ok(engine.query(begin.scope.stamp.revision, &begin.raw, begin.mode))
-            })?;
+            let reply = if frame.payload.starts_with(b"C2") || frame.payload.starts_with(b"A1") {
+                let (reply, confirmed) = session.control(&frame, Eligibility::Allowed)?;
+                if let Some(confirmed) = confirmed {
+                    assert_eq!(confirmed.outcome, selection::Outcome::Applied);
+                    println!("Strict attachment peer received Applied: PASS");
+                }
+                reply
+            } else {
+                session.dispatch(&frame, Eligibility::Allowed, |begin| {
+                    Ok(engine.query(begin.scope.stamp.revision, &begin.raw, begin.mode))
+                })?
+            };
             reply.write_to(&mut pipe)?;
         }
     }
@@ -2747,6 +2853,196 @@ mod probe {
         Ok(())
     }
 
+    // This is a separate app-owned document with affirmative metadata.
+    // No production authority is overridden, even on headless runners.
+    unsafe fn exercise_attachment_positive(
+        manager: &ITfThreadMgr,
+        original_doc: &ITfDocumentMgr,
+        tid: u32,
+    ) -> Result<()> {
+        use moxu_ipc_spike::query::settings_binding::{Binding, LaunchAuthority, Store};
+        use std::{
+            process::Command,
+            sync::Arc,
+            time::{Duration, Instant},
+        };
+
+        struct Window(HWND);
+        impl Drop for Window {
+            fn drop(&mut self) {
+                let _ = unsafe { DestroyWindow(self.0) };
+            }
+        }
+        let window = Window(CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            w!("MoXu strict scope fixture"),
+            WS_OVERLAPPEDWINDOW,
+            32,
+            32,
+            480,
+            200,
+            None,
+            None,
+            Some(HINSTANCE(GetModuleHandleW(None)?.0)),
+            None,
+        )?);
+        let doc = manager.CreateDocumentMgr()?;
+        let data = Rc::new(RefCell::new(Data::default()));
+        let store: ITextStoreACP = MemoryStore {
+            window: window.0,
+            data: data.clone(),
+            sink: RefCell::new(None),
+            locked: Cell::new(0),
+            deny_lock: Rc::new(Cell::new(false)),
+            scope: Some(IS_TEXT),
+            requested_scope: Cell::new(None),
+        }
+        .into();
+        let mut context = None;
+        let mut owner_cookie = 0;
+        doc.CreateContext(tid, 0, &store, &mut context, &mut owner_cookie)?;
+        let context = context.ok_or_else(|| fail(E_UNEXPECTED))?;
+        doc.Push(&context)?;
+        let result = (|| -> Result<()> {
+            manager.SetFocus(&doc)?;
+            let cm: ITfCompartmentMgr = context.cast()?;
+            for guid in [
+                GUID_COMPARTMENT_KEYBOARD_DISABLED,
+                GUID_COMPARTMENT_EMPTYCONTEXT,
+            ] {
+                cm.GetCompartment(&guid)?
+                    .SetValue(tid, &VARIANT::from(0i32))?;
+            }
+            let ctx = context.clone();
+            edit_read(&context, tid, move |cookie| {
+                let at = caret_range(&ctx, cookie)?;
+                assert_eq!(inspect(&ctx, &at, cookie), ScopeHint::OrdinaryHint);
+                Ok(())
+            })?;
+            println!("App-owned TSF InputScope and explicit ordinary metadata: PASS");
+            if !HostAuthority::environment_candidate(manager, Some(0)) {
+                println!(
+                    "Strict attachment positive edit: PENDING (desktop or activation metadata)"
+                );
+                return Ok(());
+            }
+            let settings = Arc::new(Store::default());
+            settings
+                .reload_bytes(moxu_ipc_spike::bridge_fixture::RUNTIME_SETTINGS)
+                .map_err(|_| fail(E_UNEXPECTED))?;
+            let binding = wire(Binding::capture(settings))?;
+            let consent = wire(LaunchAuthority::issue(binding.clone(), 11, 11, true))?;
+            let executable = wire(std::env::current_exe())?;
+            let mut attachment = HostAttachment::start(
+                HostTarget {
+                    manager: manager.clone(),
+                    context: context.clone(),
+                    client_id: tid,
+                    activation_flags: Some(0),
+                    stamp: SessionStamp {
+                        connection: 11,
+                        revision: 1,
+                        generation: 7,
+                    },
+                    epoch: 1,
+                    layout: moxu_core::phonetic::ZhuyinLayout::default(),
+                },
+                binding,
+                consent,
+                || true,
+                move |id| {
+                    let endpoint =
+                        format!(r"\\.\pipe\MoXu-spike-runtime-{}-{id}", std::process::id());
+                    let mut command = Command::new(&executable);
+                    command
+                        .arg("runtime-focus-peer")
+                        .arg(&endpoint)
+                        .arg(std::process::id().to_string());
+                    Ok((command, endpoint))
+                },
+            )?;
+            let end = Instant::now() + Duration::from_secs(7);
+            while !attachment.poll_handoff()? {
+                assert!(Instant::now() < end);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let attachment = Rc::new(RefCell::new(attachment));
+            let pending = attachment.clone();
+            edit_read(&context, tid, move |cookie| {
+                pending.borrow_mut().admit(cookie)
+            })?;
+            assert_eq!(attachment.borrow().state(), AttachmentState::Active);
+            let sink = attachment
+                .borrow()
+                .key_sink()
+                .ok_or_else(|| fail(E_UNEXPECTED))?;
+            attachment.borrow_mut().open_popup(window.0)?;
+            for (vk, scan) in [(0x4d, 0x32), (0x49, 0x17), (0x4e, 0x31), (0x47, 0x22)] {
+                let w = WPARAM(vk);
+                let flags = (scan << 16) | 1;
+                let l = LPARAM(flags);
+                assert!(sink.OnTestKeyDown(&context, w, l)?.as_bool());
+                assert!(sink.OnKeyDown(&context, w, l)?.as_bool());
+                let up = LPARAM((flags as u32 | 0xc000_0000) as isize);
+                assert!(sink.OnKeyUp(&context, w, up)?.as_bool());
+            }
+            assert_eq!(data.borrow().text, "ming".encode_utf16().collect::<Vec<_>>());
+            // Geometry is application-owned fixture data. No pointer fallback.
+            let anchor = Some(RECT {
+                left: 64,
+                top: 64,
+                right: 65,
+                bottom: 84,
+            });
+            let end = Instant::now() + Duration::from_secs(2);
+            loop {
+                attachment.borrow_mut().tick(anchor)?;
+                if attachment.borrow().popup_visible() {
+                    break;
+                }
+                assert!(Instant::now() < end);
+                std::thread::yield_now();
+            }
+            let w = WPARAM(0x0d);
+            let l = LPARAM(0x001c_0001);
+            assert!(sink.OnTestKeyDown(&context, w, l)?.as_bool());
+            assert!(sink.OnKeyDown(&context, w, l)?.as_bool());
+            let end = Instant::now() + Duration::from_secs(3);
+            loop {
+                settle_fixture_messages(manager)?;
+                let progress = attachment.borrow_mut().tick(anchor)?;
+                if progress == SelectionProgress::Recorded(HostOutcome::Applied) {
+                    break;
+                }
+                assert!(Instant::now() < end);
+                std::thread::yield_now();
+            }
+            assert_eq!(data.borrow().text, "命".encode_utf16().collect::<Vec<_>>());
+            sink.OnSetFocus(false)?;
+            attachment.borrow_mut().retire();
+            let end = Instant::now() + Duration::from_secs(7);
+            loop {
+                if let Some(composition) = attachment.borrow_mut().poll_retirement()? {
+                    assert!(composition.is_none());
+                    break;
+                }
+                assert!(Instant::now() < end);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(attachment.borrow().key_sink().is_none());
+            assert!(!sink.OnTestKeyDown(&context, w, l)?.as_bool());
+            println!("Strict attachment positive edit and retirement: PASS");
+            Ok(())
+        })();
+        let restore = manager.SetFocus(original_doc);
+        let cleanup = doc.Pop(TF_POPF_ALL);
+        result?;
+        restore?;
+        cleanup?;
+        Ok(())
+    }
+
     pub fn run() -> Result<()> {
         if std::env::args().nth(1).as_deref() == Some("runtime-focus-peer") {
             return runtime_focus_peer().map_err(|_| fail(E_UNEXPECTED));
@@ -2824,6 +3120,8 @@ mod probe {
                 sink: RefCell::new(None),
                 locked: Cell::new(0),
                 deny_lock: deny_lock.clone(),
+                scope: None,
+                requested_scope: Cell::new(None),
             }
             .into();
             let mut context = None;
@@ -3023,6 +3321,7 @@ mod probe {
                 if bridge.worker.is_none() {
                     exercise_runtime_focus(&manager, &context, tid, &data)?;
                     exercise_attachment_denial(&manager, &context, tid, &data)?;
+                    exercise_attachment_positive(&manager, &doc, tid)?;
                 }
                 Ok(())
             })();

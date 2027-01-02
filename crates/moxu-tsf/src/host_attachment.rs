@@ -157,7 +157,9 @@ impl HostAttachment {
     unsafe fn handoff_inner(&mut self) -> Result<bool> {
         if !(self.permission)()
             || !self.consent.permit().current(self.target.stamp.connection)
-            || !self.startup.focused(&self.target.manager, &self.target.context)?
+            || !self
+                .startup
+                .focused(&self.target.manager, &self.target.context)?
         {
             return Err(denied());
         }
@@ -249,6 +251,11 @@ impl HostAttachment {
             self.retire();
         }
         result
+    }
+
+    /// Diagnostic display state, not a selection or authority grant.
+    pub fn popup_visible(&self) -> bool {
+        self.popup.as_ref().is_some_and(CandidatePopup::visible)
     }
 
     /// One apartment event-loop step with fresh caret geometry. The

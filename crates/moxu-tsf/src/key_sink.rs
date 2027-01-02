@@ -82,7 +82,10 @@ pub fn detached_sink(driver: impl KeyDriver + 'static) -> ITfKeyEventSink {
     .into()
 }
 
-pub(crate) fn bound_sink(focus: FocusInvalidator, driver: impl KeyDriver + 'static) -> ITfKeyEventSink {
+pub(crate) fn bound_sink(
+    focus: FocusInvalidator,
+    driver: impl KeyDriver + 'static,
+) -> ITfKeyEventSink {
     KeySink {
         _life: Lifetime::new(),
         focus: Some(focus),

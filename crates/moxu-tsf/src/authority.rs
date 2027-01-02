@@ -84,6 +84,14 @@ impl HostAuthority {
         }
     }
 
+    /// Environment diagnostic only, never field or user authorization.
+    /// # Safety
+    /// Call on the original activated apartment.
+    pub unsafe fn environment_candidate(manager: &ITfThreadMgr, flags: Option<u32>) -> bool {
+        activation_hint(manager, flags) == ActivationHint::DesktopHint
+            && desktop_hint() == ActivationHint::DesktopHint
+    }
+
     pub fn retire(&self) {
         self.retired.set(true);
         self.admitted.set(false);
