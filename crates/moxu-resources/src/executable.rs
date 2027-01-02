@@ -16,7 +16,10 @@ const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 fn denied() -> io::Error {
-    io::Error::new(io::ErrorKind::PermissionDenied, "unapproved service executable")
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "unapproved service executable",
+    )
 }
 
 fn check_path(path: &Path) -> io::Result<()> {

@@ -365,6 +365,23 @@ impl HostKeyDriver {
         Some((ticket.status(), ticket.retired()))
     }
 
+    /// Immediately revoke, then poll retirement from the original
+    /// apartment. None means a callback/worker is still outstanding.
+    /// Some(None) means fully retired with no composition to reconcile.
+    pub(crate) fn retire_owner(&self) -> Option<Option<crate::composition::Composition>> {
+        self.revoke();
+        let mut taken = self.take()?;
+        let state = taken.state.as_mut()?;
+        if !state.host.try_reap() {
+            return None;
+        }
+        Some(state.host.take_retired_composition())
+    }
+
+    pub(crate) fn current(&self) -> bool {
+        self.0.revoker.current()
+    }
+
     /// Transfer back to the detached fixture/event-loop owner only once
     /// every sink/driver clone is gone. Does not undo a document mutation
     /// or reauthorize a revoked owner. Raw/phase are not transferred;

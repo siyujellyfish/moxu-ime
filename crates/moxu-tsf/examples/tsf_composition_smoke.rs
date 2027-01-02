@@ -17,6 +17,7 @@ mod probe {
         async_edit::{EditStatus, EditTicket},
         authority::HostAuthority,
         candidate_popup::CandidatePopup,
+        host_attachment::{AttachmentState, HostAttachment, HostTarget},
         composition::{apply_owned, caret_range, Composition, EditIntent},
         host_controller::{HostController, PhysicalDispatch, PhysicalEvent},
         host_edit::{HostEdit, HostOutcome, HostReceipt},
@@ -2485,9 +2486,14 @@ mod probe {
         let mut args = std::env::args().skip(2);
         let endpoint = args.next().ok_or("missing endpoint")?;
         let peer: u32 = args.next().ok_or("missing peer")?.parse()?;
-        if peer == 0
-            || endpoint != format!(r"\\.\pipe\MoXu-spike-runtime-{peer}-9")
-            || args.next().is_some()
+        let session = if endpoint == format!(r"\\.\pipe\MoXu-spike-runtime-{peer}-9") {
+            9
+        } else if endpoint == format!(r"\\.\pipe\MoXu-spike-runtime-{peer}-10") {
+            10
+        } else {
+            return Err("invalid runtime focus endpoint".into());
+        };
+        if peer == 0 || args.next().is_some()
         {
             return Err("invalid runtime focus fixture".into());
         }
@@ -2500,7 +2506,7 @@ mod probe {
             Lexicon::from_tsv("pinyin\tming\t命\t100")?,
             &[],
         );
-        let mut session = snapshot_service::Session::new(9, generation)?;
+        let mut session = snapshot_service::Session::new(session, generation)?;
         loop {
             pipe.reset_deadline(NORMAL);
             let frame = match Frame::read_from(&mut pipe) {
@@ -2658,6 +2664,85 @@ mod probe {
         assert_eq!(runtime.state(), RuntimeState::Stopped);
         println!(
             "Synthetic COM focus callback -> Runtime stop -> skipped edit and joined worker: PASS"
+        );
+        Ok(())
+    }
+
+    unsafe fn exercise_attachment_denial(
+        manager: &ITfThreadMgr,
+        context: &ITfContext,
+        tid: u32,
+        data: &Rc<RefCell<Data>>,
+    ) -> Result<()> {
+        use moxu_ipc_spike::query::settings_binding::{Binding, LaunchAuthority, Store};
+        use std::{
+            process::Command,
+            sync::Arc,
+            time::{Duration, Instant},
+        };
+
+        let binding = wire(Binding::capture(Arc::new(Store::default())))?;
+        let consent = wire(LaunchAuthority::issue(binding.clone(), 10, 10, true))?;
+        let executable = wire(std::env::current_exe())?;
+        let mut attachment = HostAttachment::start(
+            HostTarget {
+                manager: manager.clone(),
+                context: context.clone(),
+                client_id: tid,
+                activation_flags: Some(0),
+                stamp: SessionStamp {
+                    connection: 10,
+                    revision: 1,
+                    generation: 7,
+                },
+                epoch: 1,
+                layout: moxu_core::phonetic::ZhuyinLayout::default(),
+            },
+            binding,
+            consent,
+            || true,
+            move |id| {
+                let endpoint = format!(r"\\.\pipe\MoXu-spike-runtime-{}-{id}", std::process::id());
+                let mut command = Command::new(&executable);
+                command
+                    .arg("runtime-focus-peer")
+                    .arg(&endpoint)
+                    .arg(std::process::id().to_string());
+                Ok((command, endpoint))
+            },
+        )?;
+        let end = Instant::now() + Duration::from_secs(7);
+        while !attachment.poll_handoff()? {
+            assert!(attachment.key_sink().is_none());
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(attachment.state(), AttachmentState::AwaitingAdmission);
+        assert!(attachment.key_sink().is_none());
+        let attachment = Rc::new(RefCell::new(attachment));
+        let pending = attachment.clone();
+        let before = data.borrow().text.clone();
+        edit_read(context, tid, move |cookie| {
+            let mut pending = pending.borrow_mut();
+            assert!(pending.admit(cookie).is_err());
+            assert_eq!(pending.state(), AttachmentState::Retiring);
+            assert!(pending.key_sink().is_none());
+            Ok(())
+        })?;
+        let end = Instant::now() + Duration::from_secs(7);
+        loop {
+            if let Some(composition) = attachment.borrow_mut().poll_retirement()? {
+                assert!(composition.is_none());
+                break;
+            }
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(attachment.borrow().state(), AttachmentState::Retired);
+        assert!(attachment.borrow().key_sink().is_none());
+        assert_eq!(data.borrow().text, before);
+        println!(
+            "HostAttachment: Ready without admission remains passive; denied cookie retires: PASS"
         );
         Ok(())
     }
@@ -2937,6 +3022,7 @@ mod probe {
                 // existing externally owned bridge transactions are unchanged.
                 if bridge.worker.is_none() {
                     exercise_runtime_focus(&manager, &context, tid, &data)?;
+                    exercise_attachment_denial(&manager, &context, tid, &data)?;
                 }
                 Ok(())
             })();

@@ -89,6 +89,13 @@ impl SessionGate {
         crate::key_sink::new_sink(self.focus_invalidator())
     }
 
+    pub(crate) fn driver_sink(
+        &self,
+        driver: crate::key_driver::HostKeyDriver,
+    ) -> windows::Win32::UI::TextServices::ITfKeyEventSink {
+        crate::key_sink::bound_sink(self.focus_invalidator(), driver)
+    }
+
     /// Every publish, including the same stamp after focus regain, creates a
     /// new epoch. Overflow fails permanently closed rather than wrapping.
     /// Call only after independent privacy and host eligibility checks.

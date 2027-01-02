@@ -101,6 +101,12 @@ impl LaunchAuthority {
         }))
     }
 
+    /// Match the actual Store and snapshot, not just a numeric revision.
+    pub fn matches_binding(&self, binding: &Binding) -> bool {
+        Arc::ptr_eq(&self.0.binding.store, &binding.store)
+            && Arc::ptr_eq(&self.0.binding.snapshot, &binding.snapshot)
+    }
+
     pub fn permit(&self) -> LaunchPermit {
         self.0.clone()
     }
@@ -148,6 +154,8 @@ mod tests {
         assert!(LaunchAuthority::issue(binding.clone(), 1, 4, false).is_err());
         assert!(LaunchAuthority::issue(binding.clone(), 1, 5, true).is_err());
         let owner = LaunchAuthority::issue(binding.clone(), 1, 4, true).unwrap();
+        assert!(owner.matches_binding(&binding));
+        assert!(!owner.matches_binding(&Binding::capture(Arc::new(Store::default())).unwrap()));
         let permit = owner.permit();
         assert!(permit.current(1));
         assert!(permit.current(4));
