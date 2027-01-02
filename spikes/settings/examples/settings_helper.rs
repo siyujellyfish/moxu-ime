@@ -16,9 +16,9 @@ enum Watch {
 fn watch(root: PathBuf, target: Watch) -> Result<(), ()> {
     let store = Arc::new(Store::default());
     store
-        .reload_file(&root.join("settings.toml"))
+        .reload_authorized_file(&root.join("settings.toml"))
         .map_err(|_| ())?;
-    let initial = store.snapshot().map_err(|_| ())?;
+    let initial = store.authorized_snapshot().map_err(|_| ())?;
     let next = match target {
         Watch::Page { expected, next } => {
             if expected != initial.settings.page_size
@@ -40,7 +40,7 @@ fn watch(root: PathBuf, target: Watch) -> Result<(), ()> {
         }
     };
     let original = initial.settings.clone();
-    let worker = ReloadWorker::spawn(
+    let worker = ReloadWorker::spawn_strict(
         store.clone(),
         root.join("settings.toml"),
         Duration::from_millis(50),
@@ -50,7 +50,7 @@ fn watch(root: PathBuf, target: Watch) -> Result<(), ()> {
     io::stdout().flush().map_err(|_| ())?;
     let deadline = Instant::now() + Duration::from_secs(25);
     loop {
-        if let Ok(current) = store.snapshot() {
+        if let Ok(current) = store.authorized_snapshot() {
             let matches = current.settings.page_size == next.0
                 && next
                     .1
@@ -58,7 +58,11 @@ fn watch(root: PathBuf, target: Watch) -> Result<(), ()> {
                     .is_none_or(|settings| settings == &current.settings);
             if current.revision > initial.revision && matches {
                 worker.shutdown().map_err(|_| ())?;
-                if initial.settings != original {
+                if initial.settings != original
+                    || Arc::ptr_eq(&initial, &current)
+                    || store.authorized_snapshot().is_ok()
+                    || store.snapshot().map_err(|_| ())?.settings != current.settings
+                {
                     return Err(());
                 }
                 if next.1.is_some() {
@@ -66,7 +70,7 @@ fn watch(root: PathBuf, target: Watch) -> Result<(), ()> {
                     if initial.revision.checked_add(1) != Some(current.revision) {
                         return Err(());
                     }
-                    println!("watch observed full settings snapshot");
+                    println!("watch observed full settings snapshot; old authorization retired");
                 } else {
                     println!("watch observed page_size={}", next.0);
                 }

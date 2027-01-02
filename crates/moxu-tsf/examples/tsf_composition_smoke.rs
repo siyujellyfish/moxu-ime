@@ -2879,9 +2879,13 @@ mod probe {
         let consent = wire(LaunchAuthority::issue(old.clone(), 12, 12, true))?;
         assert!(attachment
             .borrow_mut()
-            .rebuild(target(12, 2), old, consent, || true, |_| {
-                panic!("unchanged settings must not launch")
-            })
+            .rebuild(
+                target(12, 2),
+                old,
+                consent,
+                || true,
+                |_| { panic!("unchanged settings must not launch") }
+            )
             .is_err());
         settings
             .reload_bytes(moxu_ipc_spike::bridge_fixture::RUNTIME_SETTINGS)
@@ -2890,9 +2894,13 @@ mod probe {
         let consent = wire(LaunchAuthority::issue(binding.clone(), 10, 10, true))?;
         assert!(attachment
             .borrow_mut()
-            .rebuild(target(10, 2), binding.clone(), consent, || true, |_| {
-                panic!("retired identity must not launch")
-            })
+            .rebuild(
+                target(10, 2),
+                binding.clone(),
+                consent,
+                || true,
+                |_| { panic!("retired identity must not launch") }
+            )
             .is_err());
         let consent = wire(LaunchAuthority::issue(binding.clone(), 12, 12, true))?;
         attachment
@@ -2927,9 +2935,7 @@ mod probe {
         }
         assert!(attachment.borrow().key_sink().is_none());
         assert_eq!(data.borrow().text, before);
-        println!(
-            "Settings rebuild: new identity, new admission, stale snapshot retirement: PASS"
-        );
+        println!("Settings rebuild: new identity, new admission, stale snapshot retirement: PASS");
         Ok(())
     }
 
