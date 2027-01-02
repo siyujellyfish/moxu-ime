@@ -303,7 +303,7 @@ impl Lease {
         })
     }
 
-    fn revoke(&self) {
+    pub(crate) fn revoke(&self) {
         if let Some(epoch) = self.epoch.upgrade() {
             if epoch.serial.get() == self.serial {
                 epoch.invalidate();

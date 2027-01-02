@@ -15,6 +15,7 @@ mod probe {
     };
     use moxu_tsf::{
         async_edit::{EditStatus, EditTicket},
+        authority::HostAuthority,
         candidate_popup::CandidatePopup,
         composition::{apply_owned, caret_range, Composition, EditIntent},
         host_controller::{HostController, PhysicalDispatch, PhysicalEvent},
@@ -2431,6 +2432,38 @@ mod probe {
             assert_eq!(data.borrow().text, before);
             events.detach()?;
             assert!(!fresh.current());
+            // This synthetic store has no affirmative input scope.
+            // Independent fixture permission cannot override missing metadata.
+            use moxu_ipc_spike::query::{
+                host_keys::Policy,
+                settings_binding::{Binding, Store},
+            };
+            let binding = wire(Binding::capture(std::sync::Arc::new(Store::default())))?;
+            let policy = wire(Policy::from_settings(&binding, 1, 1, 7))?;
+            let lease = gate.publish(stamp).ok_or_else(|| fail(E_UNEXPECTED))?;
+            let authority = HostAuthority::new(
+                manager.clone(),
+                context.clone(),
+                Some(0),
+                lease.clone(),
+                binding,
+                policy,
+                || true,
+            );
+            let check = lease.clone();
+            let ctx = context.clone();
+            let before = data.borrow().text.clone();
+            edit_read(context, tid, move |cookie| {
+                let at = caret_range(&ctx, cookie)?;
+                assert_ne!(inspect(&ctx, &at, cookie), ScopeHint::OrdinaryHint);
+                assert!(authority.admit(cookie).is_err());
+                assert!(!check.current());
+                assert!(authority.admit(cookie).is_err());
+                Ok(())
+            })?;
+            assert!(!lease.current());
+            assert_eq!(data.borrow().text, before);
+            println!("Strict host admission rejects missing scope without editing: PASS");
             println!("Real TSF observed focus mismatch revokes stale epoch after regain; subscription attach/detach: PASS");
             Ok(())
         })();

@@ -237,6 +237,26 @@ pub unsafe fn inspect(context: &ITfContext, range: &ITfRange, cookie: u32) -> Sc
     from_variant(&value)
 }
 
+/// Strict admission requires explicit non-disabled compartments.
+pub(crate) unsafe fn inspect_admission(
+    context: &ITfContext,
+    range: &ITfRange,
+    cookie: u32,
+) -> ScopeHint {
+    let hint = inspect(context, range, cookie);
+    if hint != ScopeHint::OrdinaryHint {
+        return hint;
+    }
+    match (
+        compartment(context, &GUID_COMPARTMENT_KEYBOARD_DISABLED),
+        compartment(context, &GUID_COMPARTMENT_EMPTYCONTEXT),
+    ) {
+        (Some(false), Some(false)) => ScopeHint::OrdinaryHint,
+        (Some(true), _) | (_, Some(true)) => ScopeHint::Restricted,
+        _ => ScopeHint::Unknown,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
