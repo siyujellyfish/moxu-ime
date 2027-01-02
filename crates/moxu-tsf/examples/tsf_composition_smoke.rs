@@ -3075,6 +3075,51 @@ mod probe {
         assert!(attachment.borrow().key_sink().is_none());
         assert_eq!(data.borrow().text, before);
         println!("Settings rebuild: new identity, new admission, stale snapshot retirement: PASS");
+
+        // Independent policy can disappear while setup is in the factory,
+        // even with live settings and unchanged TSF focus. Never spawn.
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        };
+        let binding = wire(Binding::capture(settings))?;
+        let consent = wire(LaunchAuthority::issue(binding.clone(), 13, 13, true))?;
+        let permit = consent.permit();
+        let allowed = Arc::new(AtomicBool::new(true));
+        let policy = allowed.clone();
+        let (entered, waiting) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        attachment.borrow_mut().rebuild(
+            target(13, 3),
+            binding,
+            consent,
+            move || policy.load(Ordering::Acquire),
+            move |id| {
+                entered.send(()).unwrap();
+                blocked.recv_timeout(Duration::from_secs(3)).unwrap();
+                Ok((
+                    Command::new("must-not-launch-without-permission"),
+                    format!(r"\\.\pipe\MoXu-spike-runtime-denied-{id}"),
+                ))
+            },
+        )?;
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        allowed.store(false, Ordering::Release);
+        release.send(()).unwrap();
+        let end = Instant::now() + Duration::from_secs(7);
+        while permit.current(13) {
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+        allowed.store(true, Ordering::Release);
+        assert!(!attachment.borrow_mut().poll_settings());
+        while attachment.borrow_mut().poll_retirement()?.is_none() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(attachment.borrow().state(), AttachmentState::Retired);
+        assert_eq!(data.borrow().text, before);
+        println!("Independent permission withdrawn during launch prevents spawn and revival: PASS");
         Ok(())
     }
 

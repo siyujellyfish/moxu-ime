@@ -25,20 +25,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             unsafe { CoUninitialize() }
         }
     }
-    unsafe fn present(p: &ITfInputProcessorProfiles) -> windows_core::Result<bool> {
-        let en = p.EnumInputProcessorInfo()?;
-        loop {
-            let mut ids = [GUID::zeroed()];
-            let mut fetched = 0;
-            en.Next(&mut ids, Some(&mut fetched)).ok()?;
-            if fetched == 0 {
-                return Ok(false);
-            }
-            if ids[0] == CLSID {
-                return Ok(true);
-            }
-        }
-    }
     // Status is a bounded, read-only TSF view. No registry or installer
     // ownership is inferred from enumeration or profile descriptions.
     const MAX_OBSERVATIONS: usize = 4096;
@@ -50,6 +36,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let Ok(enumerator) = enumerator else {
             return Observation::Unknown;
         };
+        let mut matched = false;
         for _ in 0..MAX_OBSERVATIONS {
             let mut ids = [GUID::zeroed()];
             let mut fetched = 0;
@@ -57,8 +44,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 return Observation::Unknown;
             }
             match fetched {
+                0 if matched => return Observation::Matching,
                 0 => return Observation::Absent,
-                1 if ids[0] == expected => return Observation::Matching,
+                1 if ids[0] == expected && matched => return Observation::Conflicting,
+                1 if ids[0] == expected => matched = true,
                 1 => {}
                 _ => return Observation::Unknown,
             }
@@ -87,8 +76,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 1 => {
                     let row = rows[0];
-                    if row.clsid == CLSID && row.guidProfile == PROFILE {
-                        if matching || row.langid != LANG || row.catid != GUID_TFCAT_TIP_KEYBOARD {
+                    if row.clsid == CLSID {
+                        if matching
+                            || row.guidProfile != PROFILE
+                            || row.langid != LANG
+                            || row.catid != GUID_TFCAT_TIP_KEYBOARD
+                        {
                             return Observation::Conflicting;
                         }
                         matching = true;
@@ -118,12 +111,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             Observation::Unknown
         };
         let observation = ProfileObservation {
+            com_server: moxu_tsf::registration::observe_com(None),
             service,
             language_profile,
             keyboard_category,
             enabled,
         };
-        println!("TSF observation: {observation:?}");
+        println!("COM and TSF observation: {observation:?}");
         println!("ownership: Unproven (no installation inventory)");
         println!(
             "reconciliation: {:?}",
@@ -152,7 +146,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "register" | "unregister"
                 if args.get(1).map(String::as_str) == Some("--disposable-vm") =>
             {
-                let exists = present(&profiles)?;
+                let exists = match observe_guids(profiles.EnumInputProcessorInfo(), CLSID) {
+                    Observation::Matching => true,
+                    Observation::Absent => false,
+                    _ => return Err("ambiguous TSF service enumeration".into()),
+                };
                 if cmd == "register" {
                     if exists {
                         return Err("refusing to overwrite an existing TSF service".into());

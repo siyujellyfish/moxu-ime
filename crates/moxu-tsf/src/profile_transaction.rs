@@ -112,6 +112,7 @@ pub enum Ownership {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProfileObservation {
+    pub com_server: Observation,
     pub service: Observation,
     pub language_profile: Observation,
     pub keyboard_category: Observation,
@@ -133,6 +134,7 @@ pub enum Reconciliation {
 /// installation; production observation/ownership providers are separate.
 pub fn reconcile(profile: ProfileObservation, ownership: Ownership) -> Reconciliation {
     let steps = [
+        profile.com_server,
         profile.service,
         profile.language_profile,
         profile.keyboard_category,
@@ -168,12 +170,14 @@ mod tests {
         use Reconciliation::{Conflict, OwnedComplete, OwnedIncomplete, Uncertain};
 
         let empty = ProfileObservation {
+            com_server: Absent,
             service: Absent,
             language_profile: Absent,
             keyboard_category: Absent,
             enabled: Absent,
         };
         let complete = ProfileObservation {
+            com_server: Matching,
             service: Matching,
             language_profile: Matching,
             keyboard_category: Matching,
@@ -192,13 +196,14 @@ mod tests {
         for (i, observation) in [Absent, Matching, Conflicting, Unknown]
             .into_iter()
             .cycle()
-            .take(16)
+            .take(20)
             .enumerate()
         {
             // Exercise each state at each component while the others match.
-            let mut steps = [Matching; 4];
+            let mut steps = [Matching; 5];
             steps[i / 4] = observation;
             let profile = ProfileObservation {
+                com_server: steps[4],
                 service: steps[0],
                 language_profile: steps[1],
                 keyboard_category: steps[2],

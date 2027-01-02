@@ -26,6 +26,8 @@ pub mod preedit;
 pub mod privacy;
 pub mod profile_transaction;
 #[cfg(windows)]
+pub mod registration;
+#[cfg(windows)]
 pub mod reserved_edit;
 #[cfg(windows)]
 mod server;

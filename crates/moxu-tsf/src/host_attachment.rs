@@ -21,7 +21,13 @@ use moxu_ipc_spike::{
     },
     supervisor::RuntimeState,
 };
-use std::{io, process::Command, rc::Rc};
+use std::{
+    io,
+    panic::{catch_unwind, AssertUnwindSafe},
+    process::Command,
+    rc::Rc,
+    sync::Arc,
+};
 use windows::Win32::{
     Foundation::{E_UNEXPECTED, HWND, RECT},
     UI::TextServices::{ITfContext, ITfKeyEventSink, ITfThreadMgr},
@@ -68,7 +74,7 @@ pub struct HostAttachment {
     target: HostTarget,
     binding: Binding,
     consent: LaunchAuthority,
-    permission: Rc<dyn Fn() -> bool>,
+    permission: Arc<dyn Fn() -> bool + Send + Sync>,
     gate: SessionGate,
     events: FocusSubscription,
     startup: Lease,
@@ -86,15 +92,25 @@ impl HostAttachment {
     /// Neither consent nor this setup proves field eligibility.
     /// # Safety
     /// Own the active TSF apartment and exact original context/client ID.
-    /// Permission must be independent, current and nonblocking.
+    /// Permission must be an independent, nonblocking policy snapshot.
+    /// It also runs on the supervisor thread. Never query COM or a document
+    /// from it. Actual focus and field checks stay on the owning apartment.
     pub unsafe fn start(
         target: HostTarget,
         binding: Binding,
         consent: LaunchAuthority,
-        permission: impl Fn() -> bool + 'static,
+        permission: impl Fn() -> bool + Send + Sync + 'static,
         launch: impl FnMut(u64) -> io::Result<(Command, String)> + Send + 'static,
     ) -> Result<Self> {
         let permit = consent.permit();
+        let withdrawal = permit.clone();
+        let permission = Arc::new(move || {
+            if !catch_unwind(AssertUnwindSafe(&permission)).unwrap_or(false) {
+                withdrawal.revoke();
+                return false;
+            }
+            true
+        });
         if !consent.matches_binding(&binding)
             || !permit.current(target.stamp.connection)
             || !permission()
@@ -118,16 +134,19 @@ impl HostAttachment {
         // This attachment admits one exact connection. Recovery may not
         // attach a new host epoch behind this apartment's back.
         let first = target.stamp.connection;
+        let supervisor_permission = permission.clone();
         let runtime = checked(ActivationRuntime::spawn(
             first,
-            move |id| id == first && permit.current(id),
+            move |id| {
+                id == first && permit.current(id) && supervisor_permission() && permit.current(id)
+            },
             launch,
         ))?;
         Ok(Self {
             target,
             binding,
             consent,
-            permission: Rc::new(permission),
+            permission,
             gate,
             events,
             startup,
@@ -157,7 +176,7 @@ impl HostAttachment {
         target: HostTarget,
         binding: Binding,
         consent: LaunchAuthority,
-        permission: impl Fn() -> bool + 'static,
+        permission: impl Fn() -> bool + Send + Sync + 'static,
         launch: impl FnMut(u64) -> io::Result<(Command, String)> + Send + 'static,
     ) -> Result<()> {
         if self.state != AttachmentState::Retired
@@ -198,11 +217,9 @@ impl HostAttachment {
     }
 
     unsafe fn handoff_inner(&mut self) -> Result<bool> {
-        if !(self.permission)()
-            || !self.consent.permit().current(self.target.stamp.connection)
-            || !self
-                .startup
-                .focused(&self.target.manager, &self.target.context)?
+        if !self
+            .startup
+            .focused(&self.target.manager, &self.target.context)?
         {
             return Err(denied());
         }
@@ -301,7 +318,7 @@ impl HostAttachment {
         self.popup.as_ref().is_some_and(CandidatePopup::visible)
     }
 
-    /// Retire even before admission if the settings source is stale.
+    /// Retire before admission or while idle on settings or policy loss.
     /// No disk read, COM call or wait. The caller schedules the ordinary
     /// retirement poll, which hides the popup and reaps the runtime.
     pub fn poll_settings(&mut self) -> bool {
@@ -311,7 +328,10 @@ impl HostAttachment {
         ) {
             return false;
         }
-        if !self.startup.current() || !self.consent.permit().current(self.target.stamp.connection) {
+        if !self.startup.current()
+            || !(self.permission)()
+            || !self.consent.permit().current(self.target.stamp.connection)
+        {
             self.retire();
             return false;
         }
