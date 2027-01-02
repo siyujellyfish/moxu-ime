@@ -64,9 +64,66 @@ pub fn register<E>(
     Ok(())
 }
 
+#[derive(Debug)]
+pub struct RemovalFailure<E> {
+    /// The failed removal may have had partial effects.
+    pub uncertain: Step,
+    pub cause: E,
+    /// Failed and not-yet-attempted removals, in dependency order.
+    pub remaining: Vec<Step>,
+}
+
+/// Reverse a previously established profile. The caller independently
+/// verifies ownership and state before invoking this helper. A failed
+/// step prevents further removal of its prerequisites. Never retry an
+/// uncertain operation or report absence without a separate inspection.
+pub fn unregister<E>(mut undo: impl FnMut(Step) -> Result<(), E>) -> Result<(), RemovalFailure<E>> {
+    for (index, &step) in STEPS.iter().enumerate().rev() {
+        if let Err(cause) = undo(step) {
+            return Err(RemovalFailure {
+                uncertain: step,
+                cause,
+                remaining: STEPS[..=index].to_vec(),
+            });
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removal_is_reverse_order_and_stops_at_every_failure() {
+        let mut calls = Vec::new();
+        unregister(|step| {
+            calls.push(step);
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+        assert_eq!(calls, STEPS.into_iter().rev().collect::<Vec<_>>());
+
+        for (index, failed) in STEPS.into_iter().enumerate() {
+            let mut calls = Vec::new();
+            let failure = unregister(|step| {
+                calls.push(step);
+                if step == failed {
+                    Err("remove")
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap_err();
+            assert_eq!(failure.uncertain, failed);
+            assert_eq!(failure.cause, "remove");
+            assert_eq!(failure.remaining, STEPS[..=index]);
+            assert_eq!(
+                calls,
+                STEPS[index..].iter().rev().copied().collect::<Vec<_>>()
+            );
+        }
+    }
 
     #[test]
     fn successful_registration_applies_in_order() {
@@ -76,10 +133,7 @@ mod tests {
             Ok::<_, ()>(())
         })
         .unwrap();
-        assert_eq!(
-            calls,
-            STEPS.map(|step| (Operation::Apply, step)).to_vec()
-        );
+        assert_eq!(calls, STEPS.map(|step| (Operation::Apply, step)).to_vec());
     }
 
     #[test]
@@ -130,10 +184,7 @@ mod tests {
             failure.remaining,
             vec![Step::Service, Step::LanguageProfile]
         );
-        assert_eq!(
-            failure.cleanup_error,
-            Some((Step::LanguageProfile, "undo"))
-        );
+        assert_eq!(failure.cleanup_error, Some((Step::LanguageProfile, "undo")));
         assert_eq!(
             calls,
             vec![

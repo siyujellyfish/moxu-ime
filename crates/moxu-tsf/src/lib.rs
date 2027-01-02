@@ -22,9 +22,9 @@ pub mod key_sink;
 #[cfg(windows)]
 pub mod layout;
 pub mod preedit;
-pub mod profile_transaction;
 #[cfg(windows)]
 pub mod privacy;
+pub mod profile_transaction;
 #[cfg(windows)]
 pub mod reserved_edit;
 #[cfg(windows)]

@@ -1,7 +1,7 @@
 //! Explicit test-VM profile helper. Never changes the default input method.
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use moxu_tsf::profile_transaction::{register, Operation, Step};
+    use moxu_tsf::profile_transaction::{register, unregister, Operation, Step};
     use windows::Win32::{
         System::Com::{
             CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -69,28 +69,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         return Err("refusing to overwrite an existing TSF service".into());
                     }
                     let desc: Vec<u16> = "MoXu TSF prototype".encode_utf16().collect();
-                    let result = register(|operation, step| match (operation, step) {
-                        (Operation::Apply, Step::Service) => profiles.Register(&CLSID),
-                        (Operation::Apply, Step::LanguageProfile) => {
-                            profiles.AddLanguageProfile(&CLSID, LANG, &PROFILE, &desc, &[], 0)
-                        }
-                        (Operation::Apply, Step::KeyboardCategory) => {
-                            categories.RegisterCategory(&CLSID, &GUID_TFCAT_TIP_KEYBOARD, &CLSID)
-                        }
-                        (Operation::Apply, Step::Enabled) => {
-                            profiles.EnableLanguageProfile(&CLSID, LANG, &PROFILE, true)
-                        }
-                        (Operation::Undo, Step::Service) => profiles.Unregister(&CLSID),
-                        (Operation::Undo, Step::LanguageProfile) => {
-                            profiles.RemoveLanguageProfile(&CLSID, LANG, &PROFILE)
-                        }
-                        (Operation::Undo, Step::KeyboardCategory) => {
-                            categories.UnregisterCategory(&CLSID, &GUID_TFCAT_TIP_KEYBOARD, &CLSID)
-                        }
-                        (Operation::Undo, Step::Enabled) => {
-                            profiles.EnableLanguageProfile(&CLSID, LANG, &PROFILE, false)
-                        }
-                    });
+                    let result =
+                        register(|operation, step| match (operation, step) {
+                            (Operation::Apply, Step::Service) => profiles.Register(&CLSID),
+                            (Operation::Apply, Step::LanguageProfile) => {
+                                profiles.AddLanguageProfile(&CLSID, LANG, &PROFILE, &desc, &[], 0)
+                            }
+                            (Operation::Apply, Step::KeyboardCategory) => categories
+                                .RegisterCategory(&CLSID, &GUID_TFCAT_TIP_KEYBOARD, &CLSID),
+                            (Operation::Apply, Step::Enabled) => {
+                                profiles.EnableLanguageProfile(&CLSID, LANG, &PROFILE, true)
+                            }
+                            (Operation::Undo, Step::Service) => profiles.Unregister(&CLSID),
+                            (Operation::Undo, Step::LanguageProfile) => {
+                                profiles.RemoveLanguageProfile(&CLSID, LANG, &PROFILE)
+                            }
+                            (Operation::Undo, Step::KeyboardCategory) => categories
+                                .UnregisterCategory(&CLSID, &GUID_TFCAT_TIP_KEYBOARD, &CLSID),
+                            (Operation::Undo, Step::Enabled) => {
+                                profiles.EnableLanguageProfile(&CLSID, LANG, &PROFILE, false)
+                            }
+                        });
                     if let Err(failure) = result {
                         eprintln!(
                             "registration uncertain at {:?}; unresolved confirmed steps: {:?}",
@@ -104,21 +103,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     println!("profile registered; verify in a separate process");
                 } else if exists {
-                    let mut failed = false;
-                    for cleanup in [
-                        profiles.EnableLanguageProfile(&CLSID, LANG, &PROFILE, false),
-                        categories.UnregisterCategory(&CLSID, &GUID_TFCAT_TIP_KEYBOARD, &CLSID),
-                        profiles.RemoveLanguageProfile(&CLSID, LANG, &PROFILE),
-                        profiles.Unregister(&CLSID),
-                    ] {
-                        if let Err(err) = cleanup {
-                            failed = true;
-                            eprintln!("cleanup: {err}");
+                    let result = unregister(|step| match step {
+                        Step::Enabled => {
+                            profiles.EnableLanguageProfile(&CLSID, LANG, &PROFILE, false)
                         }
+                        Step::KeyboardCategory => {
+                            categories.UnregisterCategory(&CLSID, &GUID_TFCAT_TIP_KEYBOARD, &CLSID)
+                        }
+                        Step::LanguageProfile => {
+                            profiles.RemoveLanguageProfile(&CLSID, LANG, &PROFILE)
+                        }
+                        Step::Service => profiles.Unregister(&CLSID),
+                    });
+                    if let Err(failure) = result {
+                        eprintln!(
+                            "removal uncertain at {:?}; unresolved steps: {:?}",
+                            failure.uncertain, failure.remaining
+                        );
+                        eprintln!("verify state separately; restore disposable VM if uncertain");
+                        return Err(failure.cause.into());
                     }
-                    if failed {
-                        return Err("one or more cleanup steps failed; recheck status".into());
-                    }
+                    println!("profile removal completed; verify in a separate process");
                 }
             }
             _ => {
