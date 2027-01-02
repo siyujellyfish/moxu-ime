@@ -140,17 +140,25 @@ pub struct Snapshot {
     pub settings: Settings,
 }
 
+struct SourceState {
+    snapshot: Arc<Snapshot>,
+    available: bool,
+}
+
 pub struct Store {
-    current: RwLock<Arc<Snapshot>>,
+    current: RwLock<SourceState>,
 }
 
 impl Default for Store {
     fn default() -> Self {
         Self {
-            current: RwLock::new(Arc::new(Snapshot {
-                revision: 1,
-                settings: Settings::default(),
-            })),
+            current: RwLock::new(SourceState {
+                snapshot: Arc::new(Snapshot {
+                    revision: 1,
+                    settings: Settings::default(),
+                }),
+                available: true,
+            }),
         }
     }
 }
@@ -160,8 +168,18 @@ impl Store {
     pub fn snapshot(&self) -> Result<Arc<Snapshot>, LoadError> {
         self.current
             .try_read()
-            .map(|s| Arc::clone(&s))
+            .map(|s| Arc::clone(&s.snapshot))
             .map_err(|_| LoadError::Busy)
+    }
+
+    /// Safety-sensitive callers never use a display-only last-good
+    /// snapshot when the strict source has become unavailable.
+    pub fn authorized_snapshot(&self) -> Result<Arc<Snapshot>, LoadError> {
+        let state = self.current.try_read().map_err(|_| LoadError::Busy)?;
+        if !state.available {
+            return Err(LoadError::Invalid);
+        }
+        Ok(state.snapshot.clone())
     }
 
     /// Single-owner reload worker only. No filesystem read while holding the lock.
@@ -169,17 +187,19 @@ impl Store {
     pub fn reload_bytes(&self, bytes: &[u8]) -> Result<bool, LoadError> {
         let next = Settings::parse(bytes)?;
         let mut current = self.current.write().map_err(|_| LoadError::Busy)?;
-        if current.settings == next {
+        if current.available && current.snapshot.settings == next {
             return Ok(false);
         }
         let revision = current
+            .snapshot
             .revision
             .checked_add(1)
             .ok_or(LoadError::Exhausted)?;
-        *current = Arc::new(Snapshot {
+        current.snapshot = Arc::new(Snapshot {
             revision,
             settings: next,
         });
+        current.available = true;
         Ok(true)
     }
 
@@ -191,6 +211,27 @@ impl Store {
             .and_then(|file| file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes))
             .map_err(|_: io::Error| LoadError::Io)?;
         self.reload_bytes(&bytes)
+    }
+
+    /// Strict source owner only, outside callbacks. Keep the last good
+    /// display values but withdraw all authorization on any read/parse
+    /// error. Recovery, even to identical values, publishes a new Arc.
+    /// The caller still verifies the local root and serializes writers.
+    pub fn reload_authorized_file(&self, path: &Path) -> Result<bool, LoadError> {
+        let result = self.reload_file(path);
+        if result.is_err() {
+            let mut current = self.current.write().map_err(|_| LoadError::Busy)?;
+            current.available = false;
+        }
+        result
+    }
+
+    /// A strict source that has stopped is no longer authoritative.
+    /// Only the source owner may call this, never a key/edit callback.
+    pub(crate) fn withdraw_source(&self) {
+        if let Ok(mut current) = self.current.write() {
+            current.available = false;
+        }
     }
 }
 

@@ -147,6 +147,9 @@ impl HostAttachment {
         if self.state != AttachmentState::Starting {
             return Err(denied());
         }
+        if !self.poll_settings() {
+            return Err(denied());
+        }
         let result = self.handoff_inner();
         if result.is_err() {
             self.retire();
@@ -258,11 +261,31 @@ impl HostAttachment {
         self.popup.as_ref().is_some_and(CandidatePopup::visible)
     }
 
+    /// Retire even before admission if the settings source is stale.
+    /// No disk read, COM call or wait. The caller schedules the ordinary
+    /// retirement poll, which hides the popup and reaps the runtime.
+    pub fn poll_settings(&mut self) -> bool {
+        if matches!(
+            self.state,
+            AttachmentState::Retiring | AttachmentState::Retired
+        ) {
+            return false;
+        }
+        if !self.consent.permit().current(self.target.stamp.connection) {
+            self.retire();
+            return false;
+        }
+        true
+    }
+
     /// One apartment event-loop step with fresh caret geometry. The
     /// caller pumps messages, never this controller.
     /// # Safety
     /// Original active apartment; anchor independently validated.
     pub unsafe fn tick(&mut self, anchor: Option<RECT>) -> Result<SelectionProgress> {
+        if !self.poll_settings() {
+            return Ok(SelectionProgress::Retired);
+        }
         let result = (|| {
             if self.state != AttachmentState::Active {
                 return Err(denied());

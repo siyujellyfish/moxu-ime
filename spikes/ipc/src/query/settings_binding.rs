@@ -29,7 +29,7 @@ pub struct Binding {
 
 impl Binding {
     pub fn capture(store: Arc<Store>) -> io::Result<Self> {
-        let snapshot = store.snapshot().map_err(|_| super::invalid())?;
+        let snapshot = store.authorized_snapshot().map_err(|_| super::invalid())?;
         if snapshot.revision == 0 || snapshot.settings.schema != 1 {
             return Err(super::invalid());
         }
@@ -40,7 +40,10 @@ impl Binding {
     /// The returned snapshot is a point-in-time check, not a guard
     /// against a later concurrent reload. Recheck at each policy boundary.
     pub fn current(&self) -> io::Result<&Snapshot> {
-        let live = self.store.snapshot().map_err(|_| super::invalid())?;
+        let live = self
+            .store
+            .authorized_snapshot()
+            .map_err(|_| super::invalid())?;
         if !Arc::ptr_eq(&live, &self.snapshot) {
             return Err(super::invalid());
         }
@@ -166,6 +169,73 @@ mod tests {
         assert!(permit.current(10));
         drop(owner);
         assert!(!permit.current(10));
+    }
+
+    #[test]
+    fn persisted_settings_and_invalid_source_retire_old_authority() {
+        use moxu_settings_spike::{persistence, worker::ReloadWorker, Settings};
+        use std::time::{Duration, Instant};
+
+        let root = std::env::temp_dir().join(format!(
+            "moxu-settings-authority-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("settings.toml");
+        let original = Settings::default();
+        persistence::save(&root, None, &original).unwrap();
+        let store = Arc::new(Store::default());
+        let reload = ReloadWorker::spawn_strict(
+            store.clone(),
+            path.clone(),
+            Duration::from_millis(50),
+        )
+        .unwrap();
+        let binding = Binding::capture(store.clone()).unwrap();
+        let owner = LaunchAuthority::issue(binding.clone(), 1, 1, true).unwrap();
+        let permit = owner.permit();
+        let next = Settings {
+            page_size: 6,
+            ..original.clone()
+        };
+        // Same persistence API as the settings helper used by GPUI.
+        persistence::save(&root, Some(&original), &next).unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        while !store
+            .authorized_snapshot()
+            .is_ok_and(|snapshot| snapshot.settings == next)
+        {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(binding.current().is_err());
+        assert!(!permit.current(1));
+        let current = Binding::capture(store.clone()).unwrap();
+        let owner = LaunchAuthority::issue(current.clone(), 2, 2, true).unwrap();
+        let permit = owner.permit();
+        std::fs::write(&path, b"invalid =").unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        while store.authorized_snapshot().is_ok() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(store.snapshot().unwrap().settings, next);
+        assert!(current.current().is_err());
+        assert!(!permit.current(2));
+        assert!(Binding::capture(store.clone()).is_err());
+        // Identical restoration must not revive the old Arc or consent.
+        std::fs::remove_file(&path).unwrap();
+        persistence::save(&root, None, &next).unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        while Binding::capture(store.clone()).is_err() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(current.current().is_err());
+        assert!(!permit.current(2));
+        reload.shutdown().unwrap();
+        assert!(Binding::capture(store).is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

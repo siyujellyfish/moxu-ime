@@ -18,23 +18,51 @@ impl ReloadWorker {
     /// root, ACL and reparse points before launching this prototype.
     /// The worker is the only writer to Store for its lifetime.
     pub fn spawn(store: Arc<Store>, path: PathBuf, interval: Duration) -> io::Result<Self> {
+        Self::spawn_inner(store, path, interval, false)
+    }
+
+    /// Authorization-sensitive reload. Validate the existing file before
+    /// the thread starts; this setup is not a TSF callback. Missing or
+    /// corrupt files withdraw authority until a new valid snapshot.
+    pub fn spawn_strict(store: Arc<Store>, path: PathBuf, interval: Duration) -> io::Result<Self> {
+        Self::spawn_inner(store, path, interval, true)
+    }
+
+    fn spawn_inner(
+        store: Arc<Store>,
+        path: PathBuf,
+        interval: Duration,
+        strict: bool,
+    ) -> io::Result<Self> {
         if interval < Duration::from_millis(50) || interval > Duration::from_secs(60) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid reload interval",
             ));
         }
+        if strict {
+            store.reload_authorized_file(&path).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "settings source unavailable")
+            })?;
+        }
         let (stop, receiver) = mpsc::channel();
         let thread = thread::Builder::new()
             .name("moxu-settings-reload".into())
             .spawn(move || {
                 loop {
-                    // Invalid, missing or unchanged settings never displace last good snapshot.
-                    let _ = store.reload_file(&path);
+                    // Preserve last-good display values in both modes.
+                    if strict {
+                        let _ = store.reload_authorized_file(&path);
+                    } else {
+                        let _ = store.reload_file(&path);
+                    }
                     match receiver.recv_timeout(interval) {
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                         _ => break,
                     }
+                }
+                if strict {
+                    store.withdraw_source();
                 }
             })?;
         Ok(Self {

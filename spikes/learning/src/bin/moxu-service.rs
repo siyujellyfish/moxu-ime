@@ -138,7 +138,7 @@ mod windows_service {
                     .map_err(|_| "fixture settings startup")?;
                 let binding = Binding::capture(store.clone())?;
                 let lease = Lease::from_settings(&binding, session, Eligibility::Allowed, false)?;
-                let reload = ReloadWorker::spawn(store, path, Duration::from_millis(50))?;
+                let reload = ReloadWorker::spawn_strict(store, path, Duration::from_millis(50))?;
                 let pipe = Pipe::create(endpoint, &current_sid()?)?;
                 let result = runtime.serve_pipe_bound(
                     pipe,

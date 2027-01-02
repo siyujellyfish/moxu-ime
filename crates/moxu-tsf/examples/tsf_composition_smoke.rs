@@ -182,10 +182,9 @@ mod probe {
             unsafe {
                 *out = std::ptr::null_mut();
                 *count = 0;
-                let ptr = windows::Win32::System::Com::CoTaskMemAlloc(
-                    std::mem::size_of::<InputScope>(),
-                )
-                .cast::<InputScope>();
+                let ptr =
+                    windows::Win32::System::Com::CoTaskMemAlloc(std::mem::size_of::<InputScope>())
+                        .cast::<InputScope>();
                 if ptr.is_null() {
                     return Err(fail(windows::Win32::Foundation::E_OUTOFMEMORY));
                 }
@@ -2987,7 +2986,10 @@ mod probe {
                 let up = LPARAM((flags as u32 | 0xc000_0000) as isize);
                 assert!(sink.OnKeyUp(&context, w, up)?.as_bool());
             }
-            assert_eq!(data.borrow().text, "ming".encode_utf16().collect::<Vec<_>>());
+            assert_eq!(
+                data.borrow().text,
+                "ming".encode_utf16().collect::<Vec<_>>()
+            );
             // Geometry is application-owned fixture data. No pointer fallback.
             let anchor = Some(RECT {
                 left: 64,
