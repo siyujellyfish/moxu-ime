@@ -272,6 +272,20 @@ impl HostKeyDriver {
         result
     }
 
+    pub(crate) fn confirm_layout(&self, view: View, columns: u8) -> Result<bool> {
+        let Some(mut taken) = self.take() else {
+            return Ok(false);
+        };
+        let state = taken.state.as_mut().ok_or_else(failed)?;
+        let Some(live) = self.live(&self.0.context, state)? else {
+            return Ok(false);
+        };
+        if !state.initialized {
+            return Ok(false);
+        }
+        state.host.confirm_layout(live, view, columns)
+    }
+
     /// Resolve actual settings, layout, hints and system appearance in
     /// the existing presenter. No rendering or COM call while borrowed.
     pub fn model(

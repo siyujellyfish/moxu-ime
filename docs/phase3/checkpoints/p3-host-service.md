@@ -242,3 +242,9 @@ P32-02 and P32-03 remain OPEN. No production inventory issuer, ACL guarantee, du
 Verified parent fb5b6b0 / Windows Extended [53325370434](https://github.com/siyujellyfish/moxu-ime/actions/runs/53325370434), cumulative T01–T06 from 3e9c39a. Advance the interface baseline to fb5b6b0.
 
 Basic hints now include only available paging keys, using the same effective routing as Full. Off remains empty. Extend the existing first-page assertion and local physical digit fixture to select a ZWJ sequence with variation selector beside a Chinese candidate and compare the entire UTF-16 document after the TSF edit. The remote SQLite case keeps its original input. No new fixture, key binding, font policy or production corpus. Scoped Windows validation pending. Expanded layout still uses a fixed column budget. Adaptive work-area sizing and the remaining host gates are open.
+
+## P32-04 — UI V1.0 §2 expanded grouping
+
+Parent cf1dc9c / [53326208834](https://github.com/siyujellyfish/moxu-ime/actions/runs/53326208834) passed T03–T06 including the mixed Unicode commit. Advance the verified interface baseline to cf1dc9c.
+
+Use the existing PMv2 popup work area and DPI plus the displayed labels and font size to estimate how many columns fit on the next explicit expansion (one to four, 180 DIP minimum preferred width). Apply only after rechecking authorization and the exact ready view. Do not regroup while D is open. The existing navigation test covers width, DPI, long items, stale feedback and stable active-column selection. No change to rankings, TSF registration, policy or data access. The estimate uses character counts. Glyph advances are unmeasured. Actual mixed-DPI monitors, long-text readability, fallback fonts and accessibility remain unverified. Scoped Windows evidence pending.

@@ -4,6 +4,8 @@
 
 ## 精確驗證基準
 
+- `cf1dc9cf482a749e724b0bbbf830f92bec3e2019ae098a2cc6b53901ce609789` / [53326208834, job 165146007555](https://github.com/siyujellyfish/moxu-ime/actions/runs/53326208834/job/165146007555) 自 `fb5b6b0` 通過 T03–T06。精簡提示依可用性列出翻頁鍵。合成混合候選由數字鍵選字並逐一比對提交後的 UTF-16，含 ZWJ 與變體選擇符。四個必要 Windows fixture 通過。未驗證正式語料品質或外部 Win11。
+
 - `fb5b6b0a1ed2375cbfc3ab00d629327614ba5c9639cc89913dce6cd4a330bac8` / [53325370434, job 165143377135](https://github.com/siyujellyfish/moxu-ime/actions/runs/53325370434/job/165143377135) 通過介面分區 T01–T06，基準 `3e9c39a`。安裝檔案集合、COM 路徑與不完整狀態判讀、啟動期間獨立許可撤銷、四個必要 Windows fixture 及離線重現通過。未操作真實註冊。P32-02/03 仍缺可信清單來源、安裝路徑權限保證、持久所有權交易和正式授權接入。嚴格正向編輯仍 PENDING。
 
 - [P32-01 驗證紀錄](p3-host-service-acceptance.md) — `3e9c39a` / [53313098748](https://github.com/siyujellyfish/moxu-ime/actions/runs/53313098748) 完整 Windows Extended 通過，含同編號不同 Worker 拒絕、正確交接、撤銷、回收與 SQLite 回歸。嚴格 HostAttachment 正向編輯仍為 PENDING。

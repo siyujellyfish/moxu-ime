@@ -730,6 +730,15 @@ impl HostQuery {
         Ok(self.presenter.as_ref().and_then(Presenter::visible))
     }
 
+    pub fn confirm_layout(&mut self, live: Live, view: View, columns: u8) -> io::Result<bool> {
+        self.current(live)?;
+        Ok(!self.selection_pending()
+            && self
+                .presenter
+                .as_mut()
+                .is_some_and(|p| p.confirm_layout(view, columns)))
+    }
+
     /// Build a renderer model only from the exact verified complete P2
     /// window and the same bound settings snapshot used for arbitration.
     pub fn model(

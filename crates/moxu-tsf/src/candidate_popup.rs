@@ -110,10 +110,10 @@ impl CandidatePopup {
         if model.view() != Some(view) {
             return Err(failed());
         }
-        self.popup.present_at(stamp, model, anchor)?;
+        let columns = self.popup.present_at(stamp, model, anchor)?;
         // Rendering calls external window procedures. Never retain the
         // pre-render authorization if reentrancy revoked the driver.
-        if !self.appearance_valid() || self.driver.visible()?.map(|(view, _)| view) != Some(view) {
+        if !self.appearance_valid() || !self.driver.confirm_layout(view, columns)? {
             self.hide();
             return Ok(false);
         }

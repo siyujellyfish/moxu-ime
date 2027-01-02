@@ -4,7 +4,7 @@
 use super::Orientation;
 
 const MAX_TOTAL: u32 = 100_000;
-const MAX_COLUMNS: u8 = 4;
+pub(crate) const MAX_COLUMNS: u8 = 4;
 
 /// Session must not be reused across connections or compositions. A caller
 /// recreating this controller within the same scope must supply a fresh,
@@ -157,6 +157,18 @@ impl Navigation {
             return false;
         }
         self.ready = true;
+        true
+    }
+
+    /// Only the next explicit expansion may use a new column budget.
+    /// Keep the current D group and its page boundaries stable until Esc.
+    pub fn confirm_layout(&mut self, shown: View, columns: u8) -> bool {
+        if !self.ready() || shown != self.view || !(1..=MAX_COLUMNS).contains(&columns) {
+            return false;
+        }
+        if !shown.expanded {
+            self.expanded_columns = columns;
+        }
         true
     }
 

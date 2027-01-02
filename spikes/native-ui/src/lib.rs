@@ -294,6 +294,23 @@ impl Model {
         self.view.map(|view| view.selected - view.offset)
     }
 
+    // Estimate one em per displayed character including the key label.
+    // Keep every string intact, including combining and joined sequences.
+    fn column_dip(&self) -> i32 {
+        let longest = self
+            .items
+            .iter()
+            .map(|s| s.chars().count())
+            .max()
+            .unwrap_or(0);
+        180.max(longest as i32 * self.appearance.font_dip() + 16)
+    }
+
+    fn expansion_columns(&self, work_width: i32, dpi: u32) -> Option<u8> {
+        let cell = scale_dip(self.column_dip(), dpi)?;
+        Some((work_width / cell).clamp(1, i32::from(navigation::MAX_COLUMNS)) as u8)
+    }
+
     pub fn hint_text(&self) -> &str {
         &self.footer
     }
@@ -875,14 +892,15 @@ impl Popup {
             right: point.x.saturating_add(1),
             bottom: point.y.saturating_add(1),
         };
-        self.present_at_inner(current, model, anchor)
+        self.present_at_inner(current, model, anchor).map(|_| ())
     }
     /// Anchor is a physical screen-coordinate rectangle supplied by a PMv2-aware TSF view.
-    pub fn present_at(&mut self, current: Stamp, model: Model, anchor: RECT) -> Result<()> {
+    /// Returns the column budget for the next expansion on this monitor.
+    pub fn present_at(&mut self, current: Stamp, model: Model, anchor: RECT) -> Result<u8> {
         let _dpi = unsafe { DpiContextGuard::enter()? };
         self.present_at_inner(current, model, anchor)
     }
-    fn present_at_inner(&mut self, current: Stamp, model: Model, anchor: RECT) -> Result<()> {
+    fn present_at_inner(&mut self, current: Stamp, model: Model, anchor: RECT) -> Result<u8> {
         if APPEARANCE_DIRTY.with(Cell::get)
             || model.stamp != current
             || current.request_id <= self.last_request
@@ -911,9 +929,12 @@ impl Popup {
             self.hide();
             return Err(fail());
         }
+        let columns = model
+            .expansion_columns(work.right.checked_sub(work.left).ok_or_else(fail)?, dpi)
+            .ok_or_else(fail)?;
         let (width_dip, height_dip) = if let Some(view) = model.view.filter(|view| view.expanded) {
             (
-                180 * i32::from(view.columns),
+                model.column_dip() * i32::from(view.columns),
                 model.header_dip() + 16 + model.appearance.row_dip() * i32::from(view.rows),
             )
         } else {
@@ -1036,7 +1057,7 @@ impl Popup {
         }
         self.last_request = current.request_id;
         self.model = Some(model);
-        Ok(())
+        Ok(columns)
     }
     pub fn window_rect(&self) -> Result<RECT> {
         let _dpi = unsafe { DpiContextGuard::enter()? };
@@ -1446,8 +1467,16 @@ mod tests {
             session: 2,
             ..token
         };
-        let mut vertical = Navigation::new(token, 20, Orientation::Vertical, 7, 2).unwrap();
+        let mut vertical = Navigation::new(token, 20, Orientation::Vertical, 7, 4).unwrap();
         assert!(vertical.publish(vertical.view()));
+        assert_eq!(model.expansion_columns(800, 96), Some(4));
+        let long =
+            Model::new(s, 33, &["較長的候選文字測試".into()], Orientation::Vertical).unwrap();
+        assert_eq!(long.expansion_columns(800, 96), Some(3));
+        let columns = model.expansion_columns(800, 192).unwrap();
+        assert_eq!(columns, 2);
+        assert!(vertical.confirm_layout(vertical.view(), columns));
+        assert!(!vertical.confirm_layout(first, 4));
         assert_eq!(vertical.key(token, Key::Left), Action::Ignored);
         assert!(matches!(vertical.key(token, Key::Down), Action::Changed(_)));
         let current = vertical.view();
@@ -1458,6 +1487,9 @@ mod tests {
         ));
         let expanded = vertical.view();
         assert!(vertical.publish(expanded));
+        assert_eq!((expanded.columns, expanded.count), (2, 14));
+        assert!(vertical.confirm_layout(expanded, 1));
+        assert_eq!(vertical.view(), expanded);
         assert!(matches!(
             vertical.key(expanded.token, Key::Right),
             Action::Changed(_)

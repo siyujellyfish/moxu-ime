@@ -380,6 +380,13 @@ impl HostController {
         checked(self.host.visible(live))
     }
 
+    pub(crate) fn confirm_layout(&mut self, live: Live, view: View, columns: u8) -> Result<bool> {
+        if self.retire_terminated() || self.blocks_input() {
+            return Ok(false);
+        }
+        checked(self.host.confirm_layout(live, view, columns))
+    }
+
     pub fn model(
         &mut self,
         live: Live,

@@ -183,6 +183,10 @@ impl Presenter {
         self.nav.view()
     }
 
+    pub(super) fn confirm_layout(&mut self, view: View, columns: u8) -> bool {
+        self.nav.confirm_layout(view, columns)
+    }
+
     /// Never expose a partial window to the renderer or hit test.
     pub fn visible(&self) -> Option<(View, &[Row])> {
         self.nav
